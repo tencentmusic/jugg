@@ -14,6 +14,10 @@
   <a href="#key-features"><img src="https://img.shields.io/badge/Config-Zero_Intrusion-blue.svg" alt="Configuration"></a>
 </p>
 
+<p align="left">
+  <a href="https://trendshift.io/repositories/210028?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-210028" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/210028/daily?language=Java" alt="tencentmusic%2Fjugg | Trendshift" width="250" height="55"/></a>
+</p>
+
 > See changes in 3 seconds—even in large Android codebases.
 
 **Life is short, Jugg it!**

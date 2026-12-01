@@ -14,6 +14,10 @@
   <a href="#核心特性"><img src="https://img.shields.io/badge/Config-Zero_Intrusion-blue.svg" alt="零配置侵入"></a>
 </p>
 
+<p align="left">
+  <a href="https://trendshift.io/repositories/210028?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-210028" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/210028/daily?language=Java" alt="tencentmusic%2Fjugg | Trendshift" width="250" height="55"/></a>
+</p>
+
 > 大规模 Android 工程，3 秒看到修改效果。
 
 **Life is short, Jugg it! 人生苦短，Jugg 一下。**
