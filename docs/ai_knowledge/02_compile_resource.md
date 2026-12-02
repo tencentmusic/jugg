@@ -100,9 +100,9 @@ APK 基线还缺两类旁路信息：
 
 ### 4.2 内置 aapt2 准备
 
-三平台运行文件名固定为 `aapt2-inclink`（Windows 为 `aapt2-inclink.exe`），进程名不携带版本号，便于维护进程白名单。每个插件 classloader 生命周期首次获取内置路径时，无条件覆盖本地缓存一次，不计算内容指纹、不读取版本标记；后续 invoker 和 daemon 重建复用该路径。
+三平台运行文件名固定为 `aapt2-inclink`（Windows 为 `aapt2-inclink.exe`），进程名不携带版本号，便于维护进程白名单；本地缓存按内置 `EMBEDDED_AAPT2_VERSION` 常量分目录存放（`~/.jugg/resources/tools/{darwin,linux,windows}/<version>/aapt2-inclink(.exe)`），避免不同版本 IDE 并行时相互覆盖，且不自动清理历史版本目录（升级内置二进制时同步递增该版本常量）。
 
-`ArscCompiler.warmUp()` 的 `loadTable()` 会顺带触发准备；没有可预热 APK 时由首次真实使用触发。复制先写同目录临时文件并设置执行权限，再替换目标，避免截断正在运行的 Unix 可执行文件。复制或替换失败保留异常；Windows 上若文件被其他 IDE 的 daemon 占用，需要退出占用进程后重新初始化。
+每个插件 classloader 生命周期首次获取内置路径时，若当前版本目标文件已存在且可执行（或可补齐执行权限），直接复用而不覆盖，避免 Windows 多 IDE 进程并发占用触发 `AccessDeniedException`；仅在目标缺失时写同目录 `.tmp` 临时文件、设置执行权限并通过 `Files.move(..., REPLACE_EXISTING)` 落盘（并发首次释放若 `move` 失败但目标已就绪则直接复用）。`ArscCompiler.warmUp()` 的 `loadTable()` 会顺带触发准备；没有可预热 APK 时由首次真实使用触发，后续 invoker 和 daemon 重建复用该路径。
 
 ### 4.3 Compose Multiplatform resource 链路
 

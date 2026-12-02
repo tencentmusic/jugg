@@ -9,9 +9,9 @@ import com.sickworm.intellij.jugg.compiler.isWindows
 import com.sickworm.intellij.jugg.logger.getInstance
 import com.sickworm.intellij.jugg.project.JuggException
 import java.io.*
-import java.util.*
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.*
 
 /**
  * Aapt2DaemonInvoker owns the embedded `aapt2 daemon` process lifecycle and command execution.
@@ -159,14 +159,33 @@ class Aapt2DaemonInvoker(
     }
 
     companion object {
+        // Bump this version whenever embedded aapt2-inclink binaries are updated.
+        internal const val EMBEDDED_AAPT2_VERSION = "2.19.16"
+
         private val preparedAapt2: File by lazy {
-            val resourcePath = when {
-                isMac -> "/tools/darwin/aapt2-inclink"
-                isLinux -> "/tools/linux/aapt2-inclink"
-                isWindows -> "/tools/windows/aapt2-inclink.exe"
-                else -> throw JuggException.unsupportedOs()
+            val resourcePath = currentResourcePath()
+            val target = JuggGlobalPathManager.resourceFile(versionedTargetPath(resourcePath))
+            prepareEmbeddedAapt2(resourcePath, target)
+        }
+
+        fun getEmbeddedAapt2(): File = preparedAapt2
+
+        private fun currentResourcePath(): String = when {
+            isMac -> "/tools/darwin/aapt2-inclink"
+            isLinux -> "/tools/linux/aapt2-inclink"
+            isWindows -> "/tools/windows/aapt2-inclink.exe"
+            else -> throw JuggException.unsupportedOs()
+        }
+
+        internal fun versionedTargetPath(resourcePath: String, version: String = EMBEDDED_AAPT2_VERSION): String {
+            val lastSlash = resourcePath.lastIndexOf('/')
+            return "${resourcePath.substring(0, lastSlash)}/$version/${resourcePath.substring(lastSlash + 1)}"
+        }
+
+        private fun prepareEmbeddedAapt2(resourcePath: String, target: File): File {
+            if (isUsableExecutable(target)) {
+                return target
             }
-            val target = JuggGlobalPathManager.resourceFile(resourcePath)
             Files.createDirectories(target.parentFile.toPath())
             val temporary = Files.createTempFile(target.parentFile.toPath(), "aapt2-inclink-", ".tmp")
             try {
@@ -178,14 +197,25 @@ class Aapt2DaemonInvoker(
                 if (!temporary.toFile().setExecutable(true)) {
                     throw IOException("Failed to make embedded aapt2 executable: $temporary")
                 }
-                // Replace the directory entry without truncating a running Unix executable.
-                Files.move(temporary, target.toPath(), REPLACE_EXISTING)
-                target
+                try {
+                    Files.move(temporary, target.toPath(), REPLACE_EXISTING)
+                } catch (e: IOException) {
+                    if (!isUsableExecutable(target)) {
+                        throw e
+                    }
+                }
+                return target
             } finally {
-                Files.deleteIfExists(temporary)
+                try {
+                    Files.deleteIfExists(temporary)
+                } catch (_: IOException) {
+                    // Best-effort cleanup so temp file deletion never masks the primary result or error.
+                }
             }
         }
 
-        fun getEmbeddedAapt2(): File = preparedAapt2
+        private fun isUsableExecutable(file: File): Boolean {
+            return Files.isRegularFile(file.toPath()) && (file.canExecute() || file.setExecutable(true))
+        }
     }
 }
