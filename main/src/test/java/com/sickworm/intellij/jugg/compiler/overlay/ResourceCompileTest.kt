@@ -703,4 +703,83 @@ open class ResourceCompileTest {
             ?: lines.size
         return lines.subList(startIndex, endIndex).joinToString("\n")
     }
+    @Test
+    fun compileOverrideExistingStyleItemsAndParentAcrossRounds() {
+        val styleResDir = File(buildDir, "style_override_res").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val defaultXml = writeStyleXml(
+            styleResDir,
+            "values/styles.xml",
+            """
+                <resources>
+                    <style name="AppTheme">
+                        <item name="colorPrimary">#FF112233</item>
+                        <item name="android:textColor">#FF123456</item>
+                    </style>
+                </resources>
+            """.trimIndent(),
+        )
+        val v31Xml = writeStyleXml(
+            styleResDir,
+            "values-v31/styles.xml",
+            """
+                <resources>
+                    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+                        <item name="android:textColor">#FF654321</item>
+                    </style>
+                </resources>
+            """.trimIndent(),
+        )
+
+        val firstTask = CompileTask(
+            listOf(defaultXml, v31Xml).map {
+                CompileFile(CompileFile.Type.Resource, it, styleResDir, mockModule)
+            },
+            stagingDir,
+        )
+        stagingDir.clearDir()
+        val firstResult = resourceOverlayCompiler.compile(firstTask)
+        checkArscResult(firstTask, firstResult, 0, isRJavaChanged = false)
+
+        val firstArsc = firstResult.outputs.first { it.relativeFile.path == ARSC_FILE_NAME }.file
+        val firstBlock = extractStyleBlock(dumpCompiledResources(firstArsc), "AppTheme")
+        assertTrue(firstBlock.contains("() (style) size=2"), firstBlock)
+        assertFalse(firstBlock.substringBefore("(v31)").contains("parent="), firstBlock)
+        assertTrue(firstBlock.contains("colorPrimary(") && firstBlock.contains("=#ff112233"), firstBlock)
+        assertTrue(firstBlock.contains("0x01010098=#ff123456"), firstBlock)
+        assertFalse(firstBlock.contains("colorPrimaryDark("), firstBlock)
+        assertFalse(firstBlock.contains("colorAccent("), firstBlock)
+        assertTrue(firstBlock.contains("(v31) (style) size=1"), firstBlock)
+        assertTrue(firstBlock.contains("0x01010098=#ff654321"), firstBlock)
+
+        val updatedV31Xml = writeStyleXml(
+            styleResDir,
+            "values-v31/styles.xml",
+            """
+                <resources>
+                    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+                        <item name="android:textColor">#FFAA00AA</item>
+                    </style>
+                </resources>
+            """.trimIndent(),
+        )
+        val secondTask = CompileTask(
+            listOf(CompileFile(CompileFile.Type.Resource, updatedV31Xml, styleResDir, mockModule)),
+            stagingDir,
+        )
+        stagingDir.clearDir()
+        val secondResult = resourceOverlayCompiler.compile(secondTask)
+        checkArscResult(secondTask, secondResult, 0, isRJavaChanged = false)
+
+        val secondArsc = secondResult.outputs.first { it.relativeFile.path == ARSC_FILE_NAME }.file
+        val secondBlock = extractStyleBlock(dumpCompiledResources(secondArsc), "AppTheme")
+        assertTrue(secondBlock.contains("() (style) size=2"), secondBlock)
+        assertTrue(secondBlock.contains("0x01010098=#ff123456"), secondBlock)
+        assertTrue(secondBlock.contains("(v31) (style) size=1"), secondBlock)
+        assertTrue(secondBlock.contains("0x01010098=#ffaa00aa"), secondBlock)
+        assertFalse(secondBlock.contains("#ff654321"), secondBlock)
+    }
+
 }

@@ -6,6 +6,12 @@
     <li>[feature][deploy] 支持在安装旧版本 APK 时保留应用数据</li>
     <li>[optimize][deploy] 自动清理超过 30 天的历史 JVMTI agent 缓存文件</li>
     <li>[bugfix][ide] 修复 Android Studio Quail 4 下 Run 工具窗口运行状态指示器重复显示的问题</li>
+<li>[feature][compile] 支持根目录无 Git（如 repo） 的多 Git 仓库工程在重启 IDE 后恢复增量编译状态</li>
+<li>[optimize][deploy] 优化工程存在大量未跟踪目录时的部署恢复耗时</li>
+<li>[bugfix][compile] 修复 style 修改不生效的问题</li>
+<li>[bugfix][compile] 修复 Library 模块使用隐藏系统 Framework API 时增量编译报错未解析的问题</li>
+<li>[bugfix][compile] 修复 minSdk 小于 24 的工程中，为接口新增默认方法并同轮编译实现类时运行时抛出 AbstractMethodError 的问题</li>
+<li>[bugfix][compat] 修复 Android Studio Quail 及以上版本，新增方法场景无法热重载的问题</li>
 </ol>
 <h2>3.6.9 (2026.11.23)</h2>
 <ol>

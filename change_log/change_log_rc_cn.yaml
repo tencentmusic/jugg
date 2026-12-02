@@ -13,6 +13,16 @@
   updates:
     - "[feature] 支持 Standalone Jugg CLI，不依赖 Android Studio 执行编译和部署"
 
+- version: 3.6.10
+  date: 2026.12.02
+  updates:
+    - "[feature][compile] 支持根目录无 Git（如 repo） 的多 Git 仓库工程在重启 IDE 后恢复增量编译状态"
+    - "[optimize][deploy] 优化工程存在大量未跟踪目录时的部署恢复耗时"
+    - "[bugfix][compile] 修复 style 修改不生效的问题"
+    - "[bugfix][compile] 修复 Library 模块使用隐藏系统 Framework API 时增量编译报错未解析的问题"
+    - "[bugfix][compile] 修复 minSdk 小于 24 的工程中，为接口新增默认方法并同轮编译实现类时运行时抛出 AbstractMethodError 的问题"
+    - "[bugfix][compat] 修复 Android Studio Quail 及以上版本，新增方法场景无法热重载的问题"
+
 - version: 3.6.9
   date: 2026.11.23
   updates:
