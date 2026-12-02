@@ -1,3 +1,13 @@
+- version: 3.6.10
+  date: 2026.12.02
+  updates:
+    - "[feature][compile] Support incremental compilation recovery after IDE restart for multi-git projects without a root git repository (such as repo tool)"
+    - "[optimize][deploy] Optimize deployment recovery time for projects with large untracked directories"
+    - "[bugfix][compile] Fix style edits not taking effect"
+    - "[bugfix][compile] Fix unresolved hidden framework API errors during incremental compilation for library modules"
+    - "[bugfix][compile] Fix runtime AbstractMethodError when adding interface default methods and compiling implementing classes in the same round on minSdk < 24"
+    - "[bugfix][compat] Fix hot reload failures when adding methods in Android Studio Quail and newer"
+
 - version: 3.6.9
   date: 2026.11.23
   updates:
