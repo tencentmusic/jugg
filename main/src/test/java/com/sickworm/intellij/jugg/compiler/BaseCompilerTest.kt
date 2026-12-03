@@ -134,6 +134,110 @@ class BaseCompilerTest {
     }
 
     @Test
+    fun compile_shouldSelectExactSourceSetModuleWhenSharedRootDependencyOrderChanges() {
+        val sharedRoot = File(testRoot, "kmpCompose")
+        val route = createModule("probeRoute.commonMain", File(testRoot, "probeRoute"), "debug")
+        val commonTest = createModule("kmpCompose.commonTest", sharedRoot, "debug")
+        val commonMain = createModule(
+            name = "kmpCompose.commonMain",
+            moduleRootDir = sharedRoot,
+            buildVariant = "debug",
+            moduleDependencies = listOf(ModuleDependency(route.name)),
+        )
+        val androidMain = createModule(
+            name = "kmpCompose.androidMain",
+            moduleRootDir = sharedRoot,
+            buildVariant = "debug",
+            moduleDependencies = listOf(ModuleDependency(commonMain.name)),
+        )
+        val compiler = RecordingCompiler(createContext(route, commonTest, commonMain, androidMain))
+
+        val commonDir = File(sharedRoot, "src/commonMain/kotlin").apply { mkdirs() }
+        val androidDir = File(sharedRoot, "src/androidMain/kotlin").apply { mkdirs() }
+        val commonFile = File(commonDir, "CommonPlatformHelper.kt").apply { writeText("fun f() = 1") }
+        val androidFile = File(androidDir, "AndroidHelper.kt").apply { writeText("fun g() = 2") }
+
+        compiler.compile(
+            CompileTask(
+                files = listOf(
+                    CompileFile(CompileFile.Type.Kotlin, androidFile, androidDir, androidMain),
+                    CompileFile(CompileFile.Type.Kotlin, commonFile, commonDir, commonMain),
+                ),
+                outputDir = File(testRoot, "staging"),
+                compileStatusHolder = CompileStatusHolder.DEFAULT,
+            )
+        )
+
+        assertEquals(
+            listOf(
+                "kmpCompose.commonMain" to listOf("CommonPlatformHelper.kt"),
+                "kmpCompose.androidMain" to listOf("AndroidHelper.kt"),
+            ),
+            compiler.moduleCompileRecords,
+        )
+    }
+
+    @Test
+    fun compile_shouldKeepArbitrarySharedRootSourceSetsSeparateWithoutCommonMain() {
+        val sharedRoot = File(testRoot, "multiSource")
+        val dep = createModule("dep", File(testRoot, "dep"), "debug")
+        val sourceSetA = createModule("multiSource.featureA", sharedRoot, "debug")
+        val sourceSetB = createModule(
+            name = "multiSource.featureB",
+            moduleRootDir = sharedRoot,
+            buildVariant = "debug",
+            moduleDependencies = listOf(ModuleDependency(dep.name)),
+        )
+        val compiler = RecordingCompiler(createContext(dep, sourceSetA, sourceSetB))
+
+        val sourceDirB = File(sharedRoot, "src/featureB/kotlin").apply { mkdirs() }
+        val fileB = File(sourceDirB, "FeatureB.kt").apply { writeText("class FeatureB") }
+
+        compiler.compile(
+            CompileTask(
+                files = listOf(CompileFile(CompileFile.Type.Kotlin, fileB, sourceDirB, sourceSetB)),
+                outputDir = File(testRoot, "staging"),
+                compileStatusHolder = CompileStatusHolder.DEFAULT,
+            )
+        )
+
+        assertEquals(
+            listOf("multiSource.featureB" to listOf("FeatureB.kt")),
+            compiler.moduleCompileRecords,
+        )
+    }
+
+    @Test
+    fun compile_shouldFallbackBySourceDirForStaleModuleWithMultipleSharedRootCandidates() {
+        val sharedRoot = File(testRoot, "kmpCompose")
+        val commonDir = File(sharedRoot, "src/commonMain/kotlin").apply { mkdirs() }
+        val androidDir = File(sharedRoot, "src/androidMain/kotlin").apply { mkdirs() }
+        val commonFile = File(commonDir, "CommonPlatformHelper.kt").apply { writeText("fun f() = 1") }
+
+        val commonTest = createModule("kmpCompose.commonTest", sharedRoot, "debug")
+        val commonMain = createModule("kmpCompose.commonMain", sharedRoot, "debug")
+            .copy(sourceDirs = listOf(commonDir))
+        val androidMain = createModule("kmpCompose.androidMain", sharedRoot, "debug")
+            .copy(sourceDirs = listOf(androidDir))
+        val staleModule = createModule("stale.commonMain", sharedRoot, "debug")
+
+        val compiler = RecordingCompiler(createContext(commonTest, androidMain, commonMain))
+
+        compiler.compile(
+            CompileTask(
+                files = listOf(CompileFile(CompileFile.Type.Kotlin, commonFile, commonDir, staleModule)),
+                outputDir = File(testRoot, "staging"),
+                compileStatusHolder = CompileStatusHolder.DEFAULT,
+            )
+        )
+
+        assertEquals(
+            listOf("kmpCompose.commonMain" to listOf("CommonPlatformHelper.kt")),
+            compiler.moduleCompileRecords,
+        )
+    }
+
+    @Test
     fun splitApkAndCompile_shouldCompileAllBelongsApksForOneModule() {
         val moduleRoot = File(testRoot, "library1")
         val libraryModule = createModule("library1", moduleRoot, "debug")

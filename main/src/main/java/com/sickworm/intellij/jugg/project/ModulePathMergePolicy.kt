@@ -17,15 +17,27 @@ object ModulePathMergePolicy {
         JvmTest,
     }
 
+    private val jvmTestSuffixes = listOf(
+        ".test",
+        ".unitTest",
+        ".commonTest",
+        ".jvmTest",
+        ".androidUnitTest",
+        ".androidHostTest",
+    )
+
+    private fun isJvmTestModuleName(moduleName: String): Boolean =
+        jvmTestSuffixes.any { moduleName.endsWith(it) }
+
     fun classifyByName(moduleName: String): ModuleSourceKind = when {
         moduleName.endsWith(".androidTest") -> ModuleSourceKind.AndroidTest
-        moduleName.endsWith(".test") || moduleName.endsWith(".unitTest") -> ModuleSourceKind.JvmTest
+        isJvmTestModuleName(moduleName) -> ModuleSourceKind.JvmTest
         else -> ModuleSourceKind.Main
     }
 
     fun classify(module: ModuleInfo): ModuleSourceKind = when {
         module.isAndroidTestModule || module.name.endsWith(".androidTest") -> ModuleSourceKind.AndroidTest
-        module.name.endsWith(".test") || module.name.endsWith(".unitTest") -> ModuleSourceKind.JvmTest
+        isJvmTestModuleName(module.name) -> ModuleSourceKind.JvmTest
         else -> ModuleSourceKind.Main
     }
 

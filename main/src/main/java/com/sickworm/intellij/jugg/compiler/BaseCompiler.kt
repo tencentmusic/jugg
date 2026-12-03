@@ -6,6 +6,7 @@ import com.sickworm.intellij.jugg.apk.ApkFileUnit
 import com.sickworm.intellij.jugg.logger.getInstance
 import com.sickworm.intellij.jugg.project.JuggInternalException
 import com.sickworm.intellij.jugg.project.data.ModuleInfo
+import java.io.File
 
 /**
  * BaseCompiler provides the shared compile template (pre-checks, custom compiler hooks, per-module execution, and result aggregation) for concrete compilers.
@@ -124,7 +125,7 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
 
         var results = CompileResult(task, emptyList(), emptyList())
         moduleCompileOrder.forEach { moduleInfo ->
-            val files = fileGroups[moduleInfo.compileGroupKey] ?: emptyList()
+            val files = fileGroups[moduleInfo.compileIdentityKey] ?: emptyList()
             if (task.isShouldCancel) {
                 return task.toCancelResult()
             }
@@ -138,18 +139,22 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
         return results
     }
 
-    private fun getModuleCompileOrder(task: CompileTask): Pair<List<ModuleInfo>,Map<String, List<CompileFile>>> {
+    private fun getModuleCompileOrder(task: CompileTask): Pair<List<ModuleInfo>, Map<String, List<CompileFile>>> {
         val modulesWithOrder = context.modulesWithOrder
-        // split by module
-        // Only androidTest source-set modules need name-level grouping; other modules keep root-dir fallback for stale ChangedFile.module.
-        val fileGroups: Map<String, List<CompileFile>> = task.files.groupBy { it.module.compileGroupKey }
-        val fileGroupNames = fileGroups.keys.toSet()
-        val moduleCompileOrder = modulesWithOrder.filter { module ->
-            fileGroupNames.any {
-                module.compileGroupKey == it
+        val fileGroups = linkedMapOf<String, MutableList<CompileFile>>()
+        val unresolvedFiles = mutableListOf<CompileFile>()
+        task.files.forEach { file ->
+            val targetModule = resolveCompileModule(file, modulesWithOrder)
+            if (targetModule == null) {
+                unresolvedFiles.add(file)
+            } else {
+                fileGroups.getOrPut(targetModule.compileIdentityKey) { mutableListOf() }.add(file)
             }
-        }.distinctBy { it.compileGroupKey }
-        if (moduleCompileOrder.size != fileGroups.size) {
+        }
+        val moduleCompileOrder = modulesWithOrder.filter {
+            it.compileIdentityKey in fileGroups
+        }.distinctBy { it.compileIdentityKey }
+        if (unresolvedFiles.isNotEmpty() || moduleCompileOrder.size != fileGroups.size) {
             logger.debug("Find compile order fails, all modules: size ${context.modules.size}, ${context.modules.map { it.value.moduleRootDir }}")
             logger.debug("Find compile order fails, modulesWithOrder: size ${modulesWithOrder.size}, ${modulesWithOrder.map { it.moduleRootDir }}")
             logger.warn("Jugg going to compiles ${task.files.groupBy { it.module.name }}, but only gets: ${moduleCompileOrder.map { it.name }}")
@@ -157,6 +162,39 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
         }
 
         return moduleCompileOrder to fileGroups
+    }
+
+    private fun resolveCompileModule(file: CompileFile, modulesWithOrder: List<ModuleInfo>): ModuleInfo? {
+        val fileRootPath = file.module.normalizedRootPath
+        // Prefer exact source-set match so modules sharing moduleRootDir (e.g. KMP source sets) keep their own config.
+        modulesWithOrder.firstOrNull {
+            it.name == file.module.name && it.normalizedRootPath == fileRootPath
+        }?.let { return it }
+
+        // Fallback by module root for stale ChangedFile.module snapshots without crossing test/main kinds.
+        val candidates = modulesWithOrder.filter {
+            it.normalizedRootPath == fileRootPath && it.isAndroidTestModule == file.module.isAndroidTestModule
+        }
+        if (candidates.size == 1) {
+            return candidates.single()
+        }
+        if (candidates.isEmpty()) {
+            return null
+        }
+        return resolveModuleBySourceDir(file.file, candidates)
+    }
+
+    private fun resolveModuleBySourceDir(file: File, candidates: List<ModuleInfo>): ModuleInfo? {
+        val filePath = file.toPath().toAbsolutePath().normalize()
+        val matched = candidates.mapNotNull { candidate ->
+            val bestDepth = (candidate.sourceDirs + candidate.kotlinCommonSourceDirs)
+                .map { it.toPath().toAbsolutePath().normalize() }
+                .filter { filePath.startsWith(it) }
+                .maxOfOrNull { it.nameCount }
+            bestDepth?.let { candidate to it }
+        }
+        val maxDepth = matched.maxOfOrNull { it.second } ?: return null
+        return matched.filter { it.second == maxDepth }.singleOrNull()?.first
     }
 
     abstract fun doModuleCompile(task: CompileTask, module: ModuleInfo): CompileResult
@@ -170,7 +208,7 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
         val apkGroups = mutableMapOf<ApkFileUnit, MutableList<CompileFile>>()
         val apkCompileOrder = mutableListOf<ApkFileUnit>()
         moduleCompileOrder.forEach {
-            val files = fileGroups[it.compileGroupKey] ?: emptyList()
+            val files = fileGroups[it.compileIdentityKey] ?: emptyList()
             // A module may now belong to multiple APKs. Compile once per APK so resource/manifest/asset
             // stages can emit APK-scoped outputs without losing the original apkPath anchor.
             val apkFiles = context.moduleBelongsApkMap.getAllBelongsApk(it).ifEmpty {
@@ -213,8 +251,11 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
 
     override fun dispose() = Unit
 
-    private val ModuleInfo.compileGroupKey: String
-        get() = if (isAndroidTestModule) "$name@${moduleRootDir.path}" else moduleRootDir.path
+    private val ModuleInfo.normalizedRootPath: String
+        get() = moduleRootDir.absoluteFile.normalize().path
+
+    private val ModuleInfo.compileIdentityKey: String
+        get() = "$name@$normalizedRootPath"
 
     private fun checkTypesCanCompile(task: CompileTask) {
         val invalidFiles = task.files.filter { !supportedTypes.contains(it.type) }
