@@ -109,6 +109,46 @@ class BaseCompilerTest {
     }
 
     @Test
+    fun compile_shouldKeepKmpSourceSetsSeparateWhenDependencyOrderChanges() {
+        val sharedRoot = File(testRoot, "shared")
+        val route = createModule("route.commonMain", File(testRoot, "route"), "debug")
+        val commonTest = createModule("shared.commonTest", sharedRoot, "debug")
+        val commonMain = createModule(
+            "shared.commonMain",
+            sharedRoot,
+            "debug",
+            moduleDependencies = listOf(ModuleDependency(route.name)),
+        )
+        val androidMain = createModule(
+            "shared.androidMain",
+            sharedRoot,
+            "debug",
+            moduleDependencies = listOf(ModuleDependency(commonMain.name)),
+        )
+        val compiler = RecordingCompiler(createContext(commonMain, commonTest, androidMain, route))
+        val commonDir = File(sharedRoot, "src/commonMain/kotlin").apply { mkdirs() }
+        val androidDir = File(sharedRoot, "src/androidMain/kotlin").apply { mkdirs() }
+        val commonFile = File(commonDir, "Common.kt").apply { writeText("class Common") }
+        val androidFile = File(androidDir, "Android.kt").apply { writeText("class Android") }
+
+        compiler.compile(
+            CompileTask(
+                files = listOf(
+                    CompileFile(CompileFile.Type.Kotlin, androidFile, androidDir, androidMain),
+                    CompileFile(CompileFile.Type.Kotlin, commonFile, commonDir, commonMain),
+                ),
+                outputDir = File(testRoot, "staging"),
+                compileStatusHolder = CompileStatusHolder.DEFAULT,
+            )
+        )
+
+        assertEquals(
+            listOf("shared.commonMain" to listOf("Common.kt"), "shared.androidMain" to listOf("Android.kt")),
+            compiler.moduleCompileRecords,
+        )
+    }
+
+    @Test
     fun compile_shouldKeepRootDirFallbackForNonTestModules() {
         val moduleRoot = File(testRoot, "renamed_app")
         val currentModule = createModule("currentApp", moduleRoot, "debug")

@@ -141,7 +141,7 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
     private fun getModuleCompileOrder(task: CompileTask): Pair<List<ModuleInfo>,Map<String, List<CompileFile>>> {
         val modulesWithOrder = context.modulesWithOrder
         // split by module
-        // Only androidTest source-set modules need name-level grouping; other modules keep root-dir fallback for stale ChangedFile.module.
+        // Preserve live source-set identities while retaining the root fallback for stale ChangedFile.module.
         val fileGroups: Map<String, List<CompileFile>> = task.files.groupBy { it.module.compileGroupKey }
         val fileGroupNames = fileGroups.keys.toSet()
         val moduleCompileOrder = modulesWithOrder.filter { module ->
@@ -214,7 +214,18 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
     override fun dispose() = Unit
 
     private val ModuleInfo.compileGroupKey: String
-        get() = if (isAndroidTestModule) "$name@${moduleRootDir.path}" else moduleRootDir.path
+        get() {
+            if (isAndroidTestModule) return "$name@${moduleRootDir.path}"
+            val ownerName = name.substringBeforeLast('.', "")
+            val commonMain = context.modules["$ownerName.commonMain"]
+            // IDE KMP source sets share the Gradle module directory but not its compile dependencies.
+            if (name.contains('.') && commonMain?.moduleRootDir == moduleRootDir &&
+                context.modules[name]?.moduleRootDir == moduleRootDir
+            ) {
+                return "$name@${moduleRootDir.path}"
+            }
+            return moduleRootDir.path
+        }
 
     private fun checkTypesCanCompile(task: CompileTask) {
         val invalidFiles = task.files.filter { !supportedTypes.contains(it.type) }
