@@ -40,6 +40,31 @@ class ModulePathMergePolicyTest {
     }
 
     @Test
+    fun `shouldSkipIdeModule skips KMP unit test source sets`() {
+        listOf(
+            "kmpCompose.commonTest",
+            "kmpCompose.jvmTest",
+            "kmpCompose.androidUnitTest",
+            "kmpCompose.androidHostTest",
+        ).forEach { moduleName ->
+            assertTrue("Expected $moduleName to be skipped for APP", ModulePathMergePolicy.shouldSkipIdeModule(moduleName, BuildTarget.APP))
+            assertTrue("Expected $moduleName to be skipped for ANDROID_TEST", ModulePathMergePolicy.shouldSkipIdeModule(moduleName, BuildTarget.ANDROID_TEST))
+        }
+    }
+
+    @Test
+    fun `resolveIdeModuleName does not map gradle module to commonTest ide module`() {
+        val commonTestIde = module("kmpCompose.commonTest", "debug")
+        val commonMainIde = module("kmpCompose.commonMain", "debug")
+        val gradleModule = module("kmpCompose", "debug")
+
+        assertEquals(
+            "kmpCompose.commonMain",
+            ModulePathMergePolicy.resolveIdeModuleName(gradleModule, listOf(commonTestIde, commonMainIde)),
+        )
+    }
+
+    @Test
     fun `resolveIdeModuleName does not map androidTest gradle module to main ide module by path`() {
         val mainIde = module("common.download", "debug")
         val gradleAndroidTest = module(
