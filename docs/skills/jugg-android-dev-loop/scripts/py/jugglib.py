@@ -314,6 +314,89 @@ def reset_runtime_selection() -> None:
     _selected_project_registered = True
 
 
+def _has_gradle_settings(directory: Path) -> bool:
+    return (directory / "settings.gradle").is_file() or (directory / "settings.gradle.kts").is_file()
+
+
+def _discover_child_gradle_projects(root_dir: Path, max_depth: int = 2) -> list[Path]:
+    if not root_dir.is_dir():
+        return []
+    candidates: list[Path] = []
+    pending: list[tuple[Path, int]] = [(root_dir, 0)]
+    while pending:
+        directory, depth = pending.pop(0)
+        if depth >= max_depth:
+            continue
+        try:
+            children = sorted(directory.iterdir(), key=lambda path: path.name)
+        except OSError:
+            continue
+        for child in children:
+            if not child.is_dir() or child.name.startswith(".") or child.name == "build":
+                continue
+            if _has_gradle_settings(child):
+                candidates.append(child)
+                continue
+            pending.append((child, depth + 1))
+    return candidates
+
+
+def _child_projects_in_endpoints(parent_dir: str, endpoints: list[RuntimeEndpoint]) -> list[str]:
+    parent_key = _project_dir_key(parent_dir).rstrip("/")
+    prefix = "/" if not parent_key else parent_key + "/"
+    idea_children: dict[str, str] = {}
+    all_children: dict[str, str] = {}
+    for endpoint in endpoints:
+        if not _matches_runtime_override(endpoint):
+            continue
+        for project in endpoint.projects:
+            if not project:
+                continue
+            key = _project_dir_key(project)
+            if not key.startswith(prefix):
+                continue
+            all_children.setdefault(key, project)
+            if endpoint.runtime_type == "idea":
+                idea_children.setdefault(key, project)
+    if idea_children:
+        return list(idea_children.values())
+    return list(all_children.values())
+
+
+def _fail_ambiguous_child_projects(parent_dir: str, candidates: list[str]) -> None:
+    print(
+        f"ERROR: Multiple Android/Gradle projects found under '{parent_dir}':",
+        file=sys.stderr,
+    )
+    for candidate in candidates:
+        print(f"       - {candidate}", file=sys.stderr)
+    print(
+        "       Run this command inside the target project or pass --project-dir <path>.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
+def _resolve_child_project_for_parent_dir(
+    display_project_dir: str,
+    endpoints: list[RuntimeEndpoint],
+) -> Optional[str]:
+    if _has_gradle_settings(Path(display_project_dir)):
+        return None
+    endpoint_children = _child_projects_in_endpoints(display_project_dir, endpoints)
+    if len(endpoint_children) == 1:
+        return endpoint_children[0]
+    if len(endpoint_children) > 1:
+        _fail_ambiguous_child_projects(display_project_dir, endpoint_children)
+
+    disk_children = _discover_child_gradle_projects(Path(display_project_dir))
+    if len(disk_children) == 1:
+        return str(disk_children[0])
+    if len(disk_children) > 1:
+        _fail_ambiguous_child_projects(display_project_dir, [str(path) for path in disk_children])
+    return None
+
+
 def candidate_project_dir() -> str:
     """Resolve the project a standalone daemon should initialize."""
     if project_dir_override:
@@ -323,7 +406,7 @@ def candidate_project_dir() -> str:
         return _resolve_to_absolute_path(_convert_posix_style_windows_path(trimmed))
     current = Path.cwd().resolve()
     for directory in (current, *current.parents):
-        if (directory / "settings.gradle").is_file() or (directory / "settings.gradle.kts").is_file():
+        if _has_gradle_settings(directory):
             return str(directory)
     return str(current)
 
@@ -658,7 +741,12 @@ def _select_global_runtime(endpoints: list[RuntimeEndpoint]) -> Optional[Runtime
     eligible = [endpoint for endpoint in endpoints if _matches_runtime_override(endpoint)]
     supported = [endpoint for endpoint in eligible if "settings" in endpoint.capabilities]
     eligible = supported or eligible
-    project = normalize_project_dir(candidate_project_dir())
+    display_project = candidate_project_dir()
+    project = normalize_project_dir(display_project)
+    if not project_dir_override.strip() and not _has_gradle_settings(Path(display_project)):
+        endpoint_children = _child_projects_in_endpoints(display_project, eligible)
+        if len(endpoint_children) == 1:
+            project = normalize_project_dir(endpoint_children[0])
     selected = _select_runtime(eligible, project, bool(project_dir_override.strip()))
     return selected or next((endpoint for endpoint in eligible if endpoint.runtime_type == "idea"),
                             next(iter(eligible), None))
@@ -713,6 +801,16 @@ def resolve_port() -> int:
         runtime_project_dir,
         allow_parent_project,
     )
+    if not allow_parent_project and (selected is None or not project_registered):
+        child_project = _resolve_child_project_for_parent_dir(display_project_dir, endpoints)
+        if child_project:
+            display_project_dir = child_project
+            runtime_project_dir = normalize_project_dir(child_project)
+            selected, project_registered = _select_runtime_or_standalone(
+                endpoints,
+                runtime_project_dir,
+                allow_parent_project,
+            )
     if selected is not None and project_registered and discovery_reported.is_set():
         _print_progress_heartbeat(f"Using {selected.runtime_type} runtime on port {selected.port}.")
     launch: Optional[StandaloneLaunch] = None

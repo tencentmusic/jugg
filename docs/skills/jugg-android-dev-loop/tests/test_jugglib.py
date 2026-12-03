@@ -84,6 +84,7 @@ class ResolvePortTest(unittest.TestCase):
     def tearDown(self):
         import shutil
         jugglib.reset_runtime_selection()
+        jugglib.set_project_dir_override("")
         jugglib.set_runtime_type_override("")
         shutil.rmtree(self.tmp, ignore_errors=True)
 
@@ -597,6 +598,78 @@ class ResolvePortTest(unittest.TestCase):
 
         self.assertEqual(12321, port)
         mock_launch.assert_called_once_with(nested_project_dir)
+
+    def test_parent_dir_selects_unique_child_project_owned_by_idea(self):
+        parent_dir = os.path.join(self.tmp, "jojo")
+        android_dir = os.path.join(parent_dir, "android")
+        os.makedirs(android_dir)
+        endpoints = [
+            jugglib.RuntimeEndpoint(12320, "idea", [android_dir]),
+            jugglib.RuntimeEndpoint(12321, "standalone", [os.path.join(self.tmp, "other")]),
+        ]
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=endpoints):
+            port = jugglib.resolve_port()
+
+        self.assertEqual(12320, port)
+        self.assertEqual(jugglib.normalize_project_dir(android_dir), jugglib._selected_project_dir)
+
+    def test_parent_dir_launches_standalone_for_unique_child_gradle_project(self):
+        parent_dir = os.path.join(self.tmp, "jojo")
+        android_dir = os.path.join(parent_dir, "android")
+        os.makedirs(android_dir)
+        Path(android_dir, "settings.gradle.kts").write_text("")
+        child_endpoint = jugglib.RuntimeEndpoint(12321, "standalone", [android_dir])
+
+        class RunningProcess:
+            def poll(self):
+                return None
+
+        launch = jugglib.StandaloneLaunch(RunningProcess(), Path(android_dir) / "startup.log")
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(
+                 jugglib,
+                 "discover_runtime_endpoints",
+                 side_effect=[[], [], [child_endpoint]],
+             ), \
+             patch.object(jugglib, "launch_standalone", return_value=launch) as mock_launch:
+            port = jugglib.resolve_port()
+
+        self.assertEqual(12321, port)
+        mock_launch.assert_called_once_with(android_dir)
+
+    def test_parent_dir_fails_on_ambiguous_child_gradle_projects(self):
+        parent_dir = os.path.join(self.tmp, "jojo")
+        app_a = os.path.join(parent_dir, "app_a")
+        app_b = os.path.join(parent_dir, "app_b")
+        os.makedirs(app_a)
+        os.makedirs(app_b)
+        Path(app_a, "settings.gradle").write_text("")
+        Path(app_b, "settings.gradle.kts").write_text("")
+
+        stderr = io.StringIO()
+        with patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[]), \
+             contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as raised:
+                jugglib.resolve_port()
+
+        self.assertNotEqual(0, raised.exception.code)
+        self.assertIn("Multiple Android/Gradle projects found", stderr.getvalue())
+
+    def test_global_runtime_selection_matches_unique_child_project_from_parent_dir(self):
+        parent_dir = os.path.join(self.tmp, "jojo")
+        android_dir = os.path.join(parent_dir, "android")
+        os.makedirs(android_dir)
+        idea_ep = jugglib.RuntimeEndpoint(12320, "idea", [android_dir], capabilities=("settings",))
+        standalone_ep = jugglib.RuntimeEndpoint(12321, "standalone", [], capabilities=("settings",))
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=parent_dir):
+            selected = jugglib._select_global_runtime([standalone_ep, idea_ep])
+
+        self.assertEqual(idea_ep, selected)
 
     def test_same_project_selection_prefers_idea_over_last_standalone_owner(self):
         project_dir = os.path.join(self.tmp, "project")
