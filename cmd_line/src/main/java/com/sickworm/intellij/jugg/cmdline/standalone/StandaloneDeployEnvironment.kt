@@ -22,6 +22,7 @@ import java.io.File
 /** Connects shared deployment to standalone logging and ddmlib devices. */
 class StandaloneDeployEnvironment(
     private val deviceManager: StandaloneDeviceManager, private val logger: Logger,
+    private val adbExecutablePath: String,
 ) : IDeployHost {
     override val applyChangesExecutor: IApplyChangesExecutor = StandaloneApplyChangesExecutor()
     override val isDirectOverlayEnabled: Boolean = false
@@ -30,7 +31,7 @@ class StandaloneDeployEnvironment(
     override fun installersRoot(): String = installersRoot
     override fun createDeployDebugger(applyChangesExecutor: IApplyChangesExecutor): IDeployDebugger = NoDeployDebugger
     override fun createDeviceAdb(device: IDevice, logger: Logger): IDeviceAdb {
-        return StandaloneDeviceAdb(deviceManager.deviceOperations(device), logger)
+        return StandaloneDeviceAdb(deviceManager.deviceOperations(device), logger, adbExecutablePath)
     }
 
     override fun onDeployMessage(message: String, uiHandler: CompileUiHandler) {
@@ -61,7 +62,9 @@ class StandaloneDeployEnvironment(
     }
 
     private class StandaloneDeviceAdb(
-        private val operations: StandaloneDeviceManager.StandaloneDeviceOperations, private val logger: Logger,
+        private val operations: StandaloneDeviceManager.StandaloneDeviceOperations,
+        private val logger: Logger,
+        override val adbExecutablePath: String,
     ) : IDeviceAdb {
         override val displayName: String get() = operations.displayName
         override val api: Int get() = operations.api

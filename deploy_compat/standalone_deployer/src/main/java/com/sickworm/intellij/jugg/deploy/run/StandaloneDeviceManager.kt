@@ -7,6 +7,7 @@ import com.android.tools.deployer.common.AdbClient
 import com.android.utils.StdLogger
 import com.sickworm.intellij.jugg.deploy.api.Deploy
 import com.sickworm.intellij.jugg.deploy.api.IDevice
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
@@ -14,7 +15,9 @@ import java.util.concurrent.TimeUnit
 /** Provides the standalone ddmlib device boundary used by the shared deploy lifecycle. */
 class StandaloneDeviceManager(adbFile: File) : AutoCloseable {
     private val converter = StandaloneDeployApiConverter()
-    private val bridge = acquireBridge(adbFile)
+    private val bridgeConnection = acquireBridge(adbFile)
+    private val bridge = bridgeConnection.first
+    val adbExecutablePath: String get() = bridgeConnection.second
     private var closed = false
 
     fun devices(): List<IDevice> = bridge.devices.map(converter::toJuggDevice)
@@ -53,21 +56,27 @@ class StandaloneDeviceManager(adbFile: File) : AutoCloseable {
 
         fun shellStreaming(cmd: String, lineConsumer: (String) -> Unit, cancelSignal: () -> Boolean) {
             val receiver = object : IShellOutputReceiver {
-                private val buffer = StringBuilder()
+                private val buffer = ByteArrayOutputStream()
 
                 override fun addOutput(data: ByteArray, offset: Int, length: Int) {
-                    buffer.append(String(data, offset, length, StandardCharsets.UTF_8))
-                    var newlineIndex = buffer.indexOf('\n')
-                    while (newlineIndex >= 0) {
-                        lineConsumer(buffer.substring(0, newlineIndex).trimEnd('\r'))
-                        buffer.delete(0, newlineIndex + 1)
-                        newlineIndex = buffer.indexOf('\n')
+                    val end = offset + length
+                    var lineStart = offset
+                    for (index in offset until end) {
+                        if (data[index] != '\n'.code.toByte()) continue
+                        buffer.write(data, lineStart, index - lineStart)
+                        emitLine()
+                        lineStart = index + 1
                     }
+                    buffer.write(data, lineStart, end - lineStart)
                 }
 
                 override fun flush() {
-                    if (buffer.isNotEmpty()) lineConsumer(buffer.toString().trimEnd('\r'))
-                    buffer.clear()
+                    if (buffer.size() > 0) emitLine()
+                }
+
+                private fun emitLine() {
+                    lineConsumer(buffer.toString(StandardCharsets.UTF_8).trimEnd('\r'))
+                    buffer.reset()
                 }
 
                 override fun isCancelled(): Boolean = cancelSignal()
@@ -94,25 +103,31 @@ class StandaloneDeviceManager(adbFile: File) : AutoCloseable {
     }
 
     companion object {
-        private var bridge: AndroidDebugBridge? = null
+        private var connection: Pair<AndroidDebugBridge, String>? = null
         private var referenceCount = 0
 
         @Synchronized
-        private fun acquireBridge(adbFile: File): AndroidDebugBridge {
+        private fun acquireBridge(adbFile: File): Pair<AndroidDebugBridge, String> {
             AndroidDebugBridge.initIfNeeded(false)
-            val result = bridge ?: AndroidDebugBridge.createBridge(adbFile.path, false).also { bridge = it }
+            val current = connection ?: adbFile.absolutePath.let { path ->
+                val bridge = checkNotNull(AndroidDebugBridge.createBridge(path, false)) {
+                    "Could not start ADB bridge using $path."
+                }
+                (bridge to path).also { connection = it }
+            }
+            val bridge = current.first
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-            while (!result.hasInitialDeviceList() && System.nanoTime() < deadline) Thread.sleep(50)
-            check(result.hasInitialDeviceList()) { "ADB initial device list did not become ready within 10 seconds." }
+            while (!bridge.hasInitialDeviceList() && System.nanoTime() < deadline) Thread.sleep(50)
+            check(bridge.hasInitialDeviceList()) { "ADB initial device list did not become ready within 10 seconds." }
             referenceCount++
-            return result
+            return current
         }
 
         @Synchronized
         private fun releaseBridge() {
             referenceCount--
             if (referenceCount > 0) return
-            bridge = null
+            connection = null
             referenceCount = 0
             AndroidDebugBridge.disconnectBridge()
             AndroidDebugBridge.terminate()

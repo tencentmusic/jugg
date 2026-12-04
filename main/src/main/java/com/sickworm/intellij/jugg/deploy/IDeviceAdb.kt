@@ -16,6 +16,9 @@ interface IDeviceAdb {
 
     val isOnline: Boolean
 
+    /** Executable used for host-side ADB commands when the transport owns its SDK selection. */
+    val adbExecutablePath: String? get() = null
+
     fun execAdbShellCmd(cmd: String): String
 
     /**

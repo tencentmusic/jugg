@@ -11,8 +11,9 @@ class StandaloneCompileEnvironmentSource(
     private val environment: Map<String, String> = System.getenv(),
 ) : ICompileEnvironmentSource {
     override fun getAndroidHome(logger: Logger): File? {
-        val environmentPath = environment["ANDROID_HOME"] ?: environment["ANDROID_SDK_ROOT"]
-        environmentPath?.takeIf { it.isNotBlank() }?.let { return File(it) }
+        val environmentPath = environment["ANDROID_HOME"]?.takeIf { it.isNotBlank() }
+            ?: environment["ANDROID_SDK_ROOT"]?.takeIf { it.isNotBlank() }
+        environmentPath?.let { return File(it) }
         val localProperties = projectDir.resolve("local.properties")
         if (!localProperties.isFile) return null
         return runCatching {
@@ -21,6 +22,12 @@ class StandaloneCompileEnvironmentSource(
         }.onFailure {
             logger.warn("Read Android SDK from local.properties failed.", it)
         }.getOrNull()
+    }
+
+    internal fun resolveAdb(logger: Logger): File {
+        val androidHome = getAndroidHome(logger) ?: return File("adb")
+        return listOf(File(androidHome, "platform-tools/adb"), File(androidHome, "platform-tools/adb.exe"))
+            .firstOrNull(File::isFile) ?: File("adb")
     }
 
     override fun buildCompileEnv(logger: Logger): List<String> {

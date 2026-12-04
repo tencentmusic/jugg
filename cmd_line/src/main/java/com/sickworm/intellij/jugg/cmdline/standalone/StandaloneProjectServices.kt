@@ -81,7 +81,7 @@ internal class StandaloneProjectServices(
 
     val compileEnvironmentSource = StandaloneCompileEnvironmentSource(projectDir)
     private var deviceManager: StandaloneDeviceManager? = null
-    private val adbFile = resolveAdb()
+    private val adbFile = compileEnvironmentSource.resolveAdb(logger)
     private val fileChangesHandler: IFileChangesHandler = FileChangesHandler(projectDir, pathManager.juggRootDir, logger)
     private val deployHistoryManager: IDeployHistoryManager = DeployHistoryManager(pathManager, fileChangesHandler, logger)
     private val deployTargetManagerInside = StandaloneDeployTargetManager(::getDeviceManager, ::deployEnvironment, logger)
@@ -324,24 +324,19 @@ internal class StandaloneProjectServices(
 
     internal fun deployEnvironment(): StandaloneDeployEnvironment {
         deployEnvironmentInside?.let { return it }
-        return StandaloneDeployEnvironment(getDeviceManager(), logger).also {
+        val deviceManager = getDeviceManager()
+        return StandaloneDeployEnvironment(deviceManager, logger, deviceManager.adbExecutablePath).also {
             deployEnvironmentInside = it
         }
     }
 
     private fun getDeviceManager(): StandaloneDeviceManager {
         deviceManager?.let { return it }
-        check(adbFile.isFile) { "ADB executable not found. Set ANDROID_HOME or ANDROID_SDK_ROOT." }
+        check(adbFile.isFile) { "ADB executable not found. Set ANDROID_HOME, ANDROID_SDK_ROOT, or sdk.dir in local.properties." }
         return StandaloneDeviceManager(adbFile).also { manager ->
             resources.register(manager::close)
             deviceManager = manager
         }
-    }
-
-    private fun resolveAdb(): File {
-        val androidHome = compileEnvironmentSource.getAndroidHome(logger) ?: return File("adb")
-        return listOf(File(androidHome, "platform-tools/adb"), File(androidHome, "platform-tools/adb.exe"))
-            .firstOrNull(File::isFile) ?: File("adb")
     }
 
     override fun close() {
