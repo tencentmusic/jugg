@@ -58,8 +58,8 @@
 
 ## Commit conventions
 
-1. When code or documentation changes pass the required verification, commit only the current task's changes by default unless the user asks not to commit; do not commit unverified or failing changes.
-2. Stage only the exact files changed for the task (`git add -- <paths>`); never use `git add -A` or `git add .`. If the index already has unrelated staged changes, or a touched file already contained unrelated uncommitted edits, skip committing and explain why.
+1. When code or documentation changes pass the task's selected verification (targeted tests or alternative verification), commit only the current task's changes by default before finishing your reply, unless the user asks not to commit; do not commit unverified or failing changes.
+2. Stage only the exact files changed for the task (`git add -- <paths>`); never use `git add -A` or `git add .`. Unrelated modified or untracked files elsewhere in the working tree do not block committing this task's files; skip committing and explain why only if the index already has unrelated staged changes or a touched file already contained unrelated uncommitted edits.
 3. Write the commit message in English with title `[prefix][module] subject`; the tags are adjacent and each appears once, and the subject starts with a lowercase letter and has no trailing period.
 4. Choose the prefix by user-observable behavior:
    - `[bugfix]`: an existing capability has a defect, unexpected behavior, or a result contrary to expectations.
@@ -100,7 +100,7 @@ For plugin runtime problems such as incremental compilation failure, Android run
 
 ## Mandatory AI workflow
 
-**Complete steps 1 and 2 in order for every task. Do not read code or use Edit/Write tools before completing step 1 and the documentation location in step 2. At task completion, output the checklist in step 3.**
+**Complete steps 1 and 2 in order for every task. Do not read code or use Edit/Write tools before completing step 1 and the documentation location in step 2. When files are changed and pass verification, commit them per `Commit conventions` before outputting the step 3 checklist.**
 
 Even when a question names a path outside this project (such as `AndroidStudioProjects/`), do not skip this workflow. Errors such as missing `R` classes, dex merge failures, or Gradle upgrade failures may involve Jugg incremental compilation; read the documentation before concluding relevance.
 
@@ -118,6 +118,8 @@ Even when a question names a path outside this project (such as `AndroidStudioPr
 List every document actually read in steps 1 and 2 under `Basis` in the step 3 checklist.
 
 ### 3. Execute and respond
+
+When the task modified files and passed the selected verification, follow `Commit conventions` (`git add -- <paths>` and `git commit`) **before** outputting the checklist below, and record the resulting commit hash and message under `- Commit:`. Skip committing only when the user asks not to commit, verification failed or was not run, the index already has unrelated staged changes, or a touched file already contained unrelated uncommitted edits (state the reason under `- Commit:`).
 
 For external read-only Android investigations guided by [local-agent-investigation-guide.md](.agents/skills/issue-handler/references/local-agent-investigation-guide.md), use that guide's concise conclusion, key evidence, and next action without the development checklist; prerequisite reading and evidence requirements still apply. Repository development, maintenance, and other tasks must include this exact section. Combine verification evidence according to task type; omit meaningless `N/A` entries:
 
