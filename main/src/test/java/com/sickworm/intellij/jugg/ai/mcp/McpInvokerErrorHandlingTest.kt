@@ -185,7 +185,7 @@ class McpInvokerErrorHandlingTest : McpInvokerTestBase() {
     }
 
     @Test
-    fun testRestartAppRejectSerialArgument() {
+    fun testRestartAppRejectsNonStringSerialArgument() {
         val invoker = newToolInvoker()
         val response = invoker.invokeMcp(
             McpJsonRpcRequest(
@@ -193,7 +193,7 @@ class McpInvokerErrorHandlingTest : McpInvokerTestBase() {
                 id = 9,
                 params = mapOf(
                     "name" to "restart",
-                    "arguments" to mapOf("projectDir" to "/tmp/projectA", "serial" to "invalid")
+                    "arguments" to mapOf("projectDir" to "/tmp/projectA", "serial" to true)
                 )
             )
         )
@@ -201,7 +201,7 @@ class McpInvokerErrorHandlingTest : McpInvokerTestBase() {
         val result = response.result as McpToolCallResult
         Assert.assertTrue(result.isError)
         Assert.assertEquals(McpErrorCode.INVALID_PARAMS, result.structuredContent["errorCode"])
-        Assert.assertTrue(result.content.first().text.contains("Unknown argument(s): serial"))
+        Assert.assertTrue(result.content.first().text.contains("serial must be string"))
     }
 
     @Test
