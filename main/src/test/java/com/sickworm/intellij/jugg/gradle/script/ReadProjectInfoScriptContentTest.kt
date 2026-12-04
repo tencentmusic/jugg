@@ -79,6 +79,10 @@ class ReadProjectInfoScriptContentTest {
             "moduleBuildPathInfo factory should stay on one line",
         )
         assertFalse(scriptText.contains("gradle.buildFinished("))
+        assertFalse(
+            Regex("""\bFiles\.(readString|writeString)\s*\(""").containsMatchIn(scriptText),
+            "Files.readString and Files.writeString require Java 11",
+        )
         assertFalse(scriptText.contains("stackTraceToString("))
         assertFalse(scriptText.contains("firstChar.toInt()"))
         assertFalse(Regex("""\.code\b""").containsMatchIn(scriptText), "Char.code is Kotlin 1.5+ API, not supported in Gradle 7")

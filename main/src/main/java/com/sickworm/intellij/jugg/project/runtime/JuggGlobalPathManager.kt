@@ -63,7 +63,7 @@ object JuggGlobalPathManager {
 
     private fun readConfiguredRootDir(userHome: File): File {
         return try {
-            val text = Files.readString(File(userHome, ".juggdir").toPath()).trim()
+            val text = Files.newBufferedReader(File(userHome, ".juggdir").toPath()).use { it.readText() }.trim()
             require(!text.contains('\n') && !text.contains('\r'))
             require(text.substringBefore(':').trim() == "juggdir")
             val path = text.substringAfter(':', "").trim()
@@ -83,7 +83,7 @@ object JuggGlobalPathManager {
         val locator = File(currentUserHome, ".juggdir")
         val temp = Files.createTempFile(currentUserHome.toPath(), ".juggdir-", ".tmp")
         try {
-            Files.writeString(temp, "juggdir: ${root.path}\n")
+            Files.newBufferedWriter(temp).use { it.write("juggdir: ${root.path}\n") }
             Files.move(temp, locator.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
             Files.deleteIfExists(temp)
