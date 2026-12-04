@@ -58,7 +58,7 @@ class CmdLineDistributionArchitectureTest {
             assertTrue(installCmd.contains("where java"))
             assertTrue(installCmd.contains("StandaloneBundleInstallerMain \"%~dp0.\" %*"))
             assertTrue(posixCli.contains("sys.version_info < (3, 7)"))
-            assertTrue(windowsCli.contains("sys.version_info ^< (3, 7)"))
+            assertTrue(windowsCli.contains("sys.version_info >= (3, 7)"))
         }
     }
 
@@ -100,7 +100,7 @@ class CmdLineDistributionArchitectureTest {
                 public static void main(String[] args) throws Exception {
                     Class<?> type = Class.forName("com.sickworm.intellij.jugg.deploy.run.StandaloneDeployerResources");
                     Object instance = type.getField("INSTANCE").get(null);
-                    type.getMethod("prepare", String.class).invoke(instance, "test-version");
+                    type.getMethod("prepare").invoke(instance);
                 }
             }
         """.trimIndent())

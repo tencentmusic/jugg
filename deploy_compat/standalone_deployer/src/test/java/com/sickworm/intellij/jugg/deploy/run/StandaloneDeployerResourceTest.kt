@@ -1,33 +1,39 @@
 package com.sickworm.intellij.jugg.deploy.run
 
 import com.android.tools.deployer.Version
-import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class StandaloneDeployerResourceTest {
 
-    private val originalRootDir = JuggGlobalPathManager.rootDir
+    private val originalRootDir = System.getProperty("jugg.root.dir")
 
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
     @After
     fun tearDown() {
-        JuggGlobalPathManager.rootDir = originalRootDir
+        if (originalRootDir == null) {
+            System.clearProperty("jugg.root.dir")
+        } else {
+            System.setProperty("jugg.root.dir", originalRootDir)
+        }
     }
 
     @Test
     fun `prepare validates protocol and extracts all installer binaries`() {
-        JuggGlobalPathManager.rootDir = temporaryFolder.newFolder("jugg-home")
+        // The runtime may have already selected the Gradle test root in this worker.
+        val root = originalRootDir?.let(::File) ?: temporaryFolder.newFolder("jugg-home")
+        System.setProperty("jugg.root.dir", root.absolutePath)
 
         val prepared = StandaloneDeployerResources.prepare()
 
-        assertEquals(JuggGlobalPathManager.resourceFile("deployer/quail").canonicalFile, prepared.directory)
+        assertEquals(root.resolve("resources/deployer/quail").canonicalFile, prepared.directory)
         assertEquals(1, prepared.metadata.schemaVersion)
         assertEquals("c52d6b25", Version.hash())
         assertEquals(Version.hash(), prepared.metadata.protocolVersion)

@@ -130,7 +130,7 @@ class DeployCompatArchitectureTest {
             val text = file.readText()
             val signatureText = text.lineSequence()
                 .filterNot { it.contains('"') }
-                .filterNot { it.trimStart().startsWith("*") }
+                .filterNot { it.trimStart().startsWith("*") || it.trimStart().startsWith("//") }
                 .joinToString("\n")
             legacyTypes.forEach { legacyType ->
                 val importReference = Regex("""import\s+com\.android\.tools\.deployer\.(\*|$legacyType)\b""")

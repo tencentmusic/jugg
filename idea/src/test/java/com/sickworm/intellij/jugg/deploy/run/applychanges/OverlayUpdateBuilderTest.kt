@@ -1,6 +1,5 @@
 package com.sickworm.intellij.jugg.deploy.run.applychanges
 
-import com.android.tools.deployer.DeploymentCacheDatabase
 import com.android.tools.deployer.OverlayId
 import com.sickworm.intellij.jugg.deploy.api.Apk
 import com.sickworm.intellij.jugg.deploy.api.ApkEntry
@@ -131,7 +130,7 @@ class OverlayUpdateBuilderTest {
         return JuggDeploymentCacheEntry(
             raw = Any(),
             apks = listOf(apk),
-            overlayId = com.sickworm.intellij.jugg.deploy.run.JuggOverlayId(Any(), "base", true),
+            overlayId = OverlayId(emptyList()).toJuggOverlayId(),
         )
     }
 

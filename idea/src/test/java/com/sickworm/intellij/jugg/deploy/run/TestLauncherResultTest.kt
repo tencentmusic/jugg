@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.deploy.run
 
 import com.sickworm.intellij.jugg.deploy.api.IDevice
+import com.sickworm.intellij.jugg.deploy.api.IRuntimeDevice
 import com.sickworm.intellij.jugg.deploy.api.AndroidVersion
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.apk.ApkFileUnit
@@ -17,6 +18,7 @@ import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import java.io.File
+import com.android.ddmlib.IDevice as StudioDevice
 
 class TestLauncherResultTest {
 
@@ -29,15 +31,7 @@ class TestLauncherResultTest {
         instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner",
     )
 
-    private fun device(): IDevice {
-        val device = mock(IDevice::class.java)
-        `when`(device.serialNumber).thenReturn("emulator-5554")
-        `when`(device.version).thenReturn(AndroidVersion(35, null))
-        `when`(device.getProperty("ro.product.manufacturer")).thenReturn("Google")
-        `when`(device.getProperty("ro.product.model")).thenReturn("Pixel_9")
-        `when`(device.isOnline).thenReturn(true)
-        return device
-    }
+    private fun device(): IDevice = deviceWithSerial("emulator-5554")
 
 
     @Test
@@ -643,11 +637,7 @@ class TestLauncherSmEventSinkTest {
         instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner",
     )
 
-    private fun device(): IDevice {
-        val device = mock(IDevice::class.java)
-        `when`(device.serialNumber).thenReturn("emulator-5554")
-        return device
-    }
+    private fun device(): IDevice = deviceWithSerial("emulator-5554")
 
     @Test
     fun `run sends parser events to test event sink without changing success`() {
@@ -849,7 +839,11 @@ class TestLauncherSmEventSinkTest {
 }
 
 private fun deviceWithSerial(serial: String): IDevice {
-    val device = mock(IDevice::class.java)
+    val device = mock(IRuntimeDevice::class.java)
+    val runtimeDevice = mock(StudioDevice::class.java)
+    `when`(device.runtimeDevice).thenReturn(runtimeDevice)
+    `when`(runtimeDevice.serialNumber).thenReturn(serial)
+    `when`(runtimeDevice.version).thenReturn(com.android.sdklib.AndroidVersion(35))
     `when`(device.serialNumber).thenReturn(serial)
     `when`(device.version).thenReturn(AndroidVersion(35, null))
     `when`(device.getProperty("ro.product.manufacturer")).thenReturn("Google")
