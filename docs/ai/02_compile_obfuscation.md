@@ -28,7 +28,7 @@ This page explains how incremental DEX output keeps the installed minified APK's
 | `usage.txt` | Same variant mapping directory | Optional for replacing R8-removed methods in bridge inputs with compatibility stubs. Its absence or read failure does not stop ordinary remapping. |
 | `MinifyInfo` | `CompileEffectAnalyzer` and deployment database | Carries affected class names plus original `.class` files. Redirect targets are limited to affected classes with a matching class file. |
 
-At the application Gradle boundary, `GradleApplicationInjector` writes `build/jugg/proguard-rules.pro` and attaches it to build types it judges minified. The rules keep `Application` and `AppComponentFactory` subclasses and suppress R8 warnings for selected bundled Dragonfly Kotlin references and `org.jetbrains.annotations.NotNull`/`Nullable`, which may be absent from a Java-only app classpath. A warning suppressed there does not establish that a later incremental DEX reference was correctly remapped; use the selected variant's mapping and staged/APK DEX for that diagnosis.
+At the application Gradle boundary, `GradleApplicationInjector` writes `build/jugg/proguard-rules.pro` and attaches it to build types it judges minified. The rules keep `Application` and `AppComponentFactory` subclasses and suppress R8 warnings for selected bundled Dragonfly Kotlin references, `org.jetbrains.annotations.NotNull`/`Nullable`, and the optional `androidx.compose.runtime.tooling.CompositionGroup` reference from Dragonfly. A Java-only app can omit these classes from its classpath. A warning suppressed there does not establish that a later incremental DEX reference was correctly remapped; use the selected variant's mapping and staged/APK DEX for that diagnosis.
 
 ## 4. Cross-Stage Flow
 
