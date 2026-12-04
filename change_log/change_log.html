@@ -1,5 +1,5 @@
 <h1>Change Log</h1>
-<h2>3.6.10 (2026.12.02)</h2>
+<h2>3.6.11 (2026.12.04)</h2>
 <ol>
     <li>[feature] Support incremental Native .so hot update: skip APK repackaging and reinstallation when only .so files change (enabled in Settings under '.so(native library) hot update')</li>
     <li>[feature] Support running declared codegen tasks (such as IDL) before C++ incremental native builds and including generated code in incremental compilation</li>
@@ -62,6 +62,8 @@
     <li>[bugfix][compile] Fix unresolved hidden framework API errors during incremental compilation for library modules</li>
     <li>[bugfix][compile] Fix runtime AbstractMethodError when adding interface default methods and compiling implementing classes in the same round on minSdk < 24</li>
     <li>[bugfix][compat] Fix hot reload failures when adding methods in Android Studio Quail and newer</li>
+    <li>[bugfix][compile] Fix aapt2 initialization failure caused by file handle lock when running multiple Android Studio instances on Windows</li>
+    <li>[bugfix][compile] Fix incremental compilation failure when multiple KMP source sets share a root directory</li>
 </ol>
 <h2>3.5.5 (2026.10.22)</h2>
 <ol>

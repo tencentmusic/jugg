@@ -1,3 +1,9 @@
+- version: 3.6.11
+  date: 2026.12.04
+  updates:
+    - "[bugfix][compile] Fix aapt2 initialization failure caused by file handle lock when running multiple Android Studio instances on Windows"
+    - "[bugfix][compile] Fix incremental compilation failure when multiple KMP source sets share a root directory"
+
 - version: 3.6.10
   date: 2026.12.02
   updates:
