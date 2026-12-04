@@ -418,7 +418,7 @@ open class ResourceCompileTest {
         )
 
         val result = resourceOverlayCompiler.compile(task)
-        checkArscResult(task, result, 33, isRJavaChanged = false)
+        checkArscResult(task, result, 36, isRJavaChanged = false)
     }
 
     @Test

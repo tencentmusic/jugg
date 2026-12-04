@@ -11,7 +11,8 @@ import com.sickworm.intellij.jugg.compiler.CompileTask
 import com.sickworm.intellij.jugg.compiler.CompileResult
 import com.sickworm.intellij.jugg.compiler.file
 import com.sickworm.intellij.jugg.compiler.source.kotlin.KotlinCompilerOutputParser
-import com.sickworm.intellij.jugg.mock.TestGlobal
+import com.sickworm.intellij.jugg.mock.StdLogger
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.net.URLClassLoader
@@ -34,7 +35,7 @@ class ComposeResourceGeneratorBridgeTest {
             File("/tmp/generated"),
             module,
         )
-        val parser = KotlinCompilerOutputParser(listOf(generated), TestGlobal.logger)
+        val parser = KotlinCompilerOutputParser(listOf(generated), StdLogger("ComposeResourceGeneratorBridgeTest"))
         parser.printStream.println("error: original generated Kotlin diagnostic")
         parser.flush()
         val generatedResult = CompileResult(
@@ -224,14 +225,24 @@ class ComposeResourceGeneratorBridgeTest {
 
     private fun pluginJar(): File = composePluginJar("1.7.3")
 
-    private fun composePluginJar(version: String): File = fixtureClasspathFile("compose-gradle-plugin-$version.jar")
+    private fun composePluginJar(version: String): File =
+        fixtureClasspathFile("org.jetbrains.compose", "compose-gradle-plugin", version)
 
-    private fun kotlinStdlib(version: String = "2.1.0"): File = fixtureClasspathFile("kotlin-stdlib-$version.jar")
+    private fun kotlinStdlib(version: String = "2.1.0"): File =
+        fixtureClasspathFile("org.jetbrains.kotlin", "kotlin-stdlib", version)
 
-    private fun fixtureClasspathFile(name: String): File {
-        val cache = File(System.getProperty("user.home"), ".gradle/caches/modules-2/files-2.1")
-        return cache.walkTopDown().firstOrNull { it.isFile && it.name == name }
-            ?: error("Compose fixture classpath entry is missing: $name")
+    private fun fixtureClasspathFile(group: String, artifact: String, version: String): File {
+        val gradleHomes = listOfNotNull(
+            System.getenv("GRADLE_USER_HOME"),
+            System.getProperty("gradle.user.home"),
+            File(System.getProperty("user.home"), ".gradle").path,
+        ).distinct()
+        val name = "$artifact-$version.jar"
+        val jar = gradleHomes.asSequence()
+            .flatMap { File(it, "caches/modules-2/files-2.1/$group/$artifact/$version").walkTopDown() }
+            .firstOrNull { it.isFile && it.name == name }
+        assumeTrue("Compose fixture classpath entry is missing: $name", jar != null)
+        return checkNotNull(jar)
     }
 
     private fun disposable() = object : Disposable {
