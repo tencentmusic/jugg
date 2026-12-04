@@ -1,6 +1,5 @@
 package com.sickworm.intellij.jugg.ai.mcp.actions
 
-import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
 import com.sickworm.intellij.jugg.ai.mcp.McpJsonSchemaObject
 import com.sickworm.intellij.jugg.ai.mcp.McpToolDefinition
@@ -37,7 +36,6 @@ class CleanReinstallApkMcpToolAction : McpToolAction {
         waitAppReadyAfterSuccess: Boolean,
         targetDeviceSerial: String?,
     ): McpToolResult {
-        ForceGradleCompileHelper.isCleanAndReinstallNextTime = true
         return CompileAndDeployMcpToolAction.deployAction(
             runtime = runtime,
             toolName = McpToolActionRegistry.ToolNames.REINSTALL,

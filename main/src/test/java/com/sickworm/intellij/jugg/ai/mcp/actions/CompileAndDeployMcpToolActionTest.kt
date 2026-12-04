@@ -15,6 +15,7 @@ import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
 import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
 import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
+import com.sickworm.intellij.jugg.ai.mcp.util.LastDeployTimestampRegistry
 import com.sickworm.intellij.jugg.ai.mcp.util.LastCompileTimestampRegistry
 import com.sickworm.intellij.jugg.deploy.LastChangedDeployRegistry
 import com.sickworm.intellij.jugg.logger.JuggLogger
@@ -646,6 +647,7 @@ class CompileAndDeployMcpToolActionTest {
     fun testAsyncDeployWithoutChangedFilesKeepsNoPendingMessage() {
         CompileJobManager.softTimeoutMillisOverrideForTest = 10L
         val projectDir = "/fake/project/async-no-pending-deploy"
+        val serial = "async-deploy-device"
         LastChangedDeployRegistry.INSTANCE.record(
             projectDir = projectDir,
             files = listOf(File("$projectDir/app/src/main/java/Foo.kt")),
@@ -669,6 +671,7 @@ class CompileAndDeployMcpToolActionTest {
         val triggerResult = CompileAndDeployMcpToolAction.deployAction(
             runtime = runtime,
             toolName = McpToolActionRegistry.ToolNames.DEPLOY,
+            targetDeviceSerial = serial,
         )
         @Suppress("UNCHECKED_CAST")
         val jobId = (triggerResult.data as Map<String, Any>)["jobId"] as String
@@ -685,6 +688,8 @@ class CompileAndDeployMcpToolActionTest {
         Assert.assertTrue(message.startsWith("deploy executed successfully. Deployed files (total: 0). No pending file changes."))
         Assert.assertTrue(message.contains("Last successful deployment with file changes:"))
         Assert.assertTrue(message.contains("files (1): Foo.kt"))
+        Assert.assertNotNull(LastDeployTimestampRegistry.INSTANCE.getTimestamp(projectDir, serial))
+        Assert.assertNull(LastDeployTimestampRegistry.INSTANCE.getTimestamp(projectDir, "other-device"))
     }
 
     @Test

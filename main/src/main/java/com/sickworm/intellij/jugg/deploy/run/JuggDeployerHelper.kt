@@ -181,7 +181,10 @@ class JuggDeployerHelper(
                         return retryResult
                     }
                 } else {
-                    val retryResult = deployRetryHandler.tryRetry(deployOptions, finalIsFallbackAllHotFix, deployData, reason)
+                    val retryOptions = if (incrementalSnapshot?.hasReinstalled == true && deployOptions.isCleanReinstall) {
+                        deployOptions.copy(isCleanReinstall = false)
+                    } else deployOptions
+                    val retryResult = deployRetryHandler.tryRetry(retryOptions, finalIsFallbackAllHotFix, deployData, reason)
                     if (retryResult != null) {
                         return retryResult
                     }
@@ -217,6 +220,9 @@ class JuggDeployerHelper(
             data = deployData,
             uiHandler = deployOptions.compileUiHandler,
         )
+        if (deployOptions.isCleanReinstall) {
+            deployStateRecover.clearInstalledAppData(deployOptions.device, deployOptions.progress)
+        }
         val launchResult = runTask(JuggDeployRunTaskRequest.fromDeployOptions(deployOptions, deployData))
         if (!launchResult.success) {
             return InstallDeployOutcome(
@@ -331,7 +337,8 @@ class JuggDeployerHelper(
                 logger.debug("Android Studio deployable client unavailable, try Best-effort Direct Deploy fallback.")
             }
         }
-        if (isNeedReinstallApk || !deployStateManager.getDeployState(device).isReadyDeploy || isProjectSwitchedThisRun) {
+        if (deployOptions.isCleanReinstall || isNeedReinstallApk ||
+            !deployStateManager.getDeployState(device).isReadyDeploy || isProjectSwitchedThisRun) {
             if (deployStateManager.getDeployState(device).isReadyIncCompile) {
                 val (isSuccess, isReinstalled) = deployStateRecover.recoverDeployState(
                     device,
@@ -342,6 +349,7 @@ class JuggDeployerHelper(
                     compileUiHandler = deployOptions.compileUiHandler,
                     allowDirectOverlayRecover = deployOptions.isAllowDirectOverlayDeploy,
                     customApkInstallScript = deployOptions.customApkInstallScript,
+                    isCleanReinstall = deployOptions.isCleanReinstall,
                 )
                 if (!isSuccess) {
                     logger.info("Try recover deploy state failed.")
@@ -352,6 +360,7 @@ class JuggDeployerHelper(
                 } else {
                     logger.info("Try recover deploy state success.")
                     isRecoverWithReinstall = isReinstalled
+                    incrementalSnapshot.hasReinstalled = isReinstalled
                 }
             } else {
                 logger.warn("Invalid state for deploy.")
@@ -532,7 +541,14 @@ class JuggDeployerHelper(
         }
 
         val deployData = JuggDeployData.forInstall(apks)
+        if (deployOptions.isCleanReinstall) {
+            deployStateRecover.clearInstalledAppData(deployOptions.device, deployOptions.progress)
+        }
         val launchResult = runTask(JuggDeployRunTaskRequest.fromDeployOptions(deployOptions, deployData))
+        if (deployOptions.isCleanReinstall && !launchResult.success) {
+            return DeployTaskResult(isSuccess = false, costTime = deployOptions.costTime(),
+                deployType = deployData.deployType, failedReason = launchResult.consoleError)
+        }
         if (deployOptions.isLastDevice) {
             logger.debug("Embedded finished, update info after install.")
             deployHistoryManager.lastDeployOverlayIds = launchResult.overlayIds
@@ -633,6 +649,7 @@ class JuggDeployerHelper(
     private data class IncrementalDeploySnapshot(
         var deployData: JuggDeployData,
         var finalIsFallbackAllHotFix: Boolean = false,
+        var hasReinstalled: Boolean = false,
     )
 
     private data class ChangesDeployOutcome(

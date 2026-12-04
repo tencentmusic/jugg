@@ -1,9 +1,13 @@
 package com.sickworm.intellij.jugg.cmdline.standalone
 
 import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
+import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
+import com.sickworm.intellij.jugg.ai.mcp.actions.CleanReinstallApkMcpToolAction
 import com.sickworm.intellij.jugg.compiler.*
 import com.sickworm.intellij.jugg.deploy.LastChangedDeployRegistry
 import com.sickworm.intellij.jugg.deploy.api.IDevice
+import com.sickworm.intellij.jugg.deploy.run.DeployOptions
 import com.sickworm.intellij.jugg.deploy.run.DeployTaskResult
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployerHelper
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
@@ -89,6 +93,39 @@ class StandaloneRunReportingTest {
         assertEquals(result.runResult, fixture.finishedResult)
     }
 
+    @Test fun `standalone consumes the pending clean reinstall marker`() {
+        val fixture = Fixture()
+        ForceGradleCompileHelper.isCleanAndReinstallNextTime = true
+        try {
+            val result = fixture.runner.runFirstConfiguration(true, false, false)
+            assertTrue(result.isSuccess, result.errorMessage)
+            assertFalse(ForceGradleCompileHelper.isCleanAndReinstallNextTime)
+            assertTrue(fixture.deployRequests.single().isCleanReinstall)
+            assertTrue(fixture.runner.runFirstConfiguration(true, false, false).isSuccess)
+            assertFalse(fixture.deployRequests.last().isCleanReinstall)
+        } finally {
+            ForceGradleCompileHelper.isCleanAndReinstallNextTime = false
+        }
+    }
+
+    @Test fun `MCP clean reinstall scopes the request to the selected serial and preserves incremental deploy`() {
+        val fixture = Fixture()
+        val runtime = Mockito.mock(IMcpRuntime::class.java)
+        Mockito.`when`(runtime.projectDir).thenReturn(fixture.project.path)
+        Mockito.`when`(runtime.compileLatestLogPath).thenReturn(fixture.project.resolve("compile.log").path)
+        Mockito.`when`(runtime.juggConfigurationRunner).thenReturn(fixture.runner)
+        Mockito.`when`(runtime.forceGradleCompileHelper).thenReturn(fixture.gradleHelper)
+        val result = CleanReinstallApkMcpToolAction().execute(
+            mapOf("projectDir" to fixture.project.path, "serial" to "selected-device"), runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status, result.message)
+        assertEquals("selected-device", fixture.requestedSerial)
+        assertTrue(fixture.deployRequests.single().isCleanReinstall)
+        assertFalse(fixture.deployRequests.single().isInstall)
+        assertFalse(ForceGradleCompileHelper.isCleanAndReinstallNextTime)
+    }
+
     private inner class Fixture {
         val project: File = temporary.newFolder()
         val source = project.resolve("src/Changed.kt")
@@ -103,6 +140,8 @@ class StandaloneRunReportingTest {
         var reportEligible: Boolean? = null
         var recordDeploy = false
         var deploySuccess = true
+        val deployRequests = mutableListOf<DeployOptions>()
+        var requestedSerial: String? = null
         private val paths = JuggPathManager(project)
         private val store = CliRunConfigurationStore(paths).also {
             val profile = CliRunConfigurationGenerator.generateForModuleIdentity("app", "app", "debug", "app.apk")
@@ -114,12 +153,14 @@ class StandaloneRunReportingTest {
         }
         private val deployer = Mockito.mock(JuggDeployerHelper::class.java) { call ->
             if (call.method.name == "deploy") {
+                deployRequests.add(call.getArgument(0))
                 if (recordDeploy) LastChangedDeployRegistry.INSTANCE.record(project.path, listOf(source))
                 DeployTaskResult(deploySuccess, 0, failedReason = if (deploySuccess) null else "Deployment failed")
             } else Answers.RETURNS_DEFAULTS.answer(call)
         }
         private val targets = Mockito.mock(StandaloneDeployTargetManager::class.java) { call ->
             if (call.method.name == "getTargetDevices") {
+                requestedSerial = call.getArgument(0)
                 deviceFailure?.let { throw it }
                 listOf(Mockito.mock(IDevice::class.java))
             }
@@ -150,5 +191,6 @@ class StandaloneRunReportingTest {
             }
         }
         val runner = StandaloneConfigurationRunner(services, StandaloneDaemonActivity())
+        val gradleHelper = StandaloneForceGradleCompileHelper(runner, store)
     }
 }

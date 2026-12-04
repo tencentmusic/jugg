@@ -6,6 +6,7 @@ import com.sickworm.intellij.jugg.compiler.ui.RunResult
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
 import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
+import com.sickworm.intellij.jugg.ai.mcp.util.LastDeployTimestampRegistry
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -72,12 +73,16 @@ object CompileJobManager {
         buildTargetOverride: BuildTarget? = null,
         waitAppReadyAfterSuccess: Boolean = false,
         targetDeviceSerial: String? = null,
+        isCleanReinstall: Boolean = false,
     ): CompileJobTriggerResult {
         return trigger(
             executionType = runtime.forceGradleCompileHelper.resolveExecutionType(),
             logPath = runtime.compileLatestLogPath,
             runTask = {
-                val runResponse = runtime.juggConfigurationRunner.runFirstConfigurationWithSpec(
+                val runner = runtime.juggConfigurationRunner
+                val runResponse = if (isCleanReinstall) {
+                    runner.runCleanReinstall(targetDeviceSerial)
+                } else runner.runFirstConfigurationWithSpec(
                     isRpcMode = true,
                     isSkipDeploy = isSkipDeploy,
                     isAlwaysRestartApp = isAlwaysRestartApp,
@@ -123,11 +128,16 @@ object CompileJobManager {
                     detail = runResponse.detail,
                 )
                 // Skip app-ready check when deployment was intentionally skipped or the caller owns readiness validation.
-                if (isSkipDeploy || !waitAppReadyAfterSuccess) {
+                val result = if (isSkipDeploy || !waitAppReadyAfterSuccess) {
                     initialResult
                 } else {
                     waitAppReadyIfSuccess(runtime, "deploy", initialResult, targetDeviceSerial)
                 }
+                if (!isSkipDeploy && result.status == "success") {
+                    val projectDir = runtime.projectDir
+                    if (projectDir.isNotBlank()) LastDeployTimestampRegistry.INSTANCE.recordNow(projectDir, targetDeviceSerial)
+                }
+                result
             },
         )
     }

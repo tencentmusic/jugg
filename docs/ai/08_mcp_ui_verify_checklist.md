@@ -5,7 +5,7 @@
 
 ## 1. Establish scope
 
-- [ ] Confirm the connected Runtime actually lists `activity-stack`, `layout-dump`, `view-locate`, `view-inspect`, `tap`, or `wait-logs` before using them. The standalone Runtime currently exposes none of these. Do not call unregistered `layout-verify`, `figma-layout-verify`, or `screenshot`.
+- [ ] Confirm the connected Runtime actually lists `activity-stack`, `layout-dump`, `view-locate`, `view-inspect`, `tap`, or `wait-logs` before using them. Do not call unregistered `layout-verify`, `figma-layout-verify`, or `screenshot`.
 - [ ] Supply the correct `projectDir` and, where needed, one exact device `serial`. Confirm the target Activity with `activity-stack` or equally direct evidence before measuring a page.
 - [ ] Identify every expected value's source: design node and DPR, code formula, product copy, or user-provided number. State which page, window, and UI state the expectation applies to.
 

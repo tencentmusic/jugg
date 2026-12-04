@@ -50,6 +50,7 @@ class DeployFlowRecoverFixtureHooks(
         compileUiHandler: CompileUiHandler,
         allowDirectOverlayRecover: Boolean,
         customApkInstallScript: String,
+        isCleanReinstall: Boolean,
     ): Pair<Boolean, Boolean> {
         val result = super.recoverDeployState(
             device = device,
@@ -60,6 +61,7 @@ class DeployFlowRecoverFixtureHooks(
             compileUiHandler = compileUiHandler,
             allowDirectOverlayRecover = allowDirectOverlayRecover,
             customApkInstallScript = customApkInstallScript,
+            isCleanReinstall = isCleanReinstall,
         )
         if (result.first) {
             ideDeployStateHelper.forIncrementalNotDeployable()

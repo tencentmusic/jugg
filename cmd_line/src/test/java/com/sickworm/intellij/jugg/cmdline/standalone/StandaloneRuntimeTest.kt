@@ -133,7 +133,8 @@ class StandaloneRuntimeTest {
         assertEquals("4.0", version.data()["runtimeVersion"])
         val expectedCapabilities = listOf(
             "version", "settings", "list-projects", "compile", "deploy", "gradle-build", "get-compile-status", "status",
-            "restart", "report-prepare", "report-upload", "devices",
+            "restart", "report-prepare", "report-upload", "devices", "tap", "layout-dump", "view-locate",
+            "view-inspect", "activity-stack", "wait-logs", "clean-reinstall",
         )
         assertEquals(expectedCapabilities, version.data()["capabilities"])
 

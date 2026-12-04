@@ -40,7 +40,7 @@ Compilation tools may return `isFinal=false` and a `jobId`. In that case, contin
 
 ## Public tools
 
-There are currently 20 registered public MCP tools.
+Standalone supports all tools in this table except `instrument` and `ssh-info`, which require Android Studio. Use `tools/list` to check the tools available in the runtime you are connected to.
 
 | Tool | Main parameters | Purpose |
 |---|---|---|
@@ -78,7 +78,7 @@ There are currently 20 registered public MCP tools.
 
 ## Asynchronous behavior of compilation tools
 
-`deploy`, `gradle-build`, and `instrument` may first return a running state:
+`deploy`, `gradle-build`, `clean-reinstall`, and `instrument` may first return a running state:
 
 ```json
 {

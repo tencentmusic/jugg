@@ -24,24 +24,24 @@ The table follows `McpToolActionRegistry.defaultActions()` order. “Input beyon
 | `compile` | Both | None | Compile without deploy; may choose full Gradle fallback from deployment state. |
 | `deploy` | Both | `serial?`, `alwaysRestartApp?`, `waitAppReadyAfterSuccess?` | Compile/deploy with possible asynchronous job; `alwaysRestartApp` defaults to `true`. |
 | `instrument` | IDEA | `sourcePath`, `serial?`, `class?`, `method?`, `runner?`, `extras?` | AndroidTest source selects Test APK; requires an AndroidTest full-build baseline. |
-| `clean-reinstall` | IDEA | `serial?`, `waitAppReadyAfterSuccess?` | Uninstall/reinstall and clear app data. |
+| `clean-reinstall` | Both | `serial?`, `waitAppReadyAfterSuccess?` | Clear app data and reinstall the APK. Replay incremental outputs where applicable. |
 | `gradle-build` | Both | `serial?`, `waitAppReadyAfterSuccess?` | Full Gradle build then install/start; may return an asynchronous job. |
 | `get-compile-status` | Both | `jobId`, `waitTimeoutMs?` | Read job state without repeating the operation. |
 | `ssh-info` | IDEA | `reason`, `requestedBy?` | Remote SSH troubleshooting request with explicit user-consent flow. |
 | `report-prepare` | Both | `serial?` (ignored) | Build a redacted diagnostics ZIP locally for review; no upload. |
 | `report-upload` | Both | `reportId`, `sha256` | Verify and upload only the reviewed ZIP. |
 | `devices` | Both | `serial?` | Online device list and selected marker, or one exact match. |
-| `layout-dump` | IDEA | `serial?`, `rootLayout?`, `includeGone?`, `allWindows?` | Public sparse interaction/ui JSON hierarchy artifact; no uiautomator fallback. |
-| `view-locate` | IDEA | `serial?`, `target`, `visibleOnly?`, `maxResults?`, `figmaNode?` | Live selector matches and dp coordinates; `figmaNode` is ignored compatibility input. |
-| `view-inspect` | IDEA | `serial?`, `target`, `expressions` | Read-only getter/field values for one node. |
-| `activity-stack` | IDEA | `serial?` | Activity stack, dump path, and source command. |
-| `tap` | IDEA | `serial?`, `action?`, coordinates with `unit`, percentages, or selectors, `duration?` | Tap, long press, or swipe; see §5 for mode rules. |
+| `layout-dump` | Both | `serial?`, `rootLayout?`, `includeGone?`, `allWindows?` | Public sparse interaction/ui JSON hierarchy artifact; no uiautomator fallback. |
+| `view-locate` | Both | `serial?`, `target`, `visibleOnly?`, `maxResults?`, `figmaNode?` | Live selector matches and dp coordinates; `figmaNode` is ignored compatibility input. |
+| `view-inspect` | Both | `serial?`, `target`, `expressions` | Read-only getter/field values for one node. |
+| `activity-stack` | Both | `serial?` | Activity stack, dump path, and source command. |
+| `tap` | Both | `serial?`, `action?`, coordinates with `unit`, percentages, or selectors, `duration?` | Tap, long press, or swipe; see §5 for mode rules. |
 | `status` | Both | `serial?`, `refreshChanges?`, `fullInfo?` | Current deployment and pending-file snapshot; see §3. |
 | `settings` | Both | `action=list/get/set/reset`, `key?`, text `value?`, boolean `confirm?` | Global persisted settings; guarded edits require explicit confirmation. |
 | `version` | Both | None; global | `pluginVersion`, `runtimeType`, `runtimeVersion`, and host capability list. |
-| `wait-logs` | IDEA | `serial?`, `marker`, `tags?`, `timeoutMs?` | Wait for marker/crash/timeout and return a bounded log window. |
+| `wait-logs` | Both | `serial?`, `marker`, `tags?`, `timeoutMs?` | Wait for marker/crash/timeout and return a bounded log window. |
 
-`layout-verify`, `figma-layout-verify`, `screenshot`, recording, emulator, and start-app/activity action classes exist but are absent from `defaultActions()`; they are not callable public MCP tools. Do not infer registration from class existence or a `ToolNames` constant. Standalone also excludes registered IDEA UI/log actions such as `wait-logs` and `activity-stack`. `stop` is a local CLI lifecycle command, not an MCP action.
+`layout-verify`, `figma-layout-verify`, `screenshot`, recording, emulator, and start-app/activity action classes exist but are absent from `defaultActions()`; they are not callable public MCP tools. Do not infer registration from class existence or a `ToolNames` constant. `stop` is a local CLI lifecycle command, not an MCP action.
 
 When initialized projects report different plugin versions, `version.data.pluginVersion` is the highest and `version.data.projects` maps each `projectDir` to its version. Without a mismatch, `projects` is omitted; `runtimeVersion` identifies the connected process independently of these project versions.
 

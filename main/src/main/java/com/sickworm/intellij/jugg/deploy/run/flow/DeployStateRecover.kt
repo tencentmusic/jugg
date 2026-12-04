@@ -40,18 +40,20 @@ open class DeployStateRecover(
         compileUiHandler: CompileUiHandler,
         allowDirectOverlayRecover: Boolean = true,
         customApkInstallScript: String = "",
+        isCleanReinstall: Boolean = false,
     ): Pair<Boolean, Boolean> {
-        val isCleanAndReinstall = deployHistoryManager.isCleanAndReinstall
+        val isCleanAndReinstall = isCleanReinstall || deployHistoryManager.isCleanAndReinstall
         val reinstallTips = if (isCleanAndReinstall) {
             "User triggered, start clean and reinstalling app..."
         } else {
             "Deploy state not match, start reinstalling app..."
         }
 
-        if (isCleanAndReinstall) {
+        if (isCleanReinstall) {
+            clearInstalledAppData(device, progress)
+        } else if (isCleanAndReinstall) {
             progress?.update("Cleaning app...")
-            val packageName = deployTargetManager.getPackageName()
-            environment.clearAppData(device, packageName, logger)
+            environment.clearAppData(device, deployTargetManager.getPackageName(), logger)
         }
 
         // dry deploy first, if success, no need to reinstall and recover
@@ -116,6 +118,12 @@ open class DeployStateRecover(
 
         deployFileManager.resetAfterReinstall(replayNativeLibraries = JuggSettings.isEnableNativeSandboxDeploy)
         return true to true
+    }
+
+    internal fun clearInstalledAppData(device: IDevice, progress: DeployProgress?) {
+        if (deployTargetManager.isAppInstalled(device) == false) return
+        progress?.update("Cleaning app...")
+        environment.clearAppData(device, deployTargetManager.getPackageName(), logger)
     }
 
     open fun tryDryDeploy(

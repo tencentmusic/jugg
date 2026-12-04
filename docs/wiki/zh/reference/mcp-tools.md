@@ -40,7 +40,7 @@ tags:
 
 ## 公开工具
 
-当前注册的公开 MCP tool 共 20 个。
+Standalone 支持下表中的工具，其中 `instrument` 和 `ssh-info` 需要 Android Studio。使用 `tools/list` 查看当前连接的运行时提供哪些工具。
 
 | Tool | 主要参数 | 用途 |
 |---|---|---|
@@ -78,7 +78,7 @@ tags:
 
 ## 编译类异步行为
 
-`deploy`、`gradle-build`、`instrument` 可能先返回运行中状态：
+`deploy`、`gradle-build`、`clean-reinstall`、`instrument` 可能先返回运行中状态：
 
 ```json
 {

@@ -33,6 +33,7 @@ data class DeployOptions(
     val androidTestResultModel: AndroidTestResultModel? = null,
     val startTime: Long = System.currentTimeMillis(),
     var timeOutRetryTimes: Int = 0,
+    val isCleanReinstall: Boolean = false,
 ) {
 
     fun costTime(): Long {

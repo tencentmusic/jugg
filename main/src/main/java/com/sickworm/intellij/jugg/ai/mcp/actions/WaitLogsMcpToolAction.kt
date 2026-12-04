@@ -97,7 +97,7 @@ class WaitLogsMcpToolAction(
         }
 
         // --- deploy baseline ---
-        val sinceTime = timestampRegistry.getTimestamp(projectDir, targetDeviceSerial)
+        val sinceTime = timestampRegistry.getTimestamp(runtime.projectDir, targetDeviceSerial)
             ?: return errorResult(McpErrorCode.NO_DEPLOY_BASELINE, "No deploy baseline found for project. Run deploy or restart first.")
 
         val packageName = runtime.deployTargetManager.getPackageNameOrNull() ?: ""

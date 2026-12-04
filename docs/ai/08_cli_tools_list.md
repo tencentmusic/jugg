@@ -66,7 +66,7 @@ Global `--serial` is injected only into device-target MCP calls: `deploy`, `grad
 
 ### 3.5 Host capabilities
 
-Standalone exposes `settings`, `compile`, `deploy`, `gradle-build`, `restart`, `devices`, `report`, and `status` among public CLI commands. `clean-reinstall`, `instrument`, UI commands, `activity-stack`, and `wait-logs` need IDEA Runtime. Standalone full builds can use the selected remote SSH/iFT profile, though local project-info Gradle work can still precede remote compilation. No authentication dialog is available in standalone: missing credentials or unauthenticated iFT produce terminal failure. Without serial, standalone deploy/restart targets all online devices; a full build without a device can compile but fail at deployment.
+Standalone supports the public CLI commands for build, deployment, app restart, device status, diagnostics, UI inspection and interaction, Activity stack, and log waiting. `instrument` and `ssh-info` require IDEA Runtime. Standalone full builds can use the selected remote SSH/iFT profile, though local project-info Gradle work can still precede remote compilation. No authentication dialog is available in standalone: missing credentials or unauthenticated iFT produce terminal failure. Without serial, standalone deploy/restart targets all online devices; a full build without a device can compile but fail at deployment.
 
 ### 3.6 Long-running calls and output
 

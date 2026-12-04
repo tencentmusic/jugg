@@ -174,6 +174,13 @@ class StandaloneProjectRegistry(
             McpToolActionRegistry.ToolNames.REPORT_PREPARE,
             McpToolActionRegistry.ToolNames.REPORT_UPLOAD,
             McpToolActionRegistry.ToolNames.DEVICES,
+            McpToolActionRegistry.ToolNames.TAP,
+            McpToolActionRegistry.ToolNames.LAYOUT_DUMP,
+            McpToolActionRegistry.ToolNames.VIEW_LOCATE,
+            McpToolActionRegistry.ToolNames.VIEW_INSPECT,
+            McpToolActionRegistry.ToolNames.ACTIVITY_STACK,
+            McpToolActionRegistry.ToolNames.WAIT_LOGS,
+            McpToolActionRegistry.ToolNames.REINSTALL,
         )
     }
 }

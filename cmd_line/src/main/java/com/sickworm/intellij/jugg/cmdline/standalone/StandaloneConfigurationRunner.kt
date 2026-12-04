@@ -33,7 +33,7 @@ internal class StandaloneConfigurationRunner(
     private val currentRequest = AtomicReference<AtomicBoolean?>()
     @Volatile private var currentHandler: StandaloneCompileUiHandler? = null
     @Volatile private var compiling = false
-    @Volatile private var forceReinstall = false
+    private val forceReinstall = AtomicBoolean()
 
     override val isCompiling: Boolean get() = compiling
     override val currentIndicatorText: String get() = currentHandler?.indicatorText.orEmpty()
@@ -44,7 +44,7 @@ internal class StandaloneConfigurationRunner(
     ): ExecutionResult = throw UnsupportedOperationException("Standalone execution is available through MCP commands")
 
     override fun forceReInstallNextTime() {
-        forceReinstall = true
+        forceReinstall.set(true)
     }
 
     override fun runFirstConfiguration(
@@ -67,8 +67,12 @@ internal class StandaloneConfigurationRunner(
         )
     }
 
-    fun executeGradleBuild(targetDeviceSerial: String?): JuggRunInvocationResult {
-        return execute(true, false, false, null, null, targetDeviceSerial, true)
+    override fun runCleanReinstall(targetDeviceSerial: String?): JuggRunInvocationResult {
+        return execute(true, false, true, null, null, targetDeviceSerial, false, isCleanReinstall = true)
+    }
+
+    fun executeGradleBuild(targetDeviceSerial: String?, isCleanReinstall: Boolean): JuggRunInvocationResult {
+        return execute(true, false, false, null, null, targetDeviceSerial, true, isCleanReinstall)
     }
 
     private fun execute(
@@ -79,6 +83,7 @@ internal class StandaloneConfigurationRunner(
         buildTargetOverride: BuildTarget?,
         targetDeviceSerial: String?,
         forceGradle: Boolean,
+        isCleanReinstall: Boolean = false,
     ): JuggRunInvocationResult {
         val canceled = AtomicBoolean()
         currentRequest.getAndSet(canceled)?.set(true)
@@ -88,9 +93,16 @@ internal class StandaloneConfigurationRunner(
         }
         synchronized(runLock) {
             if (canceled.get()) return canceledResult(isSkipDeploy)
+            synchronized(ForceGradleCompileHelper) {
+                if (ForceGradleCompileHelper.isCleanAndReinstallNextTime) {
+                    ForceGradleCompileHelper.isCleanAndReinstallNextTime = false
+                    forceReInstallNextTime()
+                }
+            }
+            val cleanReinstall = !isSkipDeploy && forceReinstall.getAndSet(false)
             return executeLocked(RunRequest(
                 isRpcMode, isSkipDeploy, isAlwaysRestartApp, androidTestRunSpec, buildTargetOverride,
-                targetDeviceSerial, forceGradle,
+                targetDeviceSerial, forceGradle, isCleanReinstall || cleanReinstall,
             ), canceled)
         }
     }
@@ -158,7 +170,7 @@ internal class StandaloneConfigurationRunner(
                     result(RunResult(compiled.isGradleCompile, true, false, handler.isCanceled,
                         isNeedResetHasRun = true), true)
                 } else {
-                    deploy(compiled, handler, request.androidTestRunSpec)
+                    deploy(compiled, handler, request.androidTestRunSpec, request.isCleanReinstall)
                 }
             }
         } catch (e: Throwable) {
@@ -217,6 +229,7 @@ internal class StandaloneConfigurationRunner(
 
     private fun deploy(
         compileResult: CompileTaskResult, handler: StandaloneCompileUiHandler, androidTestRunSpec: AndroidTestRunSpec?,
+        isCleanReinstall: Boolean,
     ): JuggRunInvocationResult {
         val devices = services.deployTargetManager.getTargetDevices(handler.targetDeviceSerial)
         if (devices.isEmpty()) {
@@ -230,13 +243,12 @@ internal class StandaloneConfigurationRunner(
             return result(runResult, false)
         }
         hasAttemptedDeploy = true
-        val shouldInstall = compileResult.isGradleCompile || forceReinstall
-        forceReinstall = false
         val deployResults = devices.mapIndexed { index, device ->
             services.deployerHelper.deploy(DeployOptions(
                 device = device, isLastDevice = index == devices.lastIndex, isMultipleDevices = devices.size > 1,
                 processHandler = handler.processHandler, progress = DeployProgress(handler::updateIndicatorText),
-                isInstall = shouldInstall, compileUiHandler = handler, androidTestRunSpec = androidTestRunSpec,
+                isInstall = compileResult.isGradleCompile, compileUiHandler = handler, androidTestRunSpec = androidTestRunSpec,
+                isCleanReinstall = isCleanReinstall,
             ))
         }
         val failedReason = deployResults.filterNot { it.isSuccess }
@@ -266,6 +278,7 @@ internal class StandaloneConfigurationRunner(
         val buildTargetOverride: BuildTarget?,
         val targetDeviceSerial: String?,
         val forceGradle: Boolean,
+        val isCleanReinstall: Boolean,
     )
 }
 
@@ -287,8 +300,7 @@ internal class StandaloneForceGradleCompileHelper(
     override fun executeGradleCompileBlockingForDevice(
         autoConfirm: Boolean, useCleanAndReinstall: Boolean, targetDeviceSerial: String?,
     ): GradleCompileExecutionResult {
-        if (useCleanAndReinstall) runner.forceReInstallNextTime()
-        val invocation = runner.executeGradleBuild(targetDeviceSerial)
+        val invocation = runner.executeGradleBuild(targetDeviceSerial, useCleanAndReinstall)
         val runResult = invocation.runResult
         val isCompileSuccess = runResult?.isCompileSuccess == true
         val isDeploySuccess = runResult?.isDeploySuccess == true

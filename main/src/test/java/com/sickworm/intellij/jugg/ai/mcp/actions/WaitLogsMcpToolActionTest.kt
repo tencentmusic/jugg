@@ -1,5 +1,6 @@
 package com.sickworm.intellij.jugg.ai.mcp.actions
 
+import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
 import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
@@ -86,7 +87,7 @@ class WaitLogsMcpToolActionTest {
 
         val result = WaitLogsMcpToolAction(registry).execute(
             mapOf(
-                "projectDir" to projectDir.absolutePath,
+                "projectDir" to ProjectDirNormalizer.normalizeProjectDir(projectDir.absolutePath),
                 "serial" to adb.serial,
                 "marker" to "DONE",
             ),

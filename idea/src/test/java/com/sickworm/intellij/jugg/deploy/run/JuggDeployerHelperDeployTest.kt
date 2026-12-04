@@ -13,6 +13,7 @@ import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.DeployStateManager
 import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
+import com.sickworm.intellij.jugg.deploy.IDeviceAdb
 import com.sickworm.intellij.jugg.deploy.data.ParsedDex
 import com.sickworm.intellij.jugg.deploy.IJuggRunningTaskStatusManager
 import com.sickworm.intellij.jugg.deploy.JuggDeployState
@@ -146,6 +147,7 @@ class JuggDeployerHelperDeployTest {
                 any(),
                 any(),
                 any(),
+                eq(false),
             ),
         ).thenReturn(true to false)
         val logger = Mockito.mock(Logger::class.java)
@@ -454,6 +456,7 @@ class JuggDeployerHelperDeployTest {
                 compileUiHandler: com.sickworm.intellij.jugg.compiler.CompileUiHandler,
                 allowDirectOverlayRecover: Boolean,
                 customApkInstallScript: String,
+                isCleanReinstall: Boolean,
             ): Pair<Boolean, Boolean> {
                 recoverInvokeCount[0]++
                 return true to false
@@ -501,6 +504,7 @@ class JuggDeployerHelperDeployTest {
                 any(),
                 any(),
                 any(),
+                eq(false),
             ),
         ).thenReturn(false to false)
 
@@ -729,6 +733,65 @@ class JuggDeployerHelperDeployTest {
             listOf("com.example.app", "com.example.app.test"),
             requestCaptor.firstValue.data.apks.map { it.applicationId },
         )
+    }
+
+    @Test
+    fun `clean reinstall clears data before full build installation`() {
+        assertCleanReinstall(isInstall = true, expectedTasks = listOf("clear", "install"))
+    }
+
+    @Test
+    fun `clean reinstall clears data then reinstalls and replays incremental output`() {
+        assertCleanReinstall(isInstall = false, expectedTasks = listOf("clear", "install", "replay"))
+    }
+
+    @Test
+    fun `retry after clean reinstall replays without clearing app data again`() {
+        assertCleanReinstall(isInstall = false, expectedTasks = listOf("clear", "install", "replay", "replay"),
+            failFirstReplay = true)
+    }
+
+    private fun assertCleanReinstall(
+        isInstall: Boolean, expectedTasks: List<String>, failFirstReplay: Boolean = false,
+    ) {
+        val device = device(apiLevel = 30)
+        val apk = apkInfo("/tmp/jugg-deploy-test/app.apk")
+        val targets = readyTargetManager(apk)
+        Mockito.`when`(targets.getPackageName()).thenReturn(apk.applicationId)
+        Mockito.`when`(targets.isAppInstalled(device)).thenReturn(true)
+        val files = Mockito.mock(DeployFileManager::class.java)
+        Mockito.`when`(files.getDeployData(Mockito.anyBoolean(), Mockito.anyBoolean()))
+            .thenReturn(hotReloadDeployData(apk, "CleanReinstallTarget"))
+        val dependencies = Mockito.mock(IDependencyChangeManager::class.java)
+        Mockito.`when`(dependencies.getRemovedLibraryFiles()).thenReturn(emptyList())
+        val steps = mutableListOf<String>()
+        val adb = Mockito.mock(IDeviceAdb::class.java)
+        whenever(adb.execAdbShellScript(any())).thenReturn("")
+        val environment = Mockito.spy(TestDeployEnvironment(adb = adb))
+        Mockito.doAnswer {
+            steps.add("clear")
+            null
+        }.`when`(environment).clearAppData(eq(device), eq(apk.applicationId), any())
+        val executor = object : IJuggDeployRunTaskExecutor {
+            override fun execute(request: JuggDeployRunTaskRequest): LaunchResult {
+                steps.add(when {
+                    request.data.isInstall -> "install"
+                    request.data.isRecoverReplayAfterReinstall -> "replay"
+                    else -> "unexpected deploy"
+                })
+                if (failFirstReplay && !request.data.isInstall && steps.size == 3) {
+                    throw IllegalStateException("JVMTI_ERROR_UNMODIFIABLE_CLASS")
+                }
+                return LaunchResult(true, 0, null, emptyMap())
+            }
+        }
+        val result = createHelper(
+            deployTargetManager = targets, deployStateManager = readyStateManager(device), deployFileManager = files,
+            dependencyChangeManager = dependencies, environment = environment, deployRunTaskExecutor = executor,
+        ).deploy(DeployOptions(device = device, isLastDevice = true, isInstall = isInstall, isCleanReinstall = true))
+
+        assertTrue(result.failedReason, result.isSuccess)
+        assertEquals(expectedTasks, steps)
     }
 
     private fun apkInfo(apkPath: String): ApkInfo {

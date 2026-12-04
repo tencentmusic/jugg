@@ -11,7 +11,6 @@ import com.sickworm.intellij.jugg.ai.mcp.McpJsonSchemaProperty
 import com.sickworm.intellij.jugg.ai.mcp.McpToolDefinition
 import com.sickworm.intellij.jugg.ai.mcp.McpToolResult
 import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
-import com.sickworm.intellij.jugg.ai.mcp.util.LastDeployTimestampRegistry
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.deploy.LastChangedDeployRegistry
 import com.sickworm.intellij.jugg.deploy.LastChangedDeploySnapshot
@@ -93,6 +92,7 @@ class CompileAndDeployMcpToolAction : McpToolAction {
                 buildTargetOverride = buildTargetOverride,
                 waitAppReadyAfterSuccess = waitAppReadyAfterSuccess,
                 targetDeviceSerial = targetDeviceSerial,
+                isCleanReinstall = toolName == McpToolActionRegistry.ToolNames.REINSTALL,
             )
             val jobMetaData = buildJobMetaData(trigger)
             if (!trigger.isFinal) {
@@ -122,18 +122,13 @@ class CompileAndDeployMcpToolAction : McpToolAction {
                     extraData = jobMetaData,
                 )
             }
-            val result = buildRunToolResult(
+            return buildRunToolResult(
                 toolName = toolName,
                 successMessage = trigger.message,
                 runResultObject = runResponse.runResult?.toPublicJson(),
                 detail = runResponse.detail,
                 extraData = jobMetaData,
             )
-            // Record deploy completion timestamp so wait-logs can use it as the log start point.
-            if (result.status == McpToolStatus.OK && projectDir != null) {
-                LastDeployTimestampRegistry.INSTANCE.recordNow(projectDir, targetDeviceSerial)
-            }
-            return result
         }
 
         internal fun buildSuccessMessage(
