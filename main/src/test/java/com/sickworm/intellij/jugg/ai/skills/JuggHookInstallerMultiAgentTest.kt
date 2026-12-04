@@ -1,5 +1,6 @@
 package com.sickworm.intellij.jugg.ai.skills
 
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -46,204 +47,204 @@ class JuggHookInstallerMultiAgentTest {
             settingsFile = File(userHome, ".claude/settings.json"),
             startEventName = "UserPromptSubmit",
             stopEventName = "Stop",
-            startCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}start.py",
-            stopCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            startCommandSuffix = hookScript("start.py"),
+            stopCommandSuffix = hookScript("stop.py"),
             clientArgument = "claude",
         )
         assertNestedToolHookCommands(
             settingsFile = File(userHome, ".claude/settings.json"),
             editEventName = "PostToolUse",
             commandEventName = "PreToolUse",
-            editCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
-            commandCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            editCommandSuffix = hookScript("edit.py"),
+            commandCommandSuffix = hookScript("command.py"),
             clientArgument = "claude",
         )
         assertNestedCommandMatcher(
             settingsFile = File(userHome, ".claude/settings.json"),
             eventName = "PostToolUse",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
+            commandSuffix = hookScript("edit.py"),
             matcher = "Edit|Write",
         )
         assertNestedCommandMatcher(
             settingsFile = File(userHome, ".claude/settings.json"),
             eventName = "PreToolUse",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            commandSuffix = hookScript("command.py"),
             matcher = "Bash",
         )
         assertNestedHookCommands(
             settingsFile = File(userHome, ".codex/hooks.json"),
             startEventName = "UserPromptSubmit",
             stopEventName = "Stop",
-            startCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}start.py",
-            stopCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            startCommandSuffix = hookScript("start.py"),
+            stopCommandSuffix = hookScript("stop.py"),
             clientArgument = "codex",
         )
         assertNestedToolHookCommands(
             settingsFile = File(userHome, ".codex/hooks.json"),
             editEventName = "PostToolUse",
             commandEventName = "PreToolUse",
-            editCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
-            commandCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            editCommandSuffix = hookScript("edit.py"),
+            commandCommandSuffix = hookScript("command.py"),
             clientArgument = "codex",
         )
         assertNestedCommandMatcher(
             settingsFile = File(userHome, ".codex/hooks.json"),
             eventName = "PostToolUse",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
+            commandSuffix = hookScript("edit.py"),
             matcher = "Edit|Write|apply_patch",
         )
         assertNestedCommandMatcher(
             settingsFile = File(userHome, ".codex/hooks.json"),
             eventName = "PreToolUse",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            commandSuffix = hookScript("command.py"),
             matcher = "Bash",
         )
         assertNestedHookCommands(
             settingsFile = File(userHome, ".codex-internal/hooks.json"),
             startEventName = "UserPromptSubmit",
             stopEventName = "Stop",
-            startCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}start.py",
-            stopCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            startCommandSuffix = hookScript("start.py"),
+            stopCommandSuffix = hookScript("stop.py"),
             clientArgument = "codex",
         )
         assertNestedHookCommands(
             settingsFile = File(userHome, ".codebuddy/settings.json"),
             startEventName = "UserPromptSubmit",
             stopEventName = "Stop",
-            startCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}start.py",
-            stopCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            startCommandSuffix = hookScript("start.py"),
+            stopCommandSuffix = hookScript("stop.py"),
             clientArgument = "codebuddy",
         )
         assertNestedCommandMatcher(
             settingsFile = File(userHome, ".codebuddy/settings.json"),
             eventName = "Stop",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            commandSuffix = hookScript("stop.py"),
             matcher = "",
         )
         assertNestedToolHookCommands(
             settingsFile = File(userHome, ".codebuddy/settings.json"),
             editEventName = "PostToolUse",
             commandEventName = "PreToolUse",
-            editCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
-            commandCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            editCommandSuffix = hookScript("edit.py"),
+            commandCommandSuffix = hookScript("command.py"),
             clientArgument = "codebuddy",
         )
         assertNestedCommandMatcher(
             settingsFile = File(userHome, ".codebuddy/settings.json"),
             eventName = "PostToolUse",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
+            commandSuffix = hookScript("edit.py"),
             matcher = "Edit|Write",
         )
         assertNestedCommandMatcher(
             settingsFile = File(userHome, ".codebuddy/settings.json"),
             eventName = "PreToolUse",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            commandSuffix = hookScript("command.py"),
             matcher = "Bash",
         )
         assertNestedHookCommands(
             settingsFile = File(userHome, ".gemini/settings.json"),
             startEventName = "BeforeAgent",
             stopEventName = "AfterAgent",
-            startCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}start.py",
-            stopCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            startCommandSuffix = hookScript("start.py"),
+            stopCommandSuffix = hookScript("stop.py"),
             clientArgument = "gemini",
         )
         assertNestedToolHookCommands(
             settingsFile = File(userHome, ".gemini/settings.json"),
             editEventName = "AfterTool",
             commandEventName = "BeforeTool",
-            editCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
-            commandCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            editCommandSuffix = hookScript("edit.py"),
+            commandCommandSuffix = hookScript("command.py"),
             clientArgument = "gemini",
         )
         assertNestedCommandMatcher(
             settingsFile = File(userHome, ".gemini/settings.json"),
             eventName = "AfterTool",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
+            commandSuffix = hookScript("edit.py"),
             matcher = "write_file|replace",
         )
         assertNestedCommandMatcher(
             settingsFile = File(userHome, ".gemini/settings.json"),
             eventName = "BeforeTool",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            commandSuffix = hookScript("command.py"),
             matcher = "run_shell_command",
         )
         assertNestedHookCommands(
             settingsFile = File(userHome, ".gemini-internal/hooks.json"),
             startEventName = "BeforeAgent",
             stopEventName = "AfterAgent",
-            startCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}start.py",
-            stopCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            startCommandSuffix = hookScript("start.py"),
+            stopCommandSuffix = hookScript("stop.py"),
             clientArgument = "gemini",
         )
         assertNamedHookCommand(
             settingsFile = File(userHome, ".gemini/config/hooks.json"),
             eventName = "PreToolUse",
             matcher = "run_command",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            commandSuffix = hookScript("command.py"),
             clientArgument = "antigravity",
         )
         assertNamedHookCommand(
             settingsFile = File(userHome, ".gemini/config/hooks.json"),
             eventName = "PreToolUse",
             matcher = "replace_file_content|write_to_file|write_file|edit_file",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
+            commandSuffix = hookScript("edit.py"),
             clientArgument = "antigravity",
         )
         assertNamedHookCommand(
             settingsFile = File(userHome, ".gemini/config/hooks.json"),
             eventName = "Stop",
             matcher = null,
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            commandSuffix = hookScript("stop.py"),
             clientArgument = "antigravity",
         )
         assertFlatHookCommands(
             settingsFile = File(userHome, ".cursor/hooks.json"),
             startEventName = "beforeSubmitPrompt",
             stopEventName = "stop",
-            startCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}start.py",
-            stopCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            startCommandSuffix = hookScript("start.py"),
+            stopCommandSuffix = hookScript("stop.py"),
             clientArgument = "cursor",
         )
         assertFlatToolHookCommands(
             settingsFile = File(userHome, ".cursor/hooks.json"),
             editEventName = "afterFileEdit",
             commandEventName = "beforeShellExecution",
-            editCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
-            commandCommandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            editCommandSuffix = hookScript("edit.py"),
+            commandCommandSuffix = hookScript("command.py"),
             clientArgument = "cursor",
         )
         assertFlatCommandMatcher(
             settingsFile = File(userHome, ".cursor/hooks.json"),
             eventName = "afterFileEdit",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
+            commandSuffix = hookScript("edit.py"),
             matcher = "Write",
         )
         assertNoFlatCommandWithMatcher(
             settingsFile = File(userHome, ".cursor/hooks.json"),
             eventName = "afterFileEdit",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
+            commandSuffix = hookScript("edit.py"),
             matcher = "*",
         )
         assertNestedCommandUsesPython3(
             settingsFile = File(userHome, ".codebuddy/settings.json"),
             eventName = "UserPromptSubmit",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}start.py",
+            commandSuffix = hookScript("start.py"),
         )
         assertNestedCommandUsesPython3(
             settingsFile = File(userHome, ".codebuddy/settings.json"),
             eventName = "Stop",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            commandSuffix = hookScript("stop.py"),
         )
         assertFlatCommandUsesPython3(
             settingsFile = File(userHome, ".cursor/hooks.json"),
             eventName = "beforeSubmitPrompt",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}start.py",
+            commandSuffix = hookScript("start.py"),
         )
         assertFlatCommandUsesPython3(
             settingsFile = File(userHome, ".cursor/hooks.json"),
             eventName = "stop",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            commandSuffix = hookScript("stop.py"),
         )
     }
 
@@ -375,8 +376,10 @@ class JuggHookInstallerMultiAgentTest {
         val userHome = Files.createTempDirectory("jugg-home-hooks-codex-migrate").toFile()
         val settingsFile = File(userHome, ".codex/hooks.json")
         settingsFile.parentFile.mkdirs()
-        val legacyEditCommand = "python3 ${File(userHome, ".jugg/skills/hooks/edit.py").absolutePath} --client codex"
-        val legacyCommandCommand = "python3 ${File(userHome, ".jugg/skills/hooks/command.py").absolutePath} --client codex"
+        val legacyEditPath = File(userHome, ".jugg/skills/hooks/edit.py").absolutePath
+        val legacyCommandPath = File(userHome, ".jugg/skills/hooks/command.py").absolutePath
+        val legacyEditCommand = "python3 $legacyEditPath --client codex"
+        val legacyCommandCommand = "python3 $legacyCommandPath --client codex"
         settingsFile.writeText(
             """
             {
@@ -415,25 +418,25 @@ class JuggHookInstallerMultiAgentTest {
         assertNestedCommandMatcher(
             settingsFile = settingsFile,
             eventName = "PostToolUse",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
+            commandSuffix = hookScript("edit.py"),
             matcher = "Edit|Write|apply_patch",
         )
         assertNestedCommandMatcher(
             settingsFile = settingsFile,
             eventName = "PreToolUse",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            commandSuffix = hookScript("command.py"),
             matcher = "Bash",
         )
         assertNoNestedCommandWithMatcher(
             settingsFile = settingsFile,
             eventName = "PostToolUse",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}edit.py",
+            commandSuffix = legacyEditPath,
             matcher = "*",
         )
         assertNoNestedCommandWithMatcher(
             settingsFile = settingsFile,
             eventName = "PreToolUse",
-            commandSuffix = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}command.py",
+            commandSuffix = legacyCommandPath,
             matcher = "*",
         )
         val content = settingsFile.readText()
@@ -479,19 +482,21 @@ class JuggHookInstallerMultiAgentTest {
                 settingsFile = settingsFile,
                 eventName = "PreToolUse",
                 matcher = "Bash",
-                commandText = ".jugg",
+                commandText = hookScript("command.py"),
             ),
         )
         assertNestedCommandMatcher(
             settingsFile = settingsFile,
             eventName = "PreToolUse",
-            commandSuffix = "/.jugg/skills/hooks/command.py",
+            commandSuffix = hookScript("command.py"),
             matcher = "Bash",
         )
         val content = settingsFile.readText()
-        assertFalse(content.contains("C:\\Users\\Admin\\.jugg"))
+        assertFalse(content.contains(legacyCommand.asJsonStringValue()))
         assertTrue(content.contains("python3 /tmp/keep_command.py"))
     }
+
+    private fun hookScript(name: String): String = JuggGlobalPathManager.rootDir.resolve("skills/hooks/$name").path
 
     private fun assertNestedHookCommands(
         settingsFile: File,

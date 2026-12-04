@@ -3,18 +3,24 @@ package com.sickworm.intellij.jugg.ide.logic
 import com.sickworm.intellij.jugg.ai.skills.InstallClient
 import com.sickworm.intellij.jugg.ai.skills.JuggCliAutoUpdater
 import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.mock.isolateJuggTestStorage
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.mockito.Mockito.mock
 import java.io.File
 import java.nio.file.Files
 
 class JuggCliAutoUpdaterTest {
+
+    @get:Rule
+    val storage = isolateJuggTestStorage("bin", "skills")
 
     private val logger = mock(Logger::class.java)
 
@@ -100,19 +106,19 @@ class JuggCliAutoUpdaterTest {
         // binDir does NOT exist
         JuggCliAutoUpdater.checkAndUpdate(logger, userHome)
         // No exception, no crash = pass
-        assertFalse("binDir should not be created", File(userHome, ".jugg/bin").exists())
+        assertFalse("binDir should not be created", JuggGlobalPathManager.rootDir.resolve("bin").exists())
     }
 
     @Test
     fun checkAndUpdate_skipsWhenAlreadyLatest() {
         val userHome = Files.createTempDirectory("jugg-home-latest").toFile()
-        File(userHome, ".jugg/bin").mkdirs()
+        JuggGlobalPathManager.rootDir.resolve("bin").mkdirs()
         // Write local SKILL.md with same version as bundled into jugg skills dir
         val bundledVersion = JuggCliAutoUpdater.readVersionFromZip() ?: "1.0.0"
-        val juggSkillDir = File(userHome, ".jugg/skills/jugg-android-dev-loop").also { it.mkdirs() }
+        val juggSkillDir = JuggGlobalPathManager.rootDir.resolve("skills/jugg-android-dev-loop").also { it.mkdirs() }
         File(juggSkillDir, "SKILL.md").writeText("---\nname: jugg-android-dev-loop\nversion: $bundledVersion\ndate: 2026-01-01\ndescription: test\n---\n")
 
-        val sentinel = File(userHome, ".jugg/bin/sentinel.txt")
+        val sentinel = JuggGlobalPathManager.rootDir.resolve("bin/sentinel.txt")
         sentinel.writeText("original")
 
         JuggCliAutoUpdater.checkAndUpdate(logger, userHome)
@@ -124,9 +130,9 @@ class JuggCliAutoUpdaterTest {
     @Test
     fun checkAndUpdate_updatesWhenOutdated() {
         val userHome = Files.createTempDirectory("jugg-home-outdated").toFile()
-        File(userHome, ".jugg/bin").mkdirs()
+        JuggGlobalPathManager.rootDir.resolve("bin").mkdirs()
         // Upgrade the last develop bundle rather than only a pre-release installation.
-        val juggSkillDir = File(userHome, ".jugg/skills/jugg-android-dev-loop").also { it.mkdirs() }
+        val juggSkillDir = JuggGlobalPathManager.rootDir.resolve("skills/jugg-android-dev-loop").also { it.mkdirs() }
         File(juggSkillDir, "SKILL.md").writeText("---\nname: jugg-android-dev-loop\nversion: 1.0.37\ndate: 2026-01-01\ndescription: test\n---\n")
 
         JuggCliAutoUpdater.checkAndUpdate(logger, userHome)
@@ -135,14 +141,14 @@ class JuggCliAutoUpdaterTest {
         val updatedVersion = JuggCliAutoUpdater.readVersionFromLocal(juggSkillDir)
         val bundledVersion = JuggCliAutoUpdater.readVersionFromZip()
         assertEquals("Version should match bundled after update", bundledVersion, updatedVersion)
-        assertTrue("Updated CLI should contain stop command", File(userHome, ".jugg/bin/py/cmd/cmd_stop.py").isFile)
+        assertTrue("Updated CLI should contain stop command", JuggGlobalPathManager.rootDir.resolve("bin/py/cmd/cmd_stop.py").isFile)
     }
 
     @Test
     fun checkAndUpdate_updatesSkillWhenClientInstalled() {
         val userHome = Files.createTempDirectory("jugg-home-skill-update").toFile()
-        File(userHome, ".jugg/bin").mkdirs()
-        val juggSkillDir = File(userHome, ".jugg/skills/jugg-android-dev-loop").also { it.mkdirs() }
+        JuggGlobalPathManager.rootDir.resolve("bin").mkdirs()
+        val juggSkillDir = JuggGlobalPathManager.rootDir.resolve("skills/jugg-android-dev-loop").also { it.mkdirs() }
         File(juggSkillDir, "SKILL.md").writeText("---\nname: jugg-android-dev-loop\nversion: 0.0.1\ndate: 2026-01-01\ndescription: test\n---\n")
 
         // Pre-install a skill dir for codex

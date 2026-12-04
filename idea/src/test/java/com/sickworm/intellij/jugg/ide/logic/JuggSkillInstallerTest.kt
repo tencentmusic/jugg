@@ -4,9 +4,12 @@ import com.sickworm.intellij.jugg.ai.skills.InstallClient
 import com.sickworm.intellij.jugg.ai.skills.JuggSkillInstaller
 import com.sickworm.intellij.jugg.ai.skills.PythonRuntimeResolver
 import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.mock.isolateJuggTestStorage
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -16,6 +19,9 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
 
 class JuggSkillInstallerTest {
+
+    @get:Rule
+    val storage = isolateJuggTestStorage("bin", "skills")
 
     @Test
     fun pythonRuntimeResolver_shouldAcceptPythonCommandWhenPython3IsUnavailable() {
@@ -50,8 +56,8 @@ class JuggSkillInstallerTest {
         val skillFile = File(userHome, ".codex/skills/jugg-android-dev-loop/SKILL.md")
         assertTrue(skillFile.exists())
         assertFalse(File(userHome, ".codex/skills/jugg-android-dev-loop/hooks").exists())
-        assertTrue(File(userHome, ".jugg/skills/jugg-android-dev-loop/SKILL.md").exists())
-        assertTrue(File(userHome, ".jugg/skills/hooks/start.py").exists())
+        assertTrue(JuggGlobalPathManager.rootDir.resolve("skills/jugg-android-dev-loop/SKILL.md").exists())
+        assertTrue(JuggGlobalPathManager.rootDir.resolve("skills/hooks/start.py").exists())
     }
 
     @Test
@@ -258,7 +264,7 @@ class JuggSkillInstallerTest {
         val result = JuggSkillInstaller.installCli(logger, userHome)
 
         assertTrue("CLI install should succeed", result.isSuccess)
-        val binDir = File(userHome, ".jugg/bin")
+        val binDir = JuggGlobalPathManager.rootDir.resolve("bin")
         assertTrue("jugg.py should exist in bin", File(binDir, "jugg.py").exists())
         assertTrue("py/cmd dir should exist in bin", File(binDir, "py/cmd").isDirectory)
         assertTrue(File(binDir, "jugg").readText().contains("command -v python"))
@@ -271,7 +277,7 @@ class JuggSkillInstallerTest {
 
         repeat(2) { JuggSkillInstaller.installCli(logger, userHome) }
 
-        assertTrue(File(userHome, ".jugg/bin/jugg.py").exists())
+        assertTrue(JuggGlobalPathManager.rootDir.resolve("bin/jugg.py").exists())
     }
 
     @Test
@@ -290,7 +296,7 @@ class JuggSkillInstallerTest {
         val symlink = File(userHome, ".local/bin/jugg")
         assertTrue("Symlink should be created in ~/.local/bin", symlink.exists())
         assertEquals(
-            File(userHome, ".jugg/bin/jugg").toPath(),
+            JuggGlobalPathManager.rootDir.resolve("bin/jugg").toPath(),
             Files.readSymbolicLink(symlink.toPath()),
         )
     }
@@ -306,7 +312,7 @@ class JuggSkillInstallerTest {
             val result = JuggSkillInstaller.installCli(logger, userHome)
 
             assertTrue("CLI install should succeed", result.isSuccess)
-            assertTrue(File(userHome, ".jugg/bin/jugg.cmd").exists())
+            assertTrue(JuggGlobalPathManager.rootDir.resolve("bin/jugg.cmd").exists())
             assertFalse(File(userHome, ".local/bin/jugg").exists())
         } finally {
             System.setProperty("os.name", originalOsName)
@@ -324,7 +330,7 @@ class JuggSkillInstallerTest {
             val result = JuggSkillInstaller.installCli(logger, userHome)
 
             assertTrue("CLI install should succeed", result.isSuccess)
-            val content = File(userHome, ".jugg/bin/jugg.cmd").readText(Charsets.UTF_8)
+            val content = JuggGlobalPathManager.rootDir.resolve("bin/jugg.cmd").readText(Charsets.UTF_8)
             val sourceContent = readBundledJuggCmdFromZip()
             assertTrue("jugg.cmd should use CRLF line endings", content.contains("\r\n"))
             assertFalse("jugg.cmd should not contain LF-only line endings", content.contains(Regex("(?<!\r)\n")))
@@ -346,7 +352,7 @@ class JuggSkillInstallerTest {
             val result = JuggSkillInstaller.installCli(logger, userHome)
 
             assertTrue("CLI install should succeed", result.isSuccess)
-            val content = File(userHome, ".jugg/bin/jugg.cmd").readText(Charsets.UTF_8)
+            val content = JuggGlobalPathManager.rootDir.resolve("bin/jugg.cmd").readText(Charsets.UTF_8)
             assertTrue("jugg.cmd should fall back to the Windows Python launcher", content.contains("py -3"))
         } finally {
             System.setProperty("os.name", originalOsName)
@@ -361,9 +367,9 @@ class JuggSkillInstallerTest {
         val result = JuggSkillInstaller.installHooks(logger, userHome)
 
         assertTrue("Hook install should succeed", result.isSuccess)
-        assertTrue(File(userHome, ".jugg/skills/hooks/start.py").exists())
-        assertTrue(File(userHome, ".jugg/skills/hooks/stop.py").exists())
-        assertFalse(File(userHome, ".jugg/hooks").exists())
+        assertTrue(JuggGlobalPathManager.rootDir.resolve("skills/hooks/start.py").exists())
+        assertTrue(JuggGlobalPathManager.rootDir.resolve("skills/hooks/stop.py").exists())
+        assertFalse(JuggGlobalPathManager.rootDir.resolve("hooks").exists())
     }
 
     @Test
@@ -374,14 +380,14 @@ class JuggSkillInstallerTest {
         val result = JuggSkillInstaller.setHookBlockDisabled(disabled = true, logger, userHome)
 
         assertTrue(result.isSuccess)
-        assertTrue(File(userHome, ".jugg/skills/hooks/DISABLE_BLOCK").isFile)
+        assertTrue(JuggGlobalPathManager.rootDir.resolve("skills/hooks/DISABLE_BLOCK").isFile)
     }
 
     @Test
     fun setHookBlockDisabled_whenFalse_shouldRemoveDisableBlockFlag() {
         val userHome = Files.createTempDirectory("jugg-home-hooks-enable-flag").toFile()
         val logger = mock(Logger::class.java)
-        val flagFile = File(userHome, ".jugg/skills/hooks/DISABLE_BLOCK")
+        val flagFile = JuggGlobalPathManager.rootDir.resolve("skills/hooks/DISABLE_BLOCK")
         flagFile.parentFile.mkdirs()
         flagFile.writeText("")
 
@@ -398,9 +404,9 @@ class JuggSkillInstallerTest {
 
         repeat(2) { JuggSkillInstaller.installHooks(logger, userHome) }
 
-        assertTrue(File(userHome, ".jugg/skills/hooks/start.py").exists())
-        assertTrue(File(userHome, ".jugg/skills/hooks/stop.py").exists())
-        assertFalse(File(userHome, ".jugg/hooks").exists())
+        assertTrue(JuggGlobalPathManager.rootDir.resolve("skills/hooks/start.py").exists())
+        assertTrue(JuggGlobalPathManager.rootDir.resolve("skills/hooks/stop.py").exists())
+        assertFalse(JuggGlobalPathManager.rootDir.resolve("hooks").exists())
     }
 
     private fun normalizeLineEndings(content: String): String {

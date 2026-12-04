@@ -7,14 +7,20 @@ import com.sickworm.intellij.jugg.ai.skills.InstallOptions
 import com.sickworm.intellij.jugg.ai.skills.HookInstallSummary
 import com.sickworm.intellij.jugg.ai.skills.HookInstallResult
 import com.sickworm.intellij.jugg.ai.skills.agents.InstallAgents
+import com.sickworm.intellij.jugg.mock.isolateJuggTestStorage
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
 class InstallJuggSkillsDialogTest {
+
+    @get:Rule
+    val storage = isolateJuggTestStorage("skills", "bin")
 
     @Test
     fun descriptionHtml_shouldNotUseFixedBodyWidth() {
@@ -25,7 +31,8 @@ class InstallJuggSkillsDialogTest {
     fun sectionTitles_shouldExposeAdditionalOptionsTitle() {
         assertEquals("Select agents to install:", InstallJuggSkillsDialog.selectAgentsTitle())
         assertEquals("Additional options: (recommended)", InstallJuggSkillsDialog.additionalOptionsTitle())
-        assertEquals("~/.jugg/skills/hooks", InstallJuggSkillsDialog.hooksInstallPathHint())
+        val root = JuggGlobalPathManager.rootDir
+        assertEquals("~/${root.name}/skills/hooks", InstallJuggSkillsDialog.hooksInstallPathHint(root.parentFile))
     }
 
     @Test
@@ -60,7 +67,7 @@ class InstallJuggSkillsDialogTest {
             projectDir = projectDir,
             userHome = userHome,
         )
-        assertEquals(File(userHome, ".jugg/skills/install/agent_setup.md").path, setupGuide.path)
+        assertEquals(JuggGlobalPathManager.rootDir.resolve("skills/install/agent_setup.md").path, setupGuide.path)
     }
 
     @Test
@@ -74,7 +81,7 @@ class InstallJuggSkillsDialogTest {
         )
 
         assertFalse(File(userHome, ".claude/skills/jugg-android-dev-loop/SKILL.md").exists())
-        assertFalse(File(userHome, ".jugg/bin/jugg.py").exists())
+        assertFalse(JuggGlobalPathManager.rootDir.resolve("bin/jugg.py").exists())
         assertFalse(File(userHome, ".claude/settings.json").exists())
     }
 
