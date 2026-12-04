@@ -434,6 +434,23 @@ class StandaloneRuntimeTest {
             runtime.compileLatestLogPath)
     }
 
+    @Test
+    fun `standalone deploy environment tracks direct overlay setting dynamically`() {
+        val environment = StandaloneDeployEnvironment(
+            org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java),
+            Logger.getInstance("StandaloneRuntimeTest"),
+            "adb",
+        )
+
+        assertTrue(environment.isDirectOverlayEnabled)
+
+        com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor().set("isEnableDirectOverlayDeploy", "false")
+        assertFalse(environment.isDirectOverlayEnabled)
+
+        com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor().set("isEnableDirectOverlayDeploy", "true")
+        assertTrue(environment.isDirectOverlayEnabled)
+    }
+
     private fun call(toolName: String, arguments: Map<String, Any?> = emptyMap()): McpToolCallResult {
         val response = registry!!.invokeMcp(
             McpJsonRpcRequest(

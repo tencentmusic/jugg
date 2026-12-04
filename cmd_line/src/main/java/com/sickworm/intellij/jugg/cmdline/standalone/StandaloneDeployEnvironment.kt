@@ -17,6 +17,7 @@ import com.sickworm.intellij.jugg.deploy.run.NoDeployDebugger
 import com.sickworm.intellij.jugg.deploy.run.StandaloneApplyChangesExecutor
 import com.sickworm.intellij.jugg.deploy.run.StandaloneDeployerResources
 import com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager
+import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import java.io.File
 
 /** Connects shared deployment to standalone logging and ddmlib devices. */
@@ -25,7 +26,7 @@ class StandaloneDeployEnvironment(
     private val adbExecutablePath: String,
 ) : IDeployHost {
     override val applyChangesExecutor: IApplyChangesExecutor = StandaloneApplyChangesExecutor()
-    override val isDirectOverlayEnabled: Boolean = false
+    override val isDirectOverlayEnabled: Boolean get() = JuggSettings.isEnableDirectOverlayDeploy
     private val installersRoot = StandaloneDeployerResources.prepare().directory.resolve("installer").path
 
     override fun installersRoot(): String = installersRoot
