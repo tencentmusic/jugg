@@ -1,5 +1,8 @@
 package com.sickworm.intellij.jugg.ai.skills
 
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import com.sickworm.intellij.jugg.ai.skills.agents.InstallAgents
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
@@ -7,6 +10,10 @@ import com.sickworm.intellij.jugg.project.runtime.withGlobalResourceLock
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.channels.OverlappingFileLockException
 import java.util.zip.ZipInputStream
 
 /**
@@ -23,6 +30,12 @@ object JuggCliAutoUpdater {
     private const val BUNDLED_SKILL_MD_ENTRY = "${SKILL_ROOT_PREFIX}SKILL.md"
     private const val SCRIPTS_PREFIX = "${SKILL_ROOT_PREFIX}scripts/"
     private val SKILL_VERSION_REGEX = Regex("""^version:\s*([^\s]+)""", RegexOption.MULTILINE)
+    private const val STANDALONE_BOOTSTRAP_MAIN = "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap"
+    private const val JUGG_ROOT_ARGUMENT = "-Djugg.root.dir="
+    private val MCP_PORT_RANGE = 12320..12329
+    private const val PROBE_CONNECT_TIMEOUT_MS = 500
+    private const val PROBE_READ_TIMEOUT_MS = 1000
+    private val GSON = Gson()
     private var isNeedCheckAndUpdate = false
 
     fun resetForTest() {
@@ -38,6 +51,7 @@ object JuggCliAutoUpdater {
         isNeedCheckAndUpdate = true
 
         val juggRoot = JuggGlobalPathManager.rootDir
+        var updated = false
         withGlobalResourceLock("Auto update Jugg CLI") {
             val binDir = JuggGlobalPathManager.binDir
             if (!binDir.exists()) {
@@ -64,7 +78,11 @@ object JuggCliAutoUpdater {
             if (installedClients.isNotEmpty()) {
                 JuggSkillInstaller.install(File("."), installedClients, logger, userHome)
             }
+            updated = true
             logger.info("Jugg CLI auto-update completed")
+        }
+        if (updated) {
+            stopIdleStandaloneDaemons(juggRoot, logger)
         }
     }
 
@@ -241,5 +259,131 @@ object JuggCliAutoUpdater {
             suffix.startsWith("feature") -> 1
             else -> 0
         }
+    }
+
+    /** Best-effort graceful stop for idle standalone daemons under the same Jugg root. */
+    private fun stopIdleStandaloneDaemons(juggRoot: File, logger: Logger) {
+        runCatching {
+            val daemons = findStandaloneDaemons(juggRoot)
+            if (daemons.isEmpty()) return
+
+            val standalonePorts = MCP_PORT_RANGE.filter { isStandalonePort(it) }
+            if (standalonePorts.size != daemons.size) {
+                logger.info("Skip stopping standalone daemons after skill update: " +
+                        "running=${daemons.size}, discoveredPorts=${standalonePorts.size}")
+                return
+            }
+            if (!standalonePorts.all { isStandalonePortIdle(it) }) {
+                logger.info("Skip stopping standalone daemons after skill update: " +
+                        "active task detected")
+                return
+            }
+
+            val stoppedPids = daemons.filter { it.destroy() }.map { it.pid() }
+            logger.info("Requested graceful stop for idle standalone daemons after skill update: " +
+                    "pids=$stoppedPids")
+        }.onFailure { error ->
+            logger.debug("Best-effort stop of idle standalone daemons skipped: ${error.message}", error)
+        }
+    }
+
+    internal fun findStandaloneDaemons(juggRoot: File): List<ProcessHandle> {
+        val currentPid = ProcessHandle.current().pid()
+        val targetRoot = juggRoot.canonicalFile
+        return ProcessHandle.allProcesses().use { processes ->
+            processes.iterator().asSequence().filter { process ->
+                process.pid() != currentPid && isStandaloneDaemon(process, targetRoot)
+            }.toList()
+        }
+    }
+
+    internal fun isStandaloneDaemon(process: ProcessHandle, targetRoot: File): Boolean {
+        val arguments = process.info().arguments().orElse(emptyArray())
+        if (STANDALONE_BOOTSTRAP_MAIN !in arguments) return false
+        val processRoot = arguments.firstOrNull { it.startsWith(JUGG_ROOT_ARGUMENT) }
+            ?.substringAfter('=')
+            ?.trim('"')
+            ?: JuggGlobalPathManager.preferredRootDir.path
+        return runCatching { File(processRoot).canonicalFile == targetRoot }.getOrDefault(false)
+    }
+
+    internal fun isStandalonePort(port: Int): Boolean {
+        val structured = callMcpTool(port, "version", emptyMap()) ?: return false
+        if (structured.get("status")?.asString != "OK") return false
+        val data = structured.getAsJsonObject("data") ?: return false
+        return data.get("runtimeType")?.asString == "standalone"
+    }
+
+    internal fun isStandalonePortIdle(port: Int): Boolean {
+        val projects = listProjects(port) ?: return false
+        return projects.all { projectDir ->
+            isProjectIdleViaMcp(port, projectDir) && !isProjectLockHeld(File(projectDir))
+        }
+    }
+
+    private fun listProjects(port: Int): List<String>? {
+        val structured = callMcpTool(port, "list-projects", emptyMap()) ?: return null
+        if (structured.get("status")?.asString != "OK") return null
+        val projects = structured.getAsJsonObject("data")?.getAsJsonArray("projects") ?: return null
+        return projects.mapNotNull { element ->
+            element.asJsonObject.get("projectDir")?.asString?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun isProjectIdleViaMcp(port: Int, projectDir: String): Boolean {
+        val structured = callMcpTool(
+            port,
+            "status",
+            mapOf("projectDir" to projectDir, "refreshChanges" to false),
+        ) ?: return false
+        if (structured.get("status")?.asString != "OK") return false
+        val isCompiling = structured.getAsJsonObject("data")?.get("isCompiling") ?: return false
+        return !isCompiling.asBoolean
+    }
+
+    internal fun isProjectLockHeld(projectDir: File): Boolean {
+        val lockFile = File(projectDir, "build/jugg/runtime.lock")
+        if (!lockFile.isFile) return false
+        return try {
+            RandomAccessFile(lockFile, "rw").channel.use { channel ->
+                val lock = channel.tryLock() ?: return true
+                lock.release()
+                false
+            }
+        } catch (_: OverlappingFileLockException) {
+            true
+        } catch (_: IOException) {
+            true
+        }
+    }
+
+    private fun callMcpTool(port: Int, toolName: String, arguments: Map<String, Any>): JsonObject? {
+        return runCatching {
+            val connection = (URL("http://127.0.0.1:$port/jugg-mcp").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = PROBE_CONNECT_TIMEOUT_MS
+                readTimeout = PROBE_READ_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            try {
+                val payload = GSON.toJson(
+                    mapOf(
+                        "jsonrpc" to "2.0",
+                        "id" to 1,
+                        "method" to "tools/call",
+                        "params" to mapOf("name" to toolName, "arguments" to arguments),
+                    )
+                )
+                connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) return@runCatching null
+                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                JsonParser.parseString(body).asJsonObject
+                    .getAsJsonObject("result")
+                    ?.getAsJsonObject("structuredContent")
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrNull()
     }
 }
