@@ -13,6 +13,12 @@
   updates:
     - "[feature] 支持 Standalone Jugg CLI，不依赖 Android Studio 执行编译和部署"
 
+- version: 3.6.11
+  date: 2026.12.04
+  updates:
+    - "[bugfix][compile] 修复 Windows 多开 Android Studio 时，aapt2 句柄占用导致初始化失败的问题"
+    - "[bugfix][compile] 修复 KMP 工程多 source set 共用根目录时，增量编译失败的问题"
+
 - version: 3.6.10
   date: 2026.12.02
   updates:

@@ -6,12 +6,14 @@
     <li>[feature][deploy] Support installing older APKs without clearing application data</li>
     <li>[optimize][deploy] Automatically clean up expired JVMTI agent bundles older than 30 days</li>
     <li>[bugfix][ide] Avoid duplicate running status indicator on the Run tool window in Android Studio Quail 4</li>
-<li>[feature][compile] Support incremental compilation recovery after IDE restart for multi-git projects without a root git repository (such as repo tool)</li>
-<li>[optimize][deploy] Optimize deployment recovery time for projects with large untracked directories</li>
-<li>[bugfix][compile] Fix style edits not taking effect</li>
-<li>[bugfix][compile] Fix unresolved hidden framework API errors during incremental compilation for library modules</li>
-<li>[bugfix][compile] Fix runtime AbstractMethodError when adding interface default methods and compiling implementing classes in the same round on minSdk < 24</li>
-<li>[bugfix][compat] Fix hot reload failures when adding methods in Android Studio Quail and newer</li>
+    <li>[feature][compile] Support incremental compilation recovery after IDE restart for multi-git projects without a root git repository (such as repo tool)</li>
+    <li>[optimize][deploy] Optimize deployment recovery time for projects with large untracked directories</li>
+    <li>[bugfix][compile] Fix style edits not taking effect</li>
+    <li>[bugfix][compile] Fix unresolved hidden framework API errors during incremental compilation for library modules</li>
+    <li>[bugfix][compile] Fix runtime AbstractMethodError when adding interface default methods and compiling implementing classes in the same round on minSdk < 24</li>
+    <li>[bugfix][compat] Fix hot reload failures when adding methods in Android Studio Quail and newer</li>
+    <li>[bugfix][compile] Fix aapt2 initialization failure caused by file handle lock when running multiple Android Studio instances on Windows</li>
+    <li>[bugfix][compile] Fix incremental compilation failure when multiple KMP source sets share a root directory</li>
 </ol>
 <h2>3.6.9 (2026.11.23)</h2>
 <ol>
