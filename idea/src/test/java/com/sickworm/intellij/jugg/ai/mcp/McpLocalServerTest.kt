@@ -1,9 +1,13 @@
 package com.sickworm.intellij.jugg.ai.mcp
 
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import com.sickworm.intellij.jugg.ide.logic.IdeaPlatformApi
 import com.sickworm.intellij.jugg.ai.mcp.actions.McpToolActionRegistry
+import com.sickworm.intellij.jugg.mock.SettingsFileRule
+import com.sickworm.intellij.jugg.platform.IPlatformApi
 import com.sickworm.intellij.jugg.platform.PlatformApi
+import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -11,6 +15,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.After
 import org.junit.Assert
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -22,6 +27,9 @@ class McpLocalServerTest {
             PlatformApi.impl = IdeaPlatformApi()
         }
     }
+
+    @get:Rule
+    val settingsFileRule = SettingsFileRule()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -53,6 +61,7 @@ class McpLocalServerTest {
 
     @After
     fun tearDown() {
+        PlatformApi.impl = IdeaPlatformApi()
         if (McpLocalServer.isRunning()) {
             McpLocalServer.stop()
         }
@@ -369,6 +378,140 @@ class McpLocalServerTest {
             val rpcResponse = gson.fromJson(responseBody, McpJsonRpcResponse::class.java)
             Assert.assertNotNull(rpcResponse.error)
             Assert.assertEquals(McpJsonRpc.ErrorCode.InvalidRequest, rpcResponse.error?.code)
+        }
+    }
+
+    @Test
+    fun testSettingsSuccessResponseOmitsEnvelopeErrorAndNullErrorCodeWhilePreservingNullSettingValues() {
+        PlatformApi.impl = object : IPlatformApi by IdeaPlatformApi() {
+            override fun getRuntimeInfo(): RuntimeInfo = RuntimeInfo("idea", "test", "test-ide", "test-build")
+        }
+        McpLocalServer.start()
+        doInitialize()
+
+        val getRequest = Request.Builder()
+            .url("http://localhost:${McpLocalServer.getPort()}/jugg-mcp")
+            .post("""
+                {
+                  "jsonrpc": "2.0",
+                  "id": 40,
+                  "method": "tools/call",
+                  "params": {
+                    "name": "${McpToolActionRegistry.ToolNames.SETTINGS}",
+                    "arguments": {
+                      "action": "get",
+                      "key": "serverUrl"
+                    }
+                  }
+                }
+            """.trimIndent().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        client.newCall(getRequest).execute().use { response ->
+            Assert.assertEquals(200, response.code)
+            val root = JsonParser.parseString(response.body?.string().orEmpty()).asJsonObject
+            Assert.assertTrue("JSON-RPC success response must include result", root.has("result"))
+            Assert.assertFalse("JSON-RPC success response must not include error member", root.has("error"))
+            val result = root.getAsJsonObject("result")
+            Assert.assertFalse(result.get("isError").asBoolean)
+            val structured = result.getAsJsonObject("structuredContent")
+            Assert.assertEquals(McpToolStatus.OK, structured.get("status").asString)
+            Assert.assertFalse("structuredContent must not emit null errorCode on success", structured.has("errorCode"))
+            val data = structured.getAsJsonObject("data")
+            Assert.assertTrue("settings data must preserve explicit null value", data.has("value") && data.get("value").isJsonNull)
+        }
+
+        val setRequest = Request.Builder()
+            .url("http://localhost:${McpLocalServer.getPort()}/jugg-mcp")
+            .post("""
+                {
+                  "jsonrpc": "2.0",
+                  "id": 41,
+                  "method": "tools/call",
+                  "params": {
+                    "name": "${McpToolActionRegistry.ToolNames.SETTINGS}",
+                    "arguments": {
+                      "action": "set",
+                      "key": "serverUrl",
+                      "value": "https://example.com",
+                      "confirm": true
+                    }
+                  }
+                }
+            """.trimIndent().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        client.newCall(setRequest).execute().use { response ->
+            Assert.assertEquals(200, response.code)
+            val root = JsonParser.parseString(response.body?.string().orEmpty()).asJsonObject
+            Assert.assertTrue("JSON-RPC success response must include result", root.has("result"))
+            Assert.assertFalse("JSON-RPC success response must not include error member", root.has("error"))
+            val structured = root.getAsJsonObject("result").getAsJsonObject("structuredContent")
+            Assert.assertFalse("structuredContent must not emit null errorCode on success", structured.has("errorCode"))
+            val data = structured.getAsJsonObject("data")
+            Assert.assertTrue("settings set data must preserve explicit null previousValue", data.has("previousValue") && data.get("previousValue").isJsonNull)
+            Assert.assertEquals("https://example.com", data.get("value").asString)
+        }
+
+        val toolErrorRequest = Request.Builder()
+            .url("http://localhost:${McpLocalServer.getPort()}/jugg-mcp")
+            .post("""
+                {
+                  "jsonrpc": "2.0",
+                  "id": 42,
+                  "method": "tools/call",
+                  "params": {
+                    "name": "${McpToolActionRegistry.ToolNames.SETTINGS}",
+                    "arguments": {
+                      "action": "get",
+                      "key": "unknownSettingKey"
+                    }
+                  }
+                }
+            """.trimIndent().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        client.newCall(toolErrorRequest).execute().use { response ->
+            Assert.assertEquals(200, response.code)
+            val root = JsonParser.parseString(response.body?.string().orEmpty()).asJsonObject
+            Assert.assertTrue("JSON-RPC tool error response must include result", root.has("result"))
+            Assert.assertFalse("JSON-RPC tool error response must not include error member", root.has("error"))
+            val result = root.getAsJsonObject("result")
+            Assert.assertTrue(result.get("isError").asBoolean)
+            val structured = result.getAsJsonObject("structuredContent")
+            Assert.assertEquals(McpToolStatus.ERROR, structured.get("status").asString)
+            Assert.assertEquals(McpErrorCode.INVALID_PARAMS, structured.get("errorCode").asString)
+        }
+    }
+
+    @Test
+    fun testSettingsJsonRpcErrorResponseOmitsEnvelopeResult() {
+        McpLocalServer.start()
+
+        val invalidVersionRequest = Request.Builder()
+            .url("http://localhost:${McpLocalServer.getPort()}/jugg-mcp")
+            .post("""
+                {
+                  "jsonrpc": "1.0",
+                  "id": 43,
+                  "method": "tools/call",
+                  "params": {
+                    "name": "${McpToolActionRegistry.ToolNames.SETTINGS}",
+                    "arguments": {
+                      "action": "get",
+                      "key": "serverUrl"
+                    }
+                  }
+                }
+            """.trimIndent().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        client.newCall(invalidVersionRequest).execute().use { response ->
+            Assert.assertEquals(200, response.code)
+            val root = JsonParser.parseString(response.body?.string().orEmpty()).asJsonObject
+            Assert.assertTrue("JSON-RPC error response must include error member", root.has("error"))
+            Assert.assertFalse("JSON-RPC error response must not include result member", root.has("result"))
+            Assert.assertEquals(McpJsonRpc.ErrorCode.InvalidRequest, root.getAsJsonObject("error").get("code").asInt)
         }
     }
 
