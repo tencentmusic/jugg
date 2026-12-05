@@ -1,17 +1,23 @@
 from __future__ import annotations
 
+import importlib.util
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
-import importlib.util
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from hook_common import (
     discover_available_projects,
+    mark_session_write_seen,
     project_cwds_for_files,
     session_write_needs_verification,
+    state_file_path,
 )
 
 _EDIT_SPEC = importlib.util.spec_from_file_location(
@@ -90,6 +96,235 @@ class HookProjectDiscoveryTest(unittest.TestCase):
             )
             self.assertEqual([str(child.resolve())], matched)
             self.assertEqual([], unmatched)
+
+    def test_edit_hook_cursor_resolves_relative_file_against_workspace_root_when_cwd_unrelated(self):
+        script = Path(__file__).resolve().parents[1] / "edit.py"
+        session_id = "s-cursor-relative-workspace"
+        with tempfile.TemporaryDirectory() as home, \
+                tempfile.TemporaryDirectory() as unrelated_cwd, \
+                tempfile.TemporaryDirectory() as project_dir:
+            project = Path(project_dir)
+            (project / "settings.gradle").write_text("", encoding="utf-8")
+            _complete_flag(project)
+            relative_path = "app/src/main/java/MainActivity.kt"
+            source = project / relative_path
+            source.parent.mkdir(parents=True)
+            source.write_text("class MainActivity", encoding="utf-8")
+
+            payload = {
+                "session_id": session_id,
+                "cursor_version": "0.50.0",
+                "hook_event_name": "afterFileEdit",
+                "file_path": relative_path,
+                "workspace_roots": [str(project)],
+            }
+            env = {**os.environ, "HOME": home, "USERPROFILE": home}
+            result = subprocess.run(
+                [sys.executable, str(script), "--client", "cursor"],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                cwd=unrelated_cwd,
+                env=env,
+                check=False,
+            )
+            cursor_state_cwd = str((Path(home) / ".cursor").resolve())
+            state_path = state_file_path(Path(home), cursor_state_cwd, session_id)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+
+            self.assertEqual(0, result.returncode)
+            self.assertEqual([str(project.resolve())], state.get("projectCwds"))
+            self.assertEqual([], state.get("unmatchedFiles"))
+            self.assertEqual([str(source.resolve())], state.get("sessionWriteFiles"))
+
+            matching_status = {
+                "data": {
+                    "files": [relative_path],
+                    "lastCompileTime": "1970-01-01 00:00:00",
+                }
+            }
+            other_status = {
+                "data": {
+                    "files": ["app/src/main/java/Other.kt"],
+                    "lastCompileTime": "1970-01-01 00:00:00",
+                }
+            }
+            self.assertTrue(session_write_needs_verification(state, matching_status, str(project)))
+            self.assertFalse(session_write_needs_verification(state, other_status, str(project)))
+
+    def test_edit_hook_cursor_resolves_relative_file_against_remembered_project_cwd_without_workspace_roots(self):
+        script = Path(__file__).resolve().parents[1] / "edit.py"
+        session_id = "s-cursor-relative-project-cwd"
+        with tempfile.TemporaryDirectory() as home, \
+                tempfile.TemporaryDirectory() as unrelated_cwd, \
+                tempfile.TemporaryDirectory() as project_dir:
+            project = Path(project_dir)
+            _complete_flag(project)
+            relative_path = "app/src/main/java/MainActivity.kt"
+            source = project / relative_path
+            source.parent.mkdir(parents=True)
+            source.write_text("class MainActivity", encoding="utf-8")
+
+            cursor_state_cwd = str((Path(home) / ".cursor").resolve())
+            state_path = state_file_path(Path(home), cursor_state_cwd, session_id)
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(
+                json.dumps({"projectCwd": str(project.resolve())}),
+                encoding="utf-8",
+            )
+
+            payload = {
+                "session_id": session_id,
+                "cursor_version": "0.50.0",
+                "hook_event_name": "afterFileEdit",
+                "file_path": relative_path,
+            }
+            env = {**os.environ, "HOME": home, "USERPROFILE": home}
+            result = subprocess.run(
+                [sys.executable, str(script), "--client", "cursor"],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                cwd=unrelated_cwd,
+                env=env,
+                check=False,
+            )
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+
+            self.assertEqual(0, result.returncode)
+            self.assertEqual([str(project.resolve())], state.get("projectCwds"))
+            self.assertEqual([], state.get("unmatchedFiles"))
+            self.assertEqual([str(source.resolve())], state.get("sessionWriteFiles"))
+
+    def test_edit_hook_cursor_multi_root_resolves_relative_file_to_existing_root(self):
+        script = Path(__file__).resolve().parents[1] / "edit.py"
+        session_id = "s-cursor-multi-root-relative"
+        with tempfile.TemporaryDirectory() as home, \
+                tempfile.TemporaryDirectory() as unrelated_cwd, \
+                tempfile.TemporaryDirectory() as root_dir:
+            root = Path(root_dir)
+            project_a = root / "android-a"
+            project_b = root / "android-b"
+            for project in (project_a, project_b):
+                project.mkdir(parents=True)
+                (project / "settings.gradle").write_text("", encoding="utf-8")
+                _complete_flag(project)
+            relative_path = "feature/src/main/java/FeatureActivity.kt"
+            source_b = project_b / relative_path
+            source_b.parent.mkdir(parents=True)
+            source_b.write_text("class FeatureActivity", encoding="utf-8")
+
+            payload = {
+                "session_id": session_id,
+                "cursor_version": "0.50.0",
+                "hook_event_name": "afterFileEdit",
+                "file_path": relative_path,
+                "workspace_roots": [str(project_a), str(project_b)],
+            }
+            env = {**os.environ, "HOME": home, "USERPROFILE": home}
+            result = subprocess.run(
+                [sys.executable, str(script), "--client", "cursor"],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                cwd=unrelated_cwd,
+                env=env,
+                check=False,
+            )
+            cursor_state_cwd = str((Path(home) / ".cursor").resolve())
+            state_path = state_file_path(Path(home), cursor_state_cwd, session_id)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+
+            self.assertEqual(0, result.returncode)
+            self.assertEqual([str(project_b.resolve())], state.get("projectCwds"))
+            self.assertEqual([], state.get("unmatchedFiles"))
+            self.assertEqual([str(source_b.resolve())], state.get("sessionWriteFiles"))
+
+    def test_edit_hook_non_cursor_resolves_relative_file_against_payload_cwd_when_process_cwd_unrelated(self):
+        script = Path(__file__).resolve().parents[1] / "edit.py"
+        session_id = "s-claude-relative-payload-cwd"
+        with tempfile.TemporaryDirectory() as home, \
+                tempfile.TemporaryDirectory() as unrelated_cwd, \
+                tempfile.TemporaryDirectory() as project_dir:
+            project = Path(project_dir)
+            _complete_flag(project)
+            relative_path = "app/src/main/java/NewActivity.kt"
+
+            payload = {
+                "session_id": session_id,
+                "cwd": str(project),
+                "tool_name": "Edit",
+                "tool_input": {
+                    "file_path": relative_path,
+                    "old_string": "a",
+                    "new_string": "b",
+                },
+            }
+            env = {**os.environ, "HOME": home, "USERPROFILE": home}
+            result = subprocess.run(
+                [sys.executable, str(script), "--client", "claude"],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                cwd=unrelated_cwd,
+                env=env,
+                check=False,
+            )
+            state_path = state_file_path(Path(home), str(Path(unrelated_cwd).resolve()), session_id)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+
+            self.assertEqual(0, result.returncode)
+            self.assertEqual([str(project.resolve())], state.get("projectCwds"))
+            self.assertEqual([], state.get("unmatchedFiles"))
+            self.assertEqual([str((project / relative_path).resolve())], state.get("sessionWriteFiles"))
+
+    def test_project_cwds_and_mark_session_write_seen_resolve_relative_paths_against_base_cwds(self):
+        with tempfile.TemporaryDirectory() as unrelated_dir, \
+                tempfile.TemporaryDirectory() as workspace_dir:
+            unrelated = Path(unrelated_dir)
+            workspace = Path(workspace_dir)
+            nested_project = workspace / "android"
+            nested_project.mkdir(parents=True)
+
+            # Even if an unrelated process cwd contains a same-named file, base_cwds must take precedence.
+            unrelated_shadow = unrelated / "app/src/main/java/MainActivity.kt"
+            unrelated_shadow.parent.mkdir(parents=True)
+            unrelated_shadow.write_text("shadow", encoding="utf-8")
+
+            existing_rel = "app/src/main/java/MainActivity.kt"
+            existing_file = nested_project / existing_rel
+            existing_file.parent.mkdir(parents=True)
+            existing_file.write_text("class MainActivity", encoding="utf-8")
+
+            missing_rel = "android/app/src/main/java/PendingCreate.kt"
+            missing_file = workspace / missing_rel
+
+            with mock.patch("hook_common.os.getcwd", return_value=str(unrelated)):
+                matched, unmatched = project_cwds_for_files(
+                    [existing_rel, missing_rel],
+                    [str(nested_project)],
+                    base_cwds=[str(workspace), str(nested_project)],
+                )
+                self.assertEqual([str(nested_project.resolve())], matched)
+                self.assertEqual([], unmatched)
+
+                explicit_state = {}
+                mark_session_write_seen(
+                    explicit_state,
+                    [existing_rel, missing_rel],
+                    base_cwds=[str(workspace), str(nested_project)],
+                )
+                self.assertEqual(
+                    [str(existing_file.resolve()), str(missing_file.resolve())],
+                    explicit_state.get("sessionWriteFiles"),
+                )
+
+                state_from_workspace = {"projectCwd": str(nested_project)}
+                mark_session_write_seen(state_from_workspace, [existing_rel])
+                self.assertEqual(
+                    [str(existing_file.resolve())],
+                    state_from_workspace.get("sessionWriteFiles"),
+                )
 
 
 if __name__ == "__main__":

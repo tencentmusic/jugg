@@ -273,9 +273,16 @@ def _main_impl() -> int:
         )
         _emit_antigravity_allow()
         return 0
-    workspace_roots = resolve_workspace_roots(state, payload, cwd)
+    workspace_roots = resolve_workspace_roots(state, payload, project_cwd)
     available_projects = discover_available_projects(workspace_roots)
-    matched_projects, unmatched_files = project_cwds_for_files(recorded_paths, available_projects)
+    base_cwds = (
+        [project_cwd, *available_projects, *workspace_roots]
+        if project_cwd != cwd
+        else [*workspace_roots, *available_projects, project_cwd]
+    )
+    matched_projects, unmatched_files = project_cwds_for_files(
+        recorded_paths, available_projects, base_cwds=base_cwds
+    )
     state["workspaceRoots"] = workspace_roots
     state["availableProjects"] = available_projects
     project_cwds = state.get("projectCwds", [])
@@ -289,7 +296,7 @@ def _main_impl() -> int:
     if not isinstance(previous_unmatched, list):
         previous_unmatched = []
     state["unmatchedFiles"] = sorted(set(previous_unmatched + unmatched_files))
-    mark_session_write_seen(state, recorded_paths)
+    mark_session_write_seen(state, recorded_paths, base_cwds=base_cwds)
     write_hook_state(state_file, state)
     debug_log(
         "JUGG-EDIT",
