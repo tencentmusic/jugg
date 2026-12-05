@@ -6,7 +6,6 @@ import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.deploy.CachedOverlayId
 import com.sickworm.intellij.jugg.deploy.IJuggDeploymentService
 import com.sickworm.intellij.jugg.deploy.cache.JuggDeploymentCacheStore
-import com.sickworm.intellij.jugg.deploy.run.utils.AdbLogWrapper
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import java.io.File
 import java.io.FileNotFoundException
@@ -21,7 +20,8 @@ import kotlin.system.measureTimeMillis
 class JuggDeploymentService(
     pathManager: JuggPathManager,
     private val deploymentCacheStore: JuggDeploymentCacheStore,
-    private val defaultApplyChangesExecutor: IApplyChangesExecutor,
+    @Suppress("UNUSED_PARAMETER")
+    defaultApplyChangesExecutor: IApplyChangesExecutor,
 ) : IJuggDeploymentService, IJuggDeployerDeploymentService {
 
     val deploymentCacheDbFile = pathManager.deploymentCacheDbFile
@@ -56,13 +56,24 @@ class JuggDeploymentService(
     }
 
     override fun loadCachedOverlayId(deviceSerial: String, packageName: String, logger: Logger): CachedOverlayId? {
-        val entry = try {
-            loadEntry(deviceSerial, packageName, defaultApplyChangesExecutor, AdbLogWrapper(logger))
+        refreshMemoryCacheState()
+        val key = "$deviceSerial:$packageName"
+        memoryCache[key]?.let { cached ->
+            // Read overlay metadata without matching executor identity so Direct Overlay checks never thrash memoryCache.
+            val missingApk = cached.entry.apks.firstOrNull { apk -> Files.notExists(File(apk.path).toPath()) }
+            if (missingApk != null) {
+                logger.debug("Cached deployment APK is missing for $deviceSerial: ${missingApk.path}")
+                return null
+            }
+            return CachedOverlayId(sha = cached.entry.overlayId.sha, isBaseInstall = cached.entry.overlayId.isBaseInstall)
+        }
+        val dbEntry = try {
+            deploymentCacheStore.load(deviceSerial, packageName)
         } catch (e: FileNotFoundException) {
             logger.debug("Cached deployment APK is missing for $deviceSerial: ${e.message}")
             null
-        }
-        return entry?.overlayId?.let { CachedOverlayId(sha = it.sha, isBaseInstall = it.isBaseInstall) }
+        } ?: return null
+        return CachedOverlayId(sha = dbEntry.overlayId.sha, isBaseInstall = dbEntry.overlayId.isBaseInstall)
     }
 
     override fun loadEntry(

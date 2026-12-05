@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.deploy.run
 
 import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.deploy.CachedOverlayId
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.deploy.api.Apk
 import com.sickworm.intellij.jugg.deploy.api.ILogger
@@ -15,12 +16,16 @@ import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import java.io.File
 import java.io.FileNotFoundException
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import java.nio.file.Files
 
@@ -72,6 +77,91 @@ class JuggDeploymentServiceTest {
         }
         assertNull(fixture.service.loadCachedOverlayId("old-device", "package", mock<Logger>()))
         assertEquals("current", fixture.service.loadEntry("current-device", "package", fixture.executor, logger)?.overlayId?.sha)
+    }
+
+    @Test
+    fun `loadCachedOverlayId reuses memory cache across executors without reparsing or evicting`() {
+        val pathManager = JuggPathManager(Files.createTempDirectory("jugg-service-overlay-hit").toFile())
+        val defaultExecutor = createExecutor("facade")
+        val sessionExecutor = createExecutor("session")
+        val store = JuggDeploymentCacheStore(pathManager.deploymentCacheDbFile, createTaskRunnerManager(pathManager, "idea"))
+        val service = JuggDeploymentService(pathManager, store, defaultExecutor)
+        val apkFile = File(pathManager.projectDir, "base.apk").apply { createNewFile() }
+        val logger = mock<ILogger>()
+
+        service.storeEntry("device", "package", listOf(apk(apkFile.path)), overlay("stored"), sessionExecutor, logger)
+
+        val cachedOverlay = service.loadCachedOverlayId("device", "package", mock<Logger>())
+        val loadedEntry = service.loadEntry("device", "package", sessionExecutor, logger)
+
+        assertEquals(CachedOverlayId(sha = "stored", isBaseInstall = false), cachedOverlay)
+        assertEquals("session", loadedEntry?.raw)
+        assertEquals("stored", loadedEntry?.overlayId?.sha)
+        verify(defaultExecutor, never()).parseApks(any())
+        verify(sessionExecutor, never()).parseApks(any())
+
+        assertTrue(apkFile.delete())
+        assertNull(service.loadCachedOverlayId("device", "package", mock<Logger>()))
+        verify(defaultExecutor, never()).parseApks(any())
+        verify(sessionExecutor, never()).parseApks(any())
+    }
+
+    @Test
+    fun `loadCachedOverlayId reads disk metadata without parsing APKs or evicting session cache`() {
+        val pathManager = JuggPathManager(Files.createTempDirectory("jugg-service-overlay-cold").toFile())
+        val writer = createService(pathManager, "idea")
+        val defaultExecutor = createExecutor("facade")
+        val sessionExecutor = createExecutor("session")
+        val reader = JuggDeploymentService(
+            pathManager,
+            JuggDeploymentCacheStore(pathManager.deploymentCacheDbFile, createTaskRunnerManager(pathManager, "idea")),
+            defaultExecutor,
+        )
+        val firstApk = File(pathManager.projectDir, "first.apk").apply { createNewFile() }
+        val secondApk = File(pathManager.projectDir, "second.apk").apply { createNewFile() }
+        val logger = mock<ILogger>()
+
+        writer.service.storeEntry("device", "package", listOf(apk(firstApk.path)), overlay("persisted"), writer.executor, logger)
+
+        assertEquals(
+            CachedOverlayId(sha = "persisted", isBaseInstall = false),
+            reader.loadCachedOverlayId("device", "package", mock<Logger>()),
+        )
+        verify(defaultExecutor, never()).parseApks(any())
+
+        assertEquals("session", reader.loadEntry("device", "package", sessionExecutor, logger)?.raw)
+        verify(sessionExecutor, times(1)).parseApks(listOf(firstApk.path))
+
+        assertEquals(
+            CachedOverlayId(sha = "persisted", isBaseInstall = false),
+            reader.loadCachedOverlayId("device", "package", mock<Logger>()),
+        )
+        assertEquals("session", reader.loadEntry("device", "package", sessionExecutor, logger)?.raw)
+        verify(defaultExecutor, never()).parseApks(any())
+        verify(sessionExecutor, times(1)).parseApks(any())
+
+        writer.service.storeEntry(
+            "device",
+            "package",
+            listOf(apk(secondApk.path)),
+            overlay("updated", isBaseInstall = true),
+            writer.executor,
+            logger,
+        )
+        assertEquals(
+            CachedOverlayId(sha = "updated", isBaseInstall = true),
+            reader.loadCachedOverlayId("device", "package", mock<Logger>()),
+        )
+        verify(defaultExecutor, never()).parseApks(any())
+
+        val staleReader = JuggDeploymentService(
+            pathManager,
+            JuggDeploymentCacheStore(pathManager.deploymentCacheDbFile, createTaskRunnerManager(pathManager, "idea")),
+            defaultExecutor,
+        )
+        assertTrue(secondApk.delete())
+        assertNull(staleReader.loadCachedOverlayId("device", "package", mock<Logger>()))
+        verify(defaultExecutor, never()).parseApks(any())
     }
 
     private fun createService(pathManager: JuggPathManager, runtimeType: String): ServiceFixture {

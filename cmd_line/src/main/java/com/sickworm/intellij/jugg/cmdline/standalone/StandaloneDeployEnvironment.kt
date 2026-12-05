@@ -24,8 +24,8 @@ import java.io.File
 class StandaloneDeployEnvironment(
     private val deviceManager: StandaloneDeviceManager, private val logger: Logger,
     private val adbExecutablePath: String,
+    override val applyChangesExecutor: IApplyChangesExecutor = StandaloneApplyChangesExecutor(),
 ) : IDeployHost {
-    override val applyChangesExecutor: IApplyChangesExecutor = StandaloneApplyChangesExecutor()
     override val isDirectOverlayEnabled: Boolean get() = JuggSettings.isEnableDirectOverlayDeploy
     private val installersRoot = StandaloneDeployerResources.prepare().directory.resolve("installer").path
 
