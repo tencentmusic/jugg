@@ -106,6 +106,64 @@ class ResolvePortTest(unittest.TestCase):
         self.assertIs(process, launch.process)
         self.assertTrue(launch.log_path.is_file())
 
+    def test_launch_standalone_preserves_windows_quotes_for_spaced_and_meta_paths(self):
+        project_dir = os.path.join(self.tmp, "Users", "John Doe", "My App")
+        launcher_dir = Path(self.tmp) / "Users" / "John Doe (Work)" / ".jugg" / "standalone" / "bin"
+        launcher_dir.mkdir(parents=True)
+        launcher = launcher_dir / "jugg-standalone.bat"
+        launcher.write_text("@echo off\n")
+        process = object()
+
+        with patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
+             patch.object(jugglib.sys, "platform", "win32"), \
+             patch.object(jugglib.subprocess, "Popen", return_value=process) as mock_popen:
+            jugglib.launch_standalone(project_dir)
+
+        command = mock_popen.call_args.args[0]
+        self.assertIsInstance(command, str)
+        self.assertEqual(
+            f'cmd /d /s /c ""{launcher}" --project-dir "{project_dir}""',
+            command,
+        )
+        self.assertFalse(mock_popen.call_args.kwargs.get("shell", False))
+
+    def test_launch_standalone_quotes_windows_metacharacters_without_spaces(self):
+        project_dir = os.path.join(self.tmp, "work", "R&D", "App(1)") + "\\"
+        launcher_dir = Path(self.tmp) / "A&B"
+        launcher_dir.mkdir(parents=True)
+        launcher = launcher_dir / "jugg-standalone.cmd"
+        launcher.write_text("@echo off\n")
+        process = object()
+
+        with patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
+             patch.object(jugglib.sys, "platform", "win32"), \
+             patch.object(jugglib.subprocess, "Popen", return_value=process) as mock_popen:
+            jugglib.launch_standalone(project_dir)
+
+        command = mock_popen.call_args.args[0]
+        self.assertIsInstance(command, str)
+        self.assertEqual(
+            f'cmd /d /s /c ""{launcher}" --project-dir "{project_dir}\\""',
+            command,
+        )
+        self.assertFalse(mock_popen.call_args.kwargs.get("shell", False))
+
+    def test_launch_standalone_keeps_list_command_for_non_batch_windows_launcher(self):
+        project_dir = os.path.join(self.tmp, "My App")
+        launcher = Path(self.tmp) / "jugg-standalone.exe"
+        launcher.write_text("binary")
+        process = object()
+
+        with patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
+             patch.object(jugglib.sys, "platform", "win32"), \
+             patch.object(jugglib.subprocess, "Popen", return_value=process) as mock_popen:
+            jugglib.launch_standalone(project_dir)
+
+        self.assertEqual(
+            [str(launcher), "--project-dir", project_dir],
+            mock_popen.call_args.args[0],
+        )
+
     def test_hook_does_not_retry_or_launch_for_closed_ports_without_baseline(self):
         refused = urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
 

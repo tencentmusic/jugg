@@ -43,6 +43,46 @@ class StopCommandTest(unittest.TestCase):
             self.assertEqual([str(launcher), "--stop-all"], run.call_args.args[0])
             self.assertIn("Stopped all Jugg standalone runtimes.", output.getvalue())
 
+    def test_windows_batch_launcher_uses_cmd_s_outer_quoting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            launcher_dir = Path(temp) / "Program Files (x86)" / "Jugg & Tools"
+            launcher_dir.mkdir(parents=True)
+            launcher = launcher_dir / "jugg-standalone.bat"
+            launcher.write_text("@echo off\n")
+            completed = subprocess.CompletedProcess([], 0, "Stopped all Jugg standalone runtimes.\n", "")
+            output = io.StringIO()
+
+            with patch.object(self.command.jugglib, "_standalone_launcher_path", return_value=launcher), \
+                 patch.object(self.command.jugglib.sys, "platform", "win32"), \
+                 patch.object(self.command.subprocess, "run", return_value=completed) as run, \
+                 contextlib.redirect_stdout(output):
+                self.command.cmd_stop([])
+
+            command = run.call_args.args[0]
+            self.assertIsInstance(command, str)
+            self.assertEqual(f'cmd /d /s /c ""{launcher}" --stop-all"', command)
+            self.assertFalse(run.call_args.kwargs.get("shell", False))
+
+    def test_windows_batch_launcher_quotes_unspaced_metacharacters(self):
+        with tempfile.TemporaryDirectory() as temp:
+            launcher_dir = Path(temp) / "A&B"
+            launcher_dir.mkdir(parents=True)
+            launcher = launcher_dir / "jugg-standalone.cmd"
+            launcher.write_text("@echo off\n")
+            completed = subprocess.CompletedProcess([], 0, "Stopped all Jugg standalone runtimes.\n", "")
+            output = io.StringIO()
+
+            with patch.object(self.command.jugglib, "_standalone_launcher_path", return_value=launcher), \
+                 patch.object(self.command.jugglib.sys, "platform", "win32"), \
+                 patch.object(self.command.subprocess, "run", return_value=completed) as run, \
+                 contextlib.redirect_stdout(output):
+                self.command.cmd_stop([])
+
+            command = run.call_args.args[0]
+            self.assertIsInstance(command, str)
+            self.assertEqual(f'cmd /d /s /c ""{launcher}" --stop-all"', command)
+            self.assertFalse(run.call_args.kwargs.get("shell", False))
+
     def test_rejects_idea_runtime(self):
         self.command.jugglib.runtime_type_override = "idea"
         error = io.StringIO()
