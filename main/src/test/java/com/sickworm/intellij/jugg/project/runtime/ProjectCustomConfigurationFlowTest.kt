@@ -18,6 +18,7 @@ import com.sickworm.intellij.jugg.server.protocols.CustomCompilerInfo
 import com.sickworm.intellij.jugg.server.protocols.ModuleCustomConfig
 import com.sickworm.intellij.jugg.server.protocols.ProjectCustomConfig
 import com.sickworm.intellij.jugg.server.protocols.ServerRule
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -106,6 +107,109 @@ class ProjectCustomConfigurationFlowTest {
         assertTrue(customCompilerManager.getCustomCompilers().single() is SecondCompiler)
         customCompilerManager.close()
         assertTrue(SecondCompilerCreator.lastCompiler!!.disposed)
+    }
+
+    @Test
+    fun `refresh still applies updated config after lazy config read`() {
+        val configDir = temporaryFolder.newFolder("lazy_config_read")
+        val configFile = configDir.resolve("custom_config.json")
+        val firstConfig = config("first")
+        val secondConfig = config("second")
+        val juggServer = mock<JuggServer>()
+        val fileChangesHandler = mock<IFileChangesHandler>()
+        val deployHistoryManager = mock<IDeployHistoryManager>()
+        val compileContextManager = mock<CompileContextManager>()
+        val customCompilerManager = mock<CustomCompilerManager>()
+        val manager = ProjectCustomConfigManager(configDir, TestGlobal.logger, juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+
+        configFile.writeText(com.google.gson.Gson().toJson(firstConfig))
+        val firstMtime = configFile.lastModified()
+        assertTrue(manager.refresh())
+        verifyApplied(firstConfig, juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+
+        clearInvocations(juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+        configFile.writeText(com.google.gson.Gson().toJson(secondConfig))
+        configFile.setLastModified(firstMtime + 2_000L)
+
+        // Lazy read reloads the cached snapshot without applying it to collaborators.
+        assertEquals(secondConfig, manager.config)
+
+        assertTrue(manager.refresh())
+        verifyApplied(secondConfig, juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+        assertFalse(manager.refresh())
+    }
+
+    @Test
+    fun `refresh still applies updated config after hasEmbeddedApks read`() {
+        val configDir = temporaryFolder.newFolder("lazy_embedded_apks_read")
+        val configFile = configDir.resolve("custom_config.json")
+        val firstConfig = config("first")
+        val secondConfig = config("second")
+        val juggServer = mock<JuggServer>()
+        val fileChangesHandler = mock<IFileChangesHandler>()
+        val deployHistoryManager = mock<IDeployHistoryManager>()
+        val compileContextManager = mock<CompileContextManager>()
+        val customCompilerManager = mock<CustomCompilerManager>()
+        val manager = ProjectCustomConfigManager(configDir, TestGlobal.logger, juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+
+        configFile.writeText(com.google.gson.Gson().toJson(firstConfig))
+        val firstMtime = configFile.lastModified()
+        assertTrue(manager.hasEmbeddedApks())
+        assertTrue(manager.refresh())
+        verifyApplied(firstConfig, juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+
+        clearInvocations(juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+        configFile.writeText(com.google.gson.Gson().toJson(secondConfig))
+        configFile.setLastModified(firstMtime + 2_000L)
+
+        assertTrue(manager.hasEmbeddedApks())
+        assertTrue(manager.refresh())
+        verifyApplied(secondConfig, juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+        assertFalse(manager.refresh())
+    }
+
+    @Test
+    fun `updateDefaultConfig applies replacement within the same timestamp tick`() {
+        val gson = com.google.gson.Gson()
+        // Warm up Gson type adapters once so the write lands inside the target mtime tick.
+        gson.toJson(config("warmup"))
+
+        var verifiedSameTimestampUpdate = false
+        for (attempt in 0 until 50) {
+            val configDir = temporaryFolder.newFolder("same_tick_default_config_$attempt")
+            val defaultFile = configDir.resolve("default_custom_config.json")
+            val juggServer = mock<JuggServer>()
+            val fileChangesHandler = mock<IFileChangesHandler>()
+            val deployHistoryManager = mock<IDeployHistoryManager>()
+            val compileContextManager = mock<CompileContextManager>()
+            val customCompilerManager = mock<CustomCompilerManager>()
+            val manager = ProjectCustomConfigManager(configDir, TestGlobal.logger, juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+
+            val previousConfig = config("prev-$attempt")
+            val nextConfig = config("next-$attempt")
+            defaultFile.writeText(gson.toJson(previousConfig))
+            // Align the initial mtime to an upcoming tick so updateDefaultConfig writes within the exact same tick.
+            defaultFile.setLastModified(System.currentTimeMillis() + 20L)
+            val mtimeBefore = defaultFile.lastModified()
+            assertTrue(manager.refresh())
+            clearInvocations(juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+
+            while (System.currentTimeMillis() < mtimeBefore) {
+                Thread.yield()
+            }
+            val refreshed = manager.updateDefaultConfig(nextConfig)
+            val mtimeAfter = defaultFile.lastModified()
+            if (mtimeBefore == mtimeAfter) {
+                assertTrue("Expected updateDefaultConfig to apply even when lastModified is unchanged", refreshed)
+                assertEquals(nextConfig, manager.config)
+                verifyApplied(nextConfig, juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+                clearInvocations(juggServer, fileChangesHandler, deployHistoryManager, compileContextManager, customCompilerManager)
+                assertFalse(manager.updateDefaultConfig(nextConfig))
+                verifiedSameTimestampUpdate = true
+                break
+            }
+        }
+        assertTrue("Expected default-config update to land in the same lastModified tick", verifiedSameTimestampUpdate)
     }
 
     private fun verifyApplied(

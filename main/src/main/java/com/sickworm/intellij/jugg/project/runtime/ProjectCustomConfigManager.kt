@@ -26,6 +26,8 @@ class ProjectCustomConfigManager(
 ) {
 
     private val store = ProjectCustomConfigStore(configDir, logger)
+    // Track the last snapshot applied to collaborators separately from store load caching.
+    private var appliedCacheKey: String? = null
 
     val config: ProjectCustomConfig? get() = store.config
 
@@ -55,11 +57,15 @@ class ProjectCustomConfigManager(
     fun hasEmbeddedApks(): Boolean = store.hasEmbeddedApks()
 
     private fun refreshInternal(): Boolean {
-        if (!store.isConfigChanged()) return false
+        val currentCacheKey = store.currentCacheKey()
+        if (appliedCacheKey == currentCacheKey) return false
         return try {
-            apply(store.config ?: EMPTY_CONFIG)
+            val (loadedCacheKey, loadedConfig) = store.loadSnapshot()
+            apply(loadedConfig ?: EMPTY_CONFIG)
+            appliedCacheKey = loadedCacheKey
             true
         } catch (exception: Exception) {
+            appliedCacheKey = null
             store.invalidate()
             throw exception
         }
@@ -99,21 +105,25 @@ private class ProjectCustomConfigStore(
 
     private val customConfigFile = File(configDir, "custom_config.json")
     private val defaultCustomConfigFile = File(configDir, "default_custom_config.json")
+    private val gson = Gson()
     private var cacheKey = "null"
     private var configCache: ProjectCustomConfig? = null
+    private var defaultConfigWriteVersion = 0L
 
     val config: ProjectCustomConfig?
-        get() {
-            val newCacheKey = getCacheKey()
-            if (cacheKey != newCacheKey) {
-                logger.debug("Custom config changed from $cacheKey to $newCacheKey, reload it.")
-                configCache = loadConfig()
-                cacheKey = newCacheKey
-            }
-            return configCache
-        }
+        get() = loadSnapshot().second
 
-    fun isConfigChanged(): Boolean = cacheKey != getCacheKey()
+    fun currentCacheKey(): String = getCacheKey()
+
+    fun loadSnapshot(): Pair<String, ProjectCustomConfig?> {
+        val newCacheKey = getCacheKey()
+        if (cacheKey != newCacheKey) {
+            logger.debug("Custom config changed from $cacheKey to $newCacheKey, reload it.")
+            configCache = loadConfig()
+            cacheKey = newCacheKey
+        }
+        return cacheKey to configCache
+    }
 
     fun invalidate() {
         cacheKey = "null"
@@ -122,12 +132,13 @@ private class ProjectCustomConfigStore(
     fun updateDefaultConfig(customConfig: ProjectCustomConfig) {
         configDir.mkdirs()
         val oldContent = if (defaultCustomConfigFile.exists()) defaultCustomConfigFile.readText() else "{}"
-        val newContent = Gson().toJson(customConfig)
+        val newContent = gson.toJson(customConfig)
         if (oldContent == newContent) {
             logger.debug("No need to update default custom config.")
             return
         }
         defaultCustomConfigFile.writeText(newContent)
+        defaultConfigWriteVersion++
     }
 
     fun fillApkInfosWithEmbeddedApks(apkInfos: List<ApkInfo>, extractDir: File): List<ApkInfo> {
@@ -181,7 +192,7 @@ private class ProjectCustomConfigStore(
 
     @Suppress("DEPRECATION")
     private fun readConfig(file: File): ProjectCustomConfig? {
-        val config = Gson().fromJson(file.readText(), ProjectCustomConfig::class.java) ?: return null
+        val config = gson.fromJson(file.readText(), ProjectCustomConfig::class.java) ?: return null
         return config.copy(
             buildFileList = config.buildFileList.orEmpty(),
             buildFileRules = config.buildFileRules.orEmpty(),
@@ -210,8 +221,9 @@ private class ProjectCustomConfigStore(
 
     private fun getCacheKey(): String {
         return listOf(
-            if (customConfigFile.exists()) customConfigFile.lastModified() else 0,
-            if (defaultCustomConfigFile.exists()) defaultCustomConfigFile.lastModified() else 0,
+            if (customConfigFile.exists()) "${customConfigFile.lastModified()}:${customConfigFile.length()}" else "0:0",
+            if (defaultCustomConfigFile.exists()) "${defaultCustomConfigFile.lastModified()}:${defaultCustomConfigFile.length()}" else "0:0",
+            defaultConfigWriteVersion,
         ).joinToString("_")
     }
 }
