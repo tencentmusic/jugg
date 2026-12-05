@@ -11,6 +11,7 @@ import threading
 import time
 import types
 import urllib.error
+import urllib.parse
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -158,6 +159,94 @@ class ResolvePortTest(unittest.TestCase):
 
         self.assertEqual(ports, list(results.keys()))
         self.assertTrue(all(result.summary == "timed out" for result in results.values()))
+
+    def test_discover_runtime_endpoints_does_not_retry_connection_refused_ports(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return b'{"jsonrpc":"2.0","result":{}}'
+
+        lock = threading.Lock()
+        probe_counts = {port: 0 for port in range(12320, 12330)}
+
+        def fake_urlopen(req, timeout=1):
+            port = urllib.parse.urlparse(req.full_url).port
+            with lock:
+                probe_counts[port] += 1
+                attempt = probe_counts[port]
+            if port == 12320:
+                return FakeResponse()
+            if port == 12321:
+                if attempt == 1:
+                    raise TimeoutError("timed out")
+                return FakeResponse()
+            if port == 12322:
+                raise urllib.error.URLError(OSError(111, "Connection refused"))
+            raise urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+
+        with patch.object(jugglib.urllib.request, "urlopen", side_effect=fake_urlopen), \
+             patch.object(
+                 jugglib,
+                 "_read_runtime_endpoint",
+                 side_effect=lambda port: jugglib.RuntimeEndpoint(port, "standalone", []),
+             ), \
+             patch.object(jugglib.time, "sleep") as mock_sleep:
+            endpoints = jugglib.discover_runtime_endpoints()
+
+        self.assertEqual([12320, 12321], [endpoint.port for endpoint in endpoints])
+        self.assertEqual(
+            {port: 2 if port == 12321 else 1 for port in range(12320, 12330)},
+            probe_counts,
+        )
+        mock_sleep.assert_called_once_with(0.2)
+
+    def test_discover_runtime_endpoints_retries_retryable_ports_in_parallel(self):
+        retryable_ports = {12321, 12323, 12325}
+        retry_barrier = threading.Barrier(len(retryable_ports), timeout=0.5)
+        lock = threading.Lock()
+        probe_counts = {port: 0 for port in range(12320, 12330)}
+        retried_ports = []
+
+        def probe(port):
+            with lock:
+                probe_counts[port] += 1
+                attempt = probe_counts[port]
+            if attempt == 1:
+                if port == 12323:
+                    return jugglib.PortProbeResult(False, "http 503", True)
+                if port in retryable_ports:
+                    return jugglib.PortProbeResult(False, "timed out", True)
+                return jugglib.PortProbeResult(False, "connection refused", False)
+            with lock:
+                retried_ports.append(port)
+            if port in retryable_ports:
+                retry_barrier.wait()
+            if port == 12323:
+                return jugglib.PortProbeResult(True, "ok", False)
+            return jugglib.PortProbeResult(False, "timed out", True)
+
+        with patch.object(jugglib, "_probe_port", side_effect=probe), \
+             patch.object(
+                 jugglib,
+                 "_read_runtime_endpoint",
+                 side_effect=lambda port: jugglib.RuntimeEndpoint(port, "standalone", []),
+             ), \
+             patch.object(jugglib.time, "sleep") as mock_sleep:
+            endpoints = jugglib.discover_runtime_endpoints()
+
+        self.assertEqual([12323], [endpoint.port for endpoint in endpoints])
+        self.assertEqual(retryable_ports, set(retried_ports))
+        self.assertEqual(len(retryable_ports), len(retried_ports))
+        self.assertEqual(
+            {port: 2 if port in retryable_ports else 1 for port in range(12320, 12330)},
+            probe_counts,
+        )
+        mock_sleep.assert_called_once_with(0.2)
 
     def test_resolve_port_keeps_fast_existing_runtime_discovery_silent(self):
         project_dir = os.path.join(self.tmp, "project")
