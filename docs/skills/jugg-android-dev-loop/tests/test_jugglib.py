@@ -671,6 +671,127 @@ class ResolvePortTest(unittest.TestCase):
 
         self.assertEqual(idea_ep, selected)
 
+    def test_resolve_version_port_outside_project_prefers_running_idea_over_standalone(self):
+        non_project_dir = os.path.join(self.tmp, "home")
+        other_a = os.path.join(self.tmp, "other_a")
+        other_b = os.path.join(self.tmp, "other_b")
+        os.makedirs(non_project_dir)
+        standalone_ep = jugglib.RuntimeEndpoint(12321, "standalone", [other_a])
+        idea_ep = jugglib.RuntimeEndpoint(12320, "idea", [other_b])
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=non_project_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[standalone_ep, idea_ep]), \
+             patch.object(jugglib, "launch_standalone", side_effect=AssertionError("must not launch")):
+            self.assertEqual(12320, jugglib.resolve_version_port())
+
+            jugglib.set_runtime_type_override("standalone")
+            self.assertEqual(12321, jugglib.resolve_version_port())
+
+    def test_resolve_version_port_outside_project_handles_ambiguous_endpoint_and_disk_children(self):
+        parent_dir = os.path.join(self.tmp, "projects")
+        app_a = os.path.join(parent_dir, "app_a")
+        app_b = os.path.join(parent_dir, "app_b")
+        os.makedirs(app_a)
+        os.makedirs(app_b)
+        Path(app_a, "settings.gradle").write_text("")
+        Path(app_b, "settings.gradle.kts").write_text("")
+        lock_file = os.path.join(self.tmp, "standalone.launch.lock")
+
+        idea_multi = jugglib.RuntimeEndpoint(12320, "idea", [app_a, app_b])
+        with patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[idea_multi]):
+            self.assertEqual(12320, jugglib.resolve_version_port())
+
+        class RunningProcess:
+            def poll(self):
+                return None
+
+        standalone_ep = jugglib.RuntimeEndpoint(12324, "standalone", [])
+        launch = jugglib.StandaloneLaunch(RunningProcess(), Path(self.tmp, "standalone_startup.0.log"))
+        with patch.dict(os.environ, {"JUGG_STANDALONE_LAUNCH_LOCK": lock_file}), \
+             patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", side_effect=[[], [], [standalone_ep]]), \
+             patch.object(jugglib, "launch_standalone", return_value=launch) as mock_launch, \
+             contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(12324, jugglib.resolve_version_port())
+
+        mock_launch.assert_called_once_with("")
+        self.assertFalse((Path(parent_dir) / "build").exists())
+
+    def test_resolve_version_port_outside_project_fails_when_explicit_idea_runtime_missing(self):
+        non_project_dir = os.path.join(self.tmp, "home")
+        os.makedirs(non_project_dir)
+        jugglib.set_runtime_type_override("idea")
+        standalone_ep = jugglib.RuntimeEndpoint(12321, "standalone", [])
+        stderr = io.StringIO()
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=non_project_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[standalone_ep]), \
+             patch.object(jugglib, "launch_standalone") as mock_launch, \
+             contextlib.redirect_stderr(stderr), \
+             self.assertRaises(SystemExit) as raised:
+            jugglib.resolve_version_port()
+
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("No IDEA Runtime is available.", stderr.getvalue())
+        mock_launch.assert_not_called()
+
+    def test_resolve_version_port_inside_gradle_project_preserves_project_runtime_fidelity(self):
+        my_app = os.path.join(self.tmp, "my_app")
+        other_app = os.path.join(self.tmp, "other_app")
+        os.makedirs(my_app)
+        os.makedirs(other_app)
+        Path(my_app, "settings.gradle.kts").write_text("")
+
+        owning_idea = jugglib.RuntimeEndpoint(12320, "idea", [my_app])
+        other_idea = jugglib.RuntimeEndpoint(12322, "idea", [other_app])
+        standalone_ep = jugglib.RuntimeEndpoint(12321, "standalone", [other_app])
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=my_app), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[standalone_ep, owning_idea]):
+            self.assertEqual(12320, jugglib.resolve_version_port())
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=my_app), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[other_idea, standalone_ep]):
+            self.assertEqual(12321, jugglib.resolve_version_port())
+
+        jugglib.set_runtime_type_override("idea")
+        stderr = io.StringIO()
+        with patch.object(jugglib, "candidate_project_dir", return_value=my_app), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[other_idea]), \
+             contextlib.redirect_stderr(stderr), \
+             self.assertRaises(SystemExit) as raised:
+            jugglib.resolve_version_port()
+
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn(f"No IDEA Runtime owns project '{my_app}'.", stderr.getvalue())
+
+    def test_resolve_version_port_respects_unique_child_project_and_explicit_project_dir(self):
+        parent_dir = os.path.join(self.tmp, "workspace")
+        android_dir = os.path.join(parent_dir, "android")
+        other_app = os.path.join(self.tmp, "other_app")
+        os.makedirs(android_dir)
+        os.makedirs(other_app)
+        Path(android_dir, "settings.gradle.kts").write_text("")
+
+        owning_idea = jugglib.RuntimeEndpoint(12320, "idea", [android_dir])
+        other_idea = jugglib.RuntimeEndpoint(12322, "idea", [other_app])
+        standalone_ep = jugglib.RuntimeEndpoint(12321, "standalone", [other_app])
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[standalone_ep, owning_idea]):
+            self.assertEqual(12320, jugglib.resolve_version_port())
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[other_idea, standalone_ep]):
+            self.assertEqual(12321, jugglib.resolve_version_port())
+
+        nested_module = os.path.join(android_dir, "app")
+        os.makedirs(nested_module)
+        jugglib.set_project_dir_override(nested_module)
+        with patch.object(jugglib, "discover_runtime_endpoints", return_value=[standalone_ep, owning_idea]):
+            self.assertEqual(12320, jugglib.resolve_version_port())
+
     def test_same_project_selection_prefers_idea_over_last_standalone_owner(self):
         project_dir = os.path.join(self.tmp, "project")
         os.makedirs(os.path.join(project_dir, "build", "jugg"))
