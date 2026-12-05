@@ -292,13 +292,13 @@ def discover_runtime_endpoints() -> list[RuntimeEndpoint]:
     cached = read_port_cache()
     scan_results = _scan_ports(range(12320, 12330))
     results.update(scan_results)
-    if any(result.retryable for result in results.values()):
+    retry_ports = [
+        port for port, result in results.items()
+        if not result.ok and result.retryable
+    ]
+    if retry_ports:
         time.sleep(0.2)
-        for port in range(12320, 12330):
-            if results.get(port, PortProbeResult(False, "", False)).ok:
-                continue
-            result = _probe_port(port)
-            results[port] = result
+        results.update(_scan_ports(retry_ports))
     ports = [port for port, result in results.items() if result.ok]
     if cached and cached.isdigit() and int(cached) in ports:
         ports.remove(int(cached))
