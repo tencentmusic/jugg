@@ -90,11 +90,13 @@ class ResolvePortTest(unittest.TestCase):
 
     def test_launch_standalone_hides_the_windows_console(self):
         project_dir = os.path.join(self.tmp, "project")
+        fake_root = Path(self.tmp) / ".jugg"
         launcher = Path(self.tmp) / "jugg-standalone.bat"
         launcher.write_text("@echo off\n")
         process = object()
 
-        with patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
+        with patch.object(jugglib, "global_root", return_value=fake_root), \
+             patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
              patch.object(jugglib.sys, "platform", "win32"), \
              patch.object(jugglib.subprocess, "Popen", return_value=process) as mock_popen:
             launch = jugglib.launch_standalone(project_dir)
@@ -105,6 +107,53 @@ class ResolvePortTest(unittest.TestCase):
         )
         self.assertIs(process, launch.process)
         self.assertTrue(launch.log_path.is_file())
+
+    def test_launch_standalone_uses_global_log_dir_without_creating_legacy_project_log_dir(self):
+        import hashlib
+        project_dir = os.path.join(self.tmp, "project")
+        os.makedirs(project_dir)
+        fake_root = Path(self.tmp) / ".jugg"
+        launcher = Path(self.tmp) / "jugg-standalone"
+        launcher.write_text("#!/bin/sh\n")
+        process = object()
+        stdout_modes = []
+
+        def fake_popen(*_args, **kwargs):
+            stdout_modes.append(kwargs["stdout"].mode)
+            return process
+
+        with patch.object(jugglib, "global_root", return_value=fake_root), \
+             patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
+             patch.object(jugglib.subprocess, "Popen", side_effect=fake_popen):
+            launch = jugglib.launch_standalone(project_dir)
+
+        resolved = Path(os.path.realpath(project_dir))
+        digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
+        expected_log = fake_root / "log" / f"{resolved.name}_{digest}" / "standlone_cli" / "standalone_startup.0.log"
+        self.assertEqual(expected_log, launch.log_path)
+        self.assertTrue(expected_log.is_file())
+        self.assertEqual(["a"], stdout_modes)
+        self.assertFalse((Path(project_dir) / "build" / "jugg" / "log").exists())
+
+    def test_latest_standalone_runtime_log_line_reads_global_log_dir_without_legacy_symlink(self):
+        import hashlib
+        project_dir = os.path.join(self.tmp, "project")
+        os.makedirs(project_dir)
+        fake_root = Path(self.tmp) / ".jugg"
+        resolved = Path(os.path.realpath(project_dir))
+        digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
+        runtime_log = fake_root / "log" / f"{resolved.name}_{digest}" / "standlone_cli" / "compile_latest.log"
+        runtime_log.parent.mkdir(parents=True)
+        runtime_log.write_text(
+            "[2026-08-30 21:53:49.685] [INFO   ] [StandaloneProjectRuntime] Start Init Jugg standalone\n",
+            encoding="utf-8",
+        )
+
+        with patch.object(jugglib, "global_root", return_value=fake_root):
+            latest = jugglib._latest_standalone_runtime_log_line(project_dir)
+
+        self.assertEqual("[StandaloneProjectRuntime] Start Init Jugg standalone", latest)
+        self.assertFalse((Path(project_dir) / "build" / "jugg" / "log").exists())
 
     def test_hook_does_not_retry_or_launch_for_closed_ports_without_baseline(self):
         refused = urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
