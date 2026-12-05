@@ -106,7 +106,7 @@ internal class StandaloneProjectServices(
         pathManager, GradleProjectModelSource(pathManager, logger), deployFileManager, deployHistoryManager,
         customCompilerManager, compileEnvironmentSource, ICompileContext.Scene.IDE, logger,
     )
-    private val runningTaskStatusManager: IJuggRunningTaskStatusManager = JuggRunningTaskStatusManager()
+    val runningTaskStatusManager: IJuggRunningTaskStatusManager = JuggRunningTaskStatusManager()
     private val dependencyChangeManager: IDependencyChangeManager = IDependencyChangeManager.create(logger)
     private val gradleProjectInfoManager = GradleProjectInfoLocalFetchManager(
         pathManager, compileContextManager, taskRunnerManager, dependencyChangeManager,
@@ -199,7 +199,9 @@ internal class StandaloneProjectServices(
         }
     }
 
-    fun onBuildStarted() {
+    fun onBuildStarted(isProjectSwitched: Boolean) {
+        runningTaskStatusManager.isProjectSwitchedThisRun =
+            runningTaskStatusManager.isProjectSwitchedThisRun || isProjectSwitched
         dependencyChangeManager.onStartBuilding()
     }
 
