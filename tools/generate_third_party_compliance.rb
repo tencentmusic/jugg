@@ -12,6 +12,7 @@ NOTICE_FILE = File.join(ROOT, 'THIRD_PARTY_NOTICES.md')
 MODIFICATIONS_FILE = File.join(THIRD_PARTY_DIR, 'MODIFICATIONS.md')
 SBOM_FILE = File.join(THIRD_PARTY_DIR, 'sbom', 'jugg-third-party.spdx.json')
 HEADERS = %w[name version license copyright license_url download_url modified notes].freeze
+MIN_COMPONENT_COUNT = 108
 
 LICENSE_SELECTIONS = {
   'JavaParser Core' => ['Apache-2.0', 'This distribution selects Apache-2.0.'],
@@ -62,7 +63,7 @@ LICENSE_REFS = {
 
 def import_components(path)
   rows = CSV.read(path, encoding: 'bom|utf-8')
-  raise "Expected 108 component rows, found #{rows.size}" unless rows.size == 108
+  raise "Expected at least #{MIN_COMPONENT_COUNT} component rows, found #{rows.size}" unless rows.size >= MIN_COMPONENT_COUNT
   raise 'Each component row must contain eight fields' unless rows.all? { |row| row.size == 8 }
 
   rows.each do |row|
@@ -85,7 +86,7 @@ end
 
 def load_components
   table = CSV.read(COMPONENTS_FILE, headers: true, encoding: 'utf-8')
-  raise "Expected 108 component rows, found #{table.size}" unless table.size == 108
+  raise "Expected at least #{MIN_COMPONENT_COUNT} component rows, found #{table.size}" unless table.size >= MIN_COMPONENT_COUNT
   raise "Unexpected headers: #{table.headers.inspect}" unless table.headers == HEADERS
   raise 'Component inventory contains blank fields' unless table.all? { |row| HEADERS.all? { |header| !row[header].to_s.empty? } }
 
