@@ -7,12 +7,17 @@ import java.util.jar.Manifest
  */
 object PluginInfoReader {
 
+    private const val MANIFEST_RESOURCE_PATH = "META-INF/JUGG_PLUGIN_INFO.MF"
+    private const val ATTR_VERSION = "Version"
+    private const val ATTR_COMPILE_TIMESTAMP = "Compile-Timestamp"
+    private const val UNKNOWN_VERSION = "unknown"
+
     private val juggPluginInfoManifest: Manifest? by lazy {
-        val cl = PluginInfoReader::class.java.classLoader
-        cl.getResourceAsStream("META-INF/JUGG_PLUGIN_INFO.MF")?.use {
-            return@lazy Manifest(it)
-        }
-        null
+        readManifest(PluginInfoReader::class.java.classLoader)
+    }
+
+    fun readManifest(classLoader: ClassLoader): Manifest? {
+        return classLoader.getResourceAsStream(MANIFEST_RESOURCE_PATH)?.use(::Manifest)
     }
 
     fun getPluginCompileInfo(): String {
@@ -29,10 +34,26 @@ object PluginInfoReader {
     }
 
     fun getPluginVersion(): String {
-        return juggPluginInfoManifest?.mainAttributes?.getValue("Version") ?: "unknown"
+        return getPluginVersion(juggPluginInfoManifest)
+    }
+
+    fun getPluginVersion(classLoader: ClassLoader): String {
+        return getPluginVersion(readManifest(classLoader))
+    }
+
+    fun getPluginVersion(manifest: Manifest?): String {
+        return manifest?.mainAttributes?.getValue(ATTR_VERSION)?.takeIf { it.isNotBlank() } ?: UNKNOWN_VERSION
     }
 
     fun getPluginCompileTimestamp(): String {
-        return juggPluginInfoManifest?.mainAttributes?.getValue("Compile-Timestamp").orEmpty()
+        return getPluginCompileTimestamp(juggPluginInfoManifest)
+    }
+
+    fun getPluginCompileTimestamp(classLoader: ClassLoader): String {
+        return getPluginCompileTimestamp(readManifest(classLoader))
+    }
+
+    fun getPluginCompileTimestamp(manifest: Manifest?): String {
+        return manifest?.mainAttributes?.getValue(ATTR_COMPILE_TIMESTAMP).orEmpty()
     }
 }
