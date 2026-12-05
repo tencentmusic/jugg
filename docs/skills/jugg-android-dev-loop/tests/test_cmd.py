@@ -104,9 +104,39 @@ class TapBuildParamsTest(unittest.TestCase):
         self.assertEqual(result["text"], "Login")
 
     def test_coordinate_mode(self):
-        result = self.build(["--x", "540", "--y", "960"])
-        self.assertEqual(result["x"], 540.0)
-        self.assertEqual(result["y"], 960.0)
+        for unit in ("dp", "px"):
+            with self.subTest(unit=unit):
+                result = self.build(["--x", "540", "--y", "960", "--unit", unit])
+                self.assertEqual(result["action"], "tap")
+                self.assertEqual(result["x"], 540.0)
+                self.assertEqual(result["y"], 960.0)
+                self.assertEqual(result["unit"], unit)
+
+    def test_coordinate_mode_without_unit_fails(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.build(["--x", "540", "--y", "960"])
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("Absolute coordinates require --unit dp or px", error.getvalue())
+
+    def test_coordinate_mode_invalid_unit_fails(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.build(["--x", "540", "--y", "960", "--unit", "sp"])
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("Absolute coordinates require --unit dp or px", error.getvalue())
+
+    def test_unit_without_absolute_coords_fails(self):
+        for args in (
+            ["--text", "Login", "--unit", "dp"],
+            ["--xPercent", "50", "--yPercent", "80", "--unit", "px"],
+        ):
+            with self.subTest(args=args):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+                    self.build(args)
+                self.assertEqual(1, raised.exception.code)
+                self.assertIn("--unit requires absolute --x and --y coordinates", error.getvalue())
 
     def test_percent_mode(self):
         result = self.build(["--xPercent", "50", "--yPercent", "80"])
@@ -114,16 +144,22 @@ class TapBuildParamsTest(unittest.TestCase):
         self.assertEqual(result["yPercent"], 80.0)
 
     def test_swipe_without_end_coords_fails(self):
-        with self.assertRaises(SystemExit):
-            self.build(["--x", "540", "--y", "960", "--action", "swipe"])
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.build(["--x", "540", "--y", "960", "--unit", "px", "--action", "swipe"])
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("swipe requires --endX and --endY", error.getvalue())
 
     def test_swipe_with_full_coords(self):
         result = self.build([
-            "--x", "540", "--y", "960",
+            "--x", "540", "--y", "960", "--unit", "px",
             "--endX", "540", "--endY", "200",
             "--action", "swipe",
         ])
         self.assertEqual(result["action"], "swipe")
+        self.assertEqual(result["x"], 540.0)
+        self.assertEqual(result["y"], 960.0)
+        self.assertEqual(result["unit"], "px")
         self.assertEqual(result["endX"], 540.0)
         self.assertEqual(result["endY"], 200.0)
 
