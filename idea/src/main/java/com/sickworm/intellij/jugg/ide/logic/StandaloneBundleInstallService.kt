@@ -73,17 +73,20 @@ object StandaloneBundleInstallService {
         return runCatching { Gson().fromJson(file.readText(), StandaloneHotUpdateManifest::class.java) }.getOrNull()
     }
 
-    private fun install(bundle: File, pluginLibDir: File) {
+    internal fun install(bundle: File, pluginLibDir: File) {
         val stageDir = Files.createTempDirectory("jugg-standalone-install").toFile()
         try {
             extract(bundle, stageDir)
             StandaloneEmbeddedBundle.restoreSharedJars(stageDir, pluginLibDir)
-            val command = if (System.getProperty("os.name").lowercase().contains("win")) {
+            val isWindows = System.getProperty("os.name").lowercase().contains("win")
+            val command = if (isWindows) {
                 listOf("cmd", "/c", stageDir.resolve("install.cmd").absolutePath, "--managed-by=idea")
             } else {
                 listOf("sh", stageDir.resolve("install.sh").absolutePath, "--managed-by=idea")
             }
             val process = ProcessBuilder(command).apply {
+                // Propagate the IDE's bundled JDK so GUI-launched Android Studio does not fail when JAVA_HOME is unset or incompatible.
+                resolveIdeJavaHome(isWindows)?.let { environment()["JAVA_HOME"] = it }
                 environment()["JAVA_TOOL_OPTIONS"] = listOfNotNull(environment()["JAVA_TOOL_OPTIONS"],
                     "-Djugg.root.dir=\"${JuggGlobalPathManager.rootDir.absolutePath}\"").joinToString(" ")
             }.redirectErrorStream(true).start()
@@ -93,6 +96,15 @@ object StandaloneBundleInstallService {
         } finally {
             stageDir.deleteRecursively()
         }
+    }
+
+    private fun resolveIdeJavaHome(isWindows: Boolean): String? {
+        val javaHome = System.getProperty("java.home")?.takeIf { it.isNotBlank() } ?: return null
+        val javaExecutable = File(javaHome, if (isWindows) "bin/java.exe" else "bin/java")
+        if (!javaExecutable.isFile || (!isWindows && !javaExecutable.canExecute())) {
+            return null
+        }
+        return javaHome
     }
 
     private fun extract(bundle: File, targetDir: File) {
