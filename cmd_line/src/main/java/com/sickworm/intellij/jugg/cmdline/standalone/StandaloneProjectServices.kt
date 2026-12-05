@@ -122,11 +122,12 @@ internal class StandaloneProjectServices(
     private val fileMonitor = WatchServiceFileChangeMonitor(projectDir, logger).also { monitor ->
         resources.register(monitor::close)
     }
+    private val applyChangesExecutor = StandaloneApplyChangesExecutor()
     private val deploymentService by lazy {
         JuggDeploymentService(
             pathManager,
             JuggDeploymentCacheStore(pathManager.deploymentCacheDbFile, taskRunnerManager),
-            StandaloneApplyChangesExecutor(),
+            applyChangesExecutor,
         )
     }
     private val projectCustomConfigManager = ProjectCustomConfigManager(
@@ -325,7 +326,9 @@ internal class StandaloneProjectServices(
     internal fun deployEnvironment(): StandaloneDeployEnvironment {
         deployEnvironmentInside?.let { return it }
         val deviceManager = getDeviceManager()
-        return StandaloneDeployEnvironment(deviceManager, logger, deviceManager.adbExecutablePath).also {
+        return StandaloneDeployEnvironment(
+            deviceManager, logger, deviceManager.adbExecutablePath, applyChangesExecutor,
+        ).also {
             deployEnvironmentInside = it
         }
     }
