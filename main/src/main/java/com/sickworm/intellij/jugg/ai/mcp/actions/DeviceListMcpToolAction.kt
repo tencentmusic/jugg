@@ -66,8 +66,12 @@ class DeviceListMcpToolAction : McpToolAction {
             }.onFailure {
                 runtime.logger.debug("Read selected devices failed; list connected devices without selection", it)
             }.getOrDefault(emptySet())
-        val connectedDevices = runtime.deployTargetManager.getConnectedDevices()
-            .filter { targetDeviceSerial == null || it.serialNumber == targetDeviceSerial }
+        val connectedDevices = if (targetDeviceSerial == null) {
+            runtime.deployTargetManager.getConnectedDevices()
+        } else {
+            runtime.deployTargetManager.getConnectedDevices()
+                .filter { it.serialNumber == targetDeviceSerial && it.isOnline }
+        }
 
         if (targetDeviceSerial != null && connectedDevices.isEmpty()) {
             return McpToolResult(

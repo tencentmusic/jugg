@@ -298,6 +298,7 @@ class ViewLocateMcpToolActionTest {
 
     private fun buildRuntime(projectDir: File): IMcpRuntime {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val adb = FakeDeviceAdb()
         PlatformApi.impl = FakePlatformApi()
 
