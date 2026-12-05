@@ -4,12 +4,15 @@ import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
 import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
 import com.sickworm.intellij.jugg.ai.mcp.actions.CleanReinstallApkMcpToolAction
+import com.sickworm.intellij.jugg.cmdline.SettingsFileRule
 import com.sickworm.intellij.jugg.compiler.*
 import com.sickworm.intellij.jugg.deploy.LastChangedDeployRegistry
 import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.sickworm.intellij.jugg.deploy.run.DeployOptions
 import com.sickworm.intellij.jugg.deploy.run.DeployTaskResult
+import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployerHelper
+import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import com.sickworm.intellij.jugg.project.runtime.*
 import org.junit.Rule
@@ -22,6 +25,7 @@ import kotlin.test.*
 
 /** Protects file reporting across the standalone compile/deploy boundary. */
 class StandaloneRunReportingTest {
+    @get:Rule val settingsFileRule = SettingsFileRule()
     @get:Rule val temporary = TemporaryFolder()
 
     @Test fun `compile reports actual successful inputs without deployment`() {
@@ -126,6 +130,190 @@ class StandaloneRunReportingTest {
         assertFalse(ForceGradleCompileHelper.isCleanAndReinstallNextTime)
     }
 
+    @Test fun `cross-project run detects project switch before compile and records current project afterward`() {
+        val fixture = Fixture()
+        val otherProject = temporary.newFolder("other-project")
+        LastCompileProjectRegistry.INSTANCE.record(otherProject.path)
+
+        val first = fixture.runner.runFirstConfiguration(true, false, false)
+
+        assertTrue(first.isSuccess, first.errorMessage)
+        assertEquals(listOf<Boolean?>(true), fixture.projectSwitchedAtCompile)
+        assertFalse(LastCompileProjectRegistry.INSTANCE.detectSwitch(fixture.project.path))
+        assertTrue(LastCompileProjectRegistry.INSTANCE.detectSwitch(otherProject.path))
+
+        val second = fixture.runner.runFirstConfiguration(true, false, false)
+
+        assertTrue(second.isSuccess, second.errorMessage)
+        assertEquals(listOf<Boolean?>(true, false), fixture.projectSwitchedAtCompile)
+    }
+
+    @Test fun `unexpected compile failure still records current project in switch registry`() {
+        val fixture = Fixture()
+        val otherProject = temporary.newFolder("other-project-error")
+        LastCompileProjectRegistry.INSTANCE.record(otherProject.path)
+        fixture.compileHandlers.add { throw IllegalStateException("compile boom") }
+
+        val result = fixture.runner.runFirstConfiguration(true, false, false)
+
+        assertFalse(result.isSuccess)
+        assertEquals(true, fixture.projectSwitchedOnStart)
+        assertFalse(LastCompileProjectRegistry.INSTANCE.detectSwitch(fixture.project.path))
+    }
+
+    @Test fun `deploy error auto-falls back to gradle compile once when setting is enabled`() {
+        val fixture = Fixture()
+        JuggSettings.isAutoFallbackToGradleWhenDeployError = true
+        fixture.compileHandlers.add { fixture.compileResult }
+        fixture.compileHandlers.add { CompileTaskResult(true, true, false, 0) }
+        fixture.deployResults.add(DeployTaskResult(
+            isSuccess = false, costTime = 0, isCanFallback = true,
+            deployType = JuggDeployData.DeployType.HOT_RELOAD, failedReason = "hot reload failed",
+        ))
+        fixture.deployResults.add(DeployTaskResult(
+            isSuccess = true, costTime = 0, deployType = JuggDeployData.DeployType.INSTALL,
+        ))
+
+        val result = fixture.runner.runFirstConfiguration(true, false, false)
+
+        assertTrue(result.isSuccess, result.errorMessage)
+        assertEquals(listOf(false, true), fixture.compileForceGradleFlags)
+        assertEquals(1, fixture.initAfterFullBuildCount)
+        assertEquals(listOf(false, true), fixture.deployRequests.map { it.isInstall })
+        assertEquals(true, result.runResult?.isGradleCompile)
+        assertEquals(true, result.runResult?.isCompileSuccess)
+        assertEquals(true, result.runResult?.isDeploySuccess)
+        assertEquals(false, result.runResult?.isNeedResetHasRun)
+        assertEquals(emptyList(), result.runResult?.compiledFiles)
+    }
+
+    @Test fun `deploy error auto-fallback does not loop when fallback deploy also fails`() {
+        val fixture = Fixture()
+        JuggSettings.isAutoFallbackToGradleWhenDeployError = true
+        fixture.compileHandlers.add { fixture.compileResult }
+        fixture.compileHandlers.add { CompileTaskResult(true, true, false, 0) }
+        fixture.deployResults.add(DeployTaskResult(
+            isSuccess = false, costTime = 0, isCanFallback = true,
+            deployType = JuggDeployData.DeployType.HOT_RELOAD, failedReason = "hot reload failed",
+        ))
+        fixture.deployResults.add(DeployTaskResult(
+            isSuccess = false, costTime = 0, isCanFallback = true,
+            deployType = JuggDeployData.DeployType.INSTALL, failedReason = "install failed",
+        ))
+
+        val result = fixture.runner.runFirstConfiguration(true, false, false)
+
+        assertEquals(listOf(false, true), fixture.compileForceGradleFlags)
+        assertEquals(true, result.runResult?.isGradleCompile)
+        assertEquals(true, result.runResult?.isCompileSuccess)
+        assertEquals(false, result.runResult?.isDeploySuccess)
+        assertEquals(true, result.runResult?.isNeedResetHasRun)
+        assertEquals("install failed", result.runResult?.failedReason)
+    }
+
+    @Test fun `exception during fallback compile does not inherit previous incremental compile success`() {
+        val fixture = Fixture()
+        JuggSettings.isAutoFallbackToGradleWhenDeployError = true
+        fixture.compileHandlers.add { fixture.compileResult }
+        fixture.compileHandlers.add { throw IllegalStateException("fallback gradle failed") }
+        fixture.deployResults.add(DeployTaskResult(
+            isSuccess = false, costTime = 0, isCanFallback = true,
+            deployType = JuggDeployData.DeployType.HOT_RELOAD, failedReason = "hot reload failed",
+        ))
+
+        val result = fixture.runner.runFirstConfiguration(true, false, false)
+
+        assertFalse(result.isSuccess)
+        assertEquals(listOf(false, true), fixture.compileForceGradleFlags)
+        assertEquals(true, result.runResult?.isGradleCompile)
+        assertEquals(false, result.runResult?.isCompileSuccess)
+        assertEquals(false, result.runResult?.isDeploySuccess)
+        assertEquals("fallback gradle failed", result.runResult?.failedReason)
+    }
+
+    @Test fun `deploy error does not fall back when setting is disabled or error cannot fall back`() {
+        val disabled = Fixture()
+        JuggSettings.isAutoFallbackToGradleWhenDeployError = false
+        disabled.deployResults.add(DeployTaskResult(
+            isSuccess = false, costTime = 0, isCanFallback = true,
+            deployType = JuggDeployData.DeployType.HOT_RELOAD, failedReason = "hot reload failed",
+        ))
+
+        val disabledResult = disabled.runner.runFirstConfiguration(true, false, false)
+        assertFalse(disabledResult.isSuccess)
+        assertEquals(listOf(false), disabled.compileForceGradleFlags)
+
+        val nonFallback = Fixture()
+        JuggSettings.isAutoFallbackToGradleWhenDeployError = true
+        nonFallback.deployResults.add(DeployTaskResult(
+            isSuccess = false, costTime = 0, isCanFallback = false,
+            deployType = JuggDeployData.DeployType.HOT_RELOAD, failedReason = "user restricted",
+        ))
+
+        val nonFallbackResult = nonFallback.runner.runFirstConfiguration(true, false, false)
+        assertFalse(nonFallbackResult.isSuccess)
+        assertEquals(listOf(false), nonFallback.compileForceGradleFlags)
+    }
+
+    @Test fun `no connected device resets hasRun only after gradle compile`() {
+        val gradleFixture = Fixture()
+        gradleFixture.compileResult = CompileTaskResult(true, true, false, 0)
+        gradleFixture.targetDevices = emptyList()
+
+        val gradleResult = gradleFixture.runner.runFirstConfiguration(true, false, false)
+
+        assertEquals(true, gradleResult.runResult?.isGradleCompile)
+        assertEquals(true, gradleResult.runResult?.isCompileSuccess)
+        assertEquals(false, gradleResult.runResult?.isDeploySuccess)
+        assertEquals(true, gradleResult.runResult?.isNeedResetHasRun)
+        assertEquals(true, gradleFixture.finishedResult?.isNeedResetHasRun)
+        assertEquals("No device found. Stop installing.", gradleResult.runResult?.failedReason)
+
+        val incrementalFixture = Fixture()
+        incrementalFixture.targetDevices = emptyList()
+
+        val incrementalResult = incrementalFixture.runner.runFirstConfiguration(true, false, false)
+
+        assertEquals(false, incrementalResult.runResult?.isGradleCompile)
+        assertEquals(false, incrementalResult.runResult?.isNeedResetHasRun)
+        assertEquals("No device found. Stop deploying.", incrementalResult.runResult?.failedReason)
+    }
+
+    @Test fun `failed install deploy marks run to reset hasRun while failed hot reload and succeeded install do not`() {
+        val failedGradleInstall = Fixture()
+        failedGradleInstall.compileResult = CompileTaskResult(true, true, false, 0)
+        failedGradleInstall.deployResults.add(DeployTaskResult(
+            isSuccess = false, costTime = 0, deployType = JuggDeployData.DeployType.INSTALL, failedReason = "install failed",
+        ))
+        val gradleInstallResult = failedGradleInstall.runner.runFirstConfiguration(true, false, false)
+        assertEquals(true, gradleInstallResult.runResult?.isNeedResetHasRun)
+        assertEquals(true, failedGradleInstall.finishedResult?.isNeedResetHasRun)
+
+        val failedRecoverInstall = Fixture()
+        failedRecoverInstall.deployResults.add(DeployTaskResult(
+            isSuccess = false, costTime = 0, isCanFallback = false,
+            deployType = JuggDeployData.DeployType.INSTALL, failedReason = "recover install failed",
+        ))
+        val recoverInstallResult = failedRecoverInstall.runner.runFirstConfiguration(true, false, false)
+        assertEquals(true, recoverInstallResult.runResult?.isNeedResetHasRun)
+
+        val succeededInstall = Fixture()
+        succeededInstall.compileResult = CompileTaskResult(true, true, false, 0)
+        succeededInstall.deployResults.add(DeployTaskResult(
+            isSuccess = true, costTime = 0, deployType = JuggDeployData.DeployType.INSTALL,
+        ))
+        val succeededInstallResult = succeededInstall.runner.runFirstConfiguration(true, false, false)
+        assertEquals(false, succeededInstallResult.runResult?.isNeedResetHasRun)
+
+        val failedHotReload = Fixture()
+        failedHotReload.deployResults.add(DeployTaskResult(
+            isSuccess = false, costTime = 0, isCanFallback = false,
+            deployType = JuggDeployData.DeployType.HOT_RELOAD, failedReason = "hot reload failed",
+        ))
+        val hotReloadResult = failedHotReload.runner.runFirstConfiguration(true, false, false)
+        assertEquals(false, hotReloadResult.runResult?.isNeedResetHasRun)
+    }
+
     private inner class Fixture {
         val project: File = temporary.newFolder()
         val source = project.resolve("src/Changed.kt")
@@ -133,13 +321,20 @@ class StandaloneRunReportingTest {
         var compileResult = CompileTaskResult.incrementalSuccess(CompileResult(
             CompileTask(listOf(input), project, CompileStatusHolder.DEFAULT), listOf(Result.success(input)), emptyList(),
         ))
+        val compileHandlers = ArrayDeque<() -> CompileTaskResult>()
+        val compileForceGradleFlags = mutableListOf<Boolean>()
+        val projectSwitchedAtCompile = mutableListOf<Boolean?>()
+        var projectSwitchedOnStart: Boolean? = null
+        var initAfterFullBuildCount = 0
         var reportingFailure: Exception? = null
         var deviceFailure: Exception? = null
+        var targetDevices: List<IDevice> = listOf(Mockito.mock(IDevice::class.java))
         var finishedResult: com.sickworm.intellij.jugg.compiler.ui.RunResult? = null
         var reportedResult: com.sickworm.intellij.jugg.compiler.ui.RunResult? = null
         var reportEligible: Boolean? = null
         var recordDeploy = false
         var deploySuccess = true
+        val deployResults = ArrayDeque<DeployTaskResult>()
         val deployRequests = mutableListOf<DeployOptions>()
         var requestedSerial: String? = null
         private val paths = JuggPathManager(project)
@@ -149,20 +344,26 @@ class StandaloneRunReportingTest {
             it.select(profile.id)
         }
         private val compiler = Mockito.mock(JuggCompilerHelper::class.java) { call ->
-            if (call.method.name == "compile") compileResult else Answers.RETURNS_DEFAULTS.answer(call)
+            if (call.method.name == "compile") {
+                val handler = call.getArgument<CompileUiHandler>(1)
+                compileForceGradleFlags.add(handler.isForceGradleCompile)
+                projectSwitchedAtCompile.add(projectSwitchedOnStart)
+                if (compileHandlers.isNotEmpty()) compileHandlers.removeFirst().invoke() else compileResult
+            } else Answers.RETURNS_DEFAULTS.answer(call)
         }
         private val deployer = Mockito.mock(JuggDeployerHelper::class.java) { call ->
             if (call.method.name == "deploy") {
                 deployRequests.add(call.getArgument(0))
                 if (recordDeploy) LastChangedDeployRegistry.INSTANCE.record(project.path, listOf(source))
-                DeployTaskResult(deploySuccess, 0, failedReason = if (deploySuccess) null else "Deployment failed")
+                if (deployResults.isNotEmpty()) deployResults.removeFirst()
+                else DeployTaskResult(deploySuccess, 0, failedReason = if (deploySuccess) null else "Deployment failed")
             } else Answers.RETURNS_DEFAULTS.answer(call)
         }
         private val targets = Mockito.mock(StandaloneDeployTargetManager::class.java) { call ->
             if (call.method.name == "getTargetDevices") {
                 requestedSerial = call.getArgument(0)
                 deviceFailure?.let { throw it }
-                listOf(Mockito.mock(IDevice::class.java))
+                targetDevices
             }
             else Answers.RETURNS_DEFAULTS.answer(call)
         }
@@ -176,6 +377,14 @@ class StandaloneRunReportingTest {
                 call.method.name == "getCompilerHelper" -> compiler
                 call.method.name == "getDeployerHelper" -> deployer
                 call.method.name == "getDeployTargetManager" -> targets
+                call.method.name == "onBuildStarted" -> {
+                    projectSwitchedOnStart = call.arguments.firstOrNull() as? Boolean
+                    null
+                }
+                call.method.name == "initAfterFullBuild" -> {
+                    initAfterFullBuildCount++
+                    null
+                }
                 call.method.name == "reportRunFailure" -> {
                     reportingFailure?.let { throw it }
                     reportedResult = call.arguments[0] as com.sickworm.intellij.jugg.compiler.ui.RunResult

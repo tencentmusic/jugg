@@ -17,6 +17,7 @@ import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationGenerator
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
+import com.sickworm.intellij.jugg.project.runtime.toCompileOptions
 import com.sickworm.intellij.jugg.runtime.PluginInfoReader
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.ide.bean.SyncMode
@@ -449,6 +450,51 @@ class StandaloneRuntimeTest {
 
         com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor().set("isEnableDirectOverlayDeploy", "true")
         assertTrue(environment.isDirectOverlayEnabled)
+    }
+
+    @Test
+    fun `standalone project services merge project switch flag and reset hasRun on build finish`() {
+        val projectDir = temporaryFolder.newFolder("status-project")
+        val services = StandaloneProjectServices(
+            projectDir.canonicalFile,
+            RuntimeInfo("standalone", "4.0", "java-17", "build-1"),
+            StandaloneDaemonActivity(),
+            StandaloneProjectResources(),
+        )
+        try {
+            val options = CliRunConfigurationGenerator.generateForModuleIdentity("app", "app", "debug", "app.apk")
+                .toCompileOptions(services.pathManager)
+            val handler = StandaloneCompileUiHandler(
+                options, isSkipDeploy = false, isAlwaysRestartApp = false, isRpcMode = true,
+                targetDeviceSerial = null, isForceGradleCompile = false, logger = services.logger,
+            )
+
+            services.runningTaskStatusManager.setHasRun("device-1")
+            assertFalse(services.runningTaskStatusManager.isFirstTimeRun("device-1"))
+
+            services.onBuildStarted(isProjectSwitched = true)
+            assertTrue(services.runningTaskStatusManager.isProjectSwitchedThisRun)
+
+            // Subsequent false signal (for example when runtime owner change already marked switch) must not clear it.
+            services.onBuildStarted(isProjectSwitched = false)
+            assertTrue(services.runningTaskStatusManager.isProjectSwitchedThisRun)
+
+            services.onBuildFinished(
+                com.sickworm.intellij.jugg.compiler.ui.RunResult(
+                    isGradleCompile = true,
+                    isCompileSuccess = true,
+                    isDeploySuccess = false,
+                    isCancel = false,
+                    isNeedResetHasRun = true,
+                ),
+                handler,
+            )
+
+            assertFalse(services.runningTaskStatusManager.isProjectSwitchedThisRun)
+            assertTrue(services.runningTaskStatusManager.isFirstTimeRun("device-1"))
+        } finally {
+            services.close()
+        }
     }
 
     private fun call(toolName: String, arguments: Map<String, Any?> = emptyMap()): McpToolCallResult {
