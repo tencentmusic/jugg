@@ -23,6 +23,7 @@ import com.sickworm.intellij.jugg.deploy.run.JuggDeployerHelper
 import com.sickworm.intellij.jugg.deploy.run.JuggDeploymentService
 import com.sickworm.intellij.jugg.deploy.run.StandaloneApplyChangesExecutor
 import com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager
+import com.sickworm.intellij.jugg.gradle.compile.CopyGeneratedSourceHelper
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.project.runtime.JuggSettingsProjectEffects
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
@@ -133,6 +134,7 @@ internal class StandaloneProjectServices(
         pathManager.configDir, logger, juggServer, fileChangesHandler, deployHistoryManager,
         compileContextManager, customCompilerManager,
     )
+    private val copyGeneratedSourceHelper = CopyGeneratedSourceHelper(taskRunnerManager, logger)
     val compilerHelper = JuggCompilerHelper(
         pathManager, juggServer, deployTargetManagerInside, deployStateManager, deployFileManager,
         deployHistoryManager, runningTaskStatusManager, compileContextManager, fileChangesHandler,
@@ -244,9 +246,39 @@ internal class StandaloneProjectServices(
         logger.info("Standalone Gradle build completed, reinitializing project runtime on ${projectDir.absolutePath}")
         juggServer.afterFullCompile()
         pathManager.stagingDir.deleteRecursively()
+        val isRemoteCompile = options.isRemoteCompile
+        logger.debug("Init compile after full build, isRemoteCompile=$isRemoteCompile")
+        if (!isRemoteCompile) {
+            compileContextManager.updateCompileContextAfterLocalFetch(options.buildTarget)
+        } else if (!gradleProjectInfoManager.waitForRemoteInitUpdate()) {
+            logger.debug("Skip incremental compile initialization after project info manager closed")
+            return
+        }
+        var projectInfo = compileContextManager.getProjectInfo()
+        if (isRemoteCompile || JuggSettings.finalIsEnableBackupClasspath) {
+            logger.info("Fetching classpath...")
+            val backupProjectInfo = try {
+                compilerHelper.fetchClasspath(isRemoteCompile, projectInfo, null, scope)
+            } catch (e: Exception) {
+                if (e is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                logger.warn("Fetch classpath failed", e)
+                null
+            }
+            if (backupProjectInfo == null) {
+                if (isRemoteCompile) {
+                    logger.warn("Fetch classpath failed, unable to init incremental compile. Please check log for details.")
+                    return
+                }
+                logger.warn("Fetch backup classpath failed, use local classpath instead.")
+            } else {
+                projectInfo = backupProjectInfo
+            }
+        } else {
+            logger.debug("Backup classpath is disabled, use local classpath instead.")
+        }
         pathManager.compileRootDir.deleteRecursively()
-        compileContextManager.updateCompileContextAfterLocalFetch(options.buildTarget)
-        val projectInfo = compileContextManager.getProjectInfo()
         val apkInfos = deployTargetManagerInside.getApks()
         check(apkInfos.isNotEmpty()) { "Gradle build succeeded but no APK was found" }
         configurationStore.loadCurrent()?.let { current ->
@@ -258,6 +290,9 @@ internal class StandaloneProjectServices(
             FullBuildInfo(options.compileCommand, options.buildTarget, System.currentTimeMillis()),
             apkInfos, projectInfo.modules, startCompileTime,
         )
+        if (isRemoteCompile) {
+            copyGeneratedSourceHelper.copy(projectInfo.modules)
+        }
         initCompile(contextInfo, emptyList(), startCompileTime)
     }
 

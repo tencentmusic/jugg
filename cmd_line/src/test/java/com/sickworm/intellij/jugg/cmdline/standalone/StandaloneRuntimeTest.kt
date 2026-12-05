@@ -8,6 +8,13 @@ import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcRequest
 import com.sickworm.intellij.jugg.ai.mcp.McpProjectInfo
 import com.sickworm.intellij.jugg.ai.mcp.McpToolCallResult
 import com.sickworm.intellij.jugg.ai.mcp.McpToolsListResult
+import com.sickworm.intellij.jugg.apk.ApkInfo
+import com.sickworm.intellij.jugg.compiler.isWindows
+import com.sickworm.intellij.jugg.deploy.CompileContextDb
+import com.sickworm.intellij.jugg.gradle.compile.RemoteGradleCompileClient
+import com.sickworm.intellij.jugg.gradle.compile.RsyncCompatibleHelper
+import com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor
+import com.sickworm.intellij.jugg.project.dependency.GradleProjectInfoLocalFetchManager
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
@@ -17,14 +24,17 @@ import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationGenerator
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
+import com.sickworm.intellij.jugg.project.runtime.toCompileOptions
 import com.sickworm.intellij.jugg.runtime.PluginInfoReader
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.ide.bean.SyncMode
 import com.sickworm.intellij.jugg.logger.JuggLogger
 import org.junit.After
+import org.junit.Assume
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.Mockito
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.CountDownLatch
@@ -32,10 +42,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StandaloneRuntimeTest {
@@ -449,6 +463,281 @@ class StandaloneRuntimeTest {
 
         com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor().set("isEnableDirectOverlayDeploy", "true")
         assertTrue(environment.isDirectOverlayEnabled)
+    }
+
+    @Test
+    fun `initAfterFullBuild backs up local classpath when isEnableBackupClasspath is enabled`() {
+        val logger = Logger.getInstance("StandaloneRuntimeTest")
+        RsyncCompatibleHelper.init(logger)
+        Assume.assumeTrue("rsync backup classpath requires POSIX rsync", !isWindows && RsyncCompatibleHelper.isCompatible)
+
+        val (projectDir, app, apkFile) = createFullBuildProjectFixture("backup-classpath-project")
+        val compiledClass = projectDir.resolve("app/build/intermediates/javac/debug/classes/com/example/App.class").apply {
+            parentFile.mkdirs()
+            writeText("compiled-class-bytes")
+        }
+        JuggSettingsEditor().set("isEnableBackupClasspath", "true", confirm = true)
+
+        val services = StandaloneProjectServices(
+            projectDir,
+            RuntimeInfo("standalone", "4.0", "java-17", "build-1"),
+            StandaloneDaemonActivity(),
+            StandaloneProjectResources(),
+        )
+        try {
+            services.deployTargetManager.setApks(listOf(ApkInfo(apkFile, "com.example.app")))
+            val options = CliRunConfigurationGenerator.generateForModule(app).toCompileOptions(services.pathManager)
+
+            services.initAfterFullBuild(System.currentTimeMillis(), options)
+
+            val backupRoot = services.pathManager.localClasspathStoragePathManager.classpathDir.resolve(projectDir.name)
+            val backedUpClass = backupRoot.resolve("app/build/intermediates/javac/debug/classes/com/example/App.class")
+            assertTrue(compiledClass.isFile)
+            assertTrue(backedUpClass.isFile, "Expected local classpath backup file at $backedUpClass")
+            assertEquals("compiled-class-bytes", backedUpClass.readText())
+            val persisted = CompileContextDb(
+                services.pathManager.juggRootDir,
+                services.pathManager.compileContextDbDir,
+                logger,
+            ).getCompileBuildPathInfoFromDb()
+            assertEquals(
+                backupRoot.canonicalPath,
+                persisted?.moduleBuildPathInfos?.get("app")?.projectRootDir?.canonicalPath,
+            )
+            assertNotNull(services.compilerHelper.juggCompiler)
+        } finally {
+            services.close()
+        }
+    }
+
+    @Test
+    fun `initAfterFullBuild waits for remote init fetches classpath and copies generated sources locally`() {
+        val logger = Logger.getInstance("StandaloneRuntimeTest")
+        val (projectDir, app, apkFile) = createFullBuildProjectFixture("remote-full-build-project")
+        val remoteClasspathRoot = temporaryFolder.newFolder("remote-classpath-root")
+        val remoteGeneratedFile = remoteClasspathRoot
+            .resolve("app/build/generated/source/buildConfig/debug/BuildConfig.java")
+            .apply {
+                parentFile.mkdirs()
+                writeText("public final class BuildConfig {}")
+            }
+        val localGeneratedFile = projectDir.resolve("app/build/generated/source/buildConfig/debug/BuildConfig.java")
+        assertFalse(localGeneratedFile.exists())
+
+        Mockito.mockConstruction(GradleProjectInfoLocalFetchManager::class.java) { mock, _ ->
+            Mockito.`when`(mock.waitForRemoteInitUpdate()).thenReturn(true)
+        }.use { fetchManagers ->
+            Mockito.mockConstruction(RemoteGradleCompileClient::class.java) { mock, _ ->
+                Mockito.`when`(mock.fetchClasspathResult(Mockito.anyList())).thenReturn(remoteClasspathRoot)
+            }.use { remoteClients ->
+                val services = StandaloneProjectServices(
+                    projectDir,
+                    RuntimeInfo("standalone", "4.0", "java-17", "build-1"),
+                    StandaloneDaemonActivity(),
+                    StandaloneProjectResources(),
+                )
+                try {
+                    services.deployTargetManager.setApks(listOf(ApkInfo(apkFile, "com.example.app")))
+                    val remoteOptions = CliRunConfigurationGenerator.generateForModule(app).copy(
+                        isRemoteCompile = true,
+                        remoteSshUser = "tester",
+                        remoteSshIp = "127.0.0.1",
+                        remoteSshPort = 1,
+                        syncMode = SyncMode.RSYNC_SIMPLE.modeName,
+                    ).toCompileOptions(services.pathManager)
+
+                    services.initAfterFullBuild(System.currentTimeMillis(), remoteOptions)
+
+                    assertEquals(1, remoteClients.constructed().size, "Expected remote client to fetch classpath")
+                    val order = Mockito.inOrder(fetchManagers.constructed().single(), remoteClients.constructed().single())
+                    order.verify(fetchManagers.constructed().single()).waitForRemoteInitUpdate()
+                    order.verify(remoteClients.constructed().single()).fetchClasspathResult(Mockito.anyList())
+                    assertTrue(remoteGeneratedFile.isFile)
+                    assertTrue(localGeneratedFile.isFile, "Expected remote generated source copied locally to $localGeneratedFile")
+                    assertEquals("public final class BuildConfig {}", localGeneratedFile.readText())
+                    val persisted = CompileContextDb(
+                        services.pathManager.juggRootDir,
+                        services.pathManager.compileContextDbDir,
+                        logger,
+                    ).getCompileBuildPathInfoFromDb()
+                    assertEquals(
+                        remoteClasspathRoot.canonicalPath,
+                        persisted?.moduleBuildPathInfos?.get("app")?.projectRootDir?.canonicalPath,
+                    )
+                    assertNotNull(services.compilerHelper.juggCompiler)
+                } finally {
+                    services.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `initAfterFullBuild does not commit local baseline when remote init wait or classpath fetch fails`() {
+        val logger = Logger.getInstance("StandaloneRuntimeTest")
+
+        // Case 1: remote init wait cancelled/closed
+        run {
+            val (projectDir, app, apkFile) = createFullBuildProjectFixture("remote-wait-closed-project")
+            Mockito.mockConstruction(GradleProjectInfoLocalFetchManager::class.java) { mock, _ ->
+                Mockito.`when`(mock.waitForRemoteInitUpdate()).thenReturn(false)
+            }.use { fetchManagers ->
+                Mockito.mockConstruction(RemoteGradleCompileClient::class.java).use { remoteClients ->
+                    val services = StandaloneProjectServices(
+                        projectDir,
+                        RuntimeInfo("standalone", "4.0", "java-17", "build-1"),
+                        StandaloneDaemonActivity(),
+                        StandaloneProjectResources(),
+                    )
+                    try {
+                        val sentinel = services.pathManager.compileRootDir.resolve("incremental/keep.txt").apply {
+                            parentFile.mkdirs()
+                            writeText("keep")
+                        }
+                        services.deployTargetManager.setApks(listOf(ApkInfo(apkFile, "com.example.app")))
+                        val remoteOptions = CliRunConfigurationGenerator.generateForModule(app).copy(
+                            isRemoteCompile = true,
+                            remoteSshUser = "tester",
+                            remoteSshIp = "127.0.0.1",
+                            remoteSshPort = 1,
+                            syncMode = SyncMode.RSYNC_SIMPLE.modeName,
+                        ).toCompileOptions(services.pathManager)
+
+                        services.initAfterFullBuild(System.currentTimeMillis(), remoteOptions)
+
+                        Mockito.verify(fetchManagers.constructed().single()).waitForRemoteInitUpdate()
+                        assertEquals(0, remoteClients.constructed().size)
+                        assertNull(services.compilerHelper.juggCompiler)
+                        assertNull(
+                            CompileContextDb(
+                                services.pathManager.juggRootDir,
+                                services.pathManager.compileContextDbDir,
+                                logger,
+                            ).getCompileBuildPathInfoFromDb()
+                        )
+                        assertTrue(sentinel.isFile, "Previous compile root should be preserved when remote init wait aborts")
+                    } finally {
+                        services.close()
+                    }
+                }
+            }
+        }
+
+        // Case 2: remote classpath fetch fails (returns null)
+        run {
+            val (projectDir, app, apkFile) = createFullBuildProjectFixture("remote-fetch-failed-project")
+            Mockito.mockConstruction(GradleProjectInfoLocalFetchManager::class.java) { mock, _ ->
+                Mockito.`when`(mock.waitForRemoteInitUpdate()).thenReturn(true)
+            }.use { fetchManagers ->
+                Mockito.mockConstruction(RemoteGradleCompileClient::class.java) { mock, _ ->
+                    Mockito.`when`(mock.fetchClasspathResult(Mockito.anyList())).thenReturn(null)
+                }.use { remoteClients ->
+                    val services = StandaloneProjectServices(
+                        projectDir,
+                        RuntimeInfo("standalone", "4.0", "java-17", "build-1"),
+                        StandaloneDaemonActivity(),
+                        StandaloneProjectResources(),
+                    )
+                    try {
+                        val sentinel = services.pathManager.compileRootDir.resolve("incremental/keep.txt").apply {
+                            parentFile.mkdirs()
+                            writeText("keep")
+                        }
+                        services.deployTargetManager.setApks(listOf(ApkInfo(apkFile, "com.example.app")))
+                        val remoteOptions = CliRunConfigurationGenerator.generateForModule(app).copy(
+                            isRemoteCompile = true,
+                            remoteSshUser = "tester",
+                            remoteSshIp = "127.0.0.1",
+                            remoteSshPort = 1,
+                            syncMode = SyncMode.RSYNC_SIMPLE.modeName,
+                        ).toCompileOptions(services.pathManager)
+
+                        services.initAfterFullBuild(System.currentTimeMillis(), remoteOptions)
+
+                        Mockito.verify(fetchManagers.constructed().single()).waitForRemoteInitUpdate()
+                        assertEquals(1, remoteClients.constructed().size)
+                        Mockito.verify(remoteClients.constructed().single()).fetchClasspathResult(Mockito.anyList())
+                        assertNull(services.compilerHelper.juggCompiler)
+                        assertNull(
+                            CompileContextDb(
+                                services.pathManager.juggRootDir,
+                                services.pathManager.compileContextDbDir,
+                                logger,
+                            ).getCompileBuildPathInfoFromDb()
+                        )
+                        assertTrue(sentinel.isFile, "Previous compile root should be preserved when remote classpath fetch fails")
+                    } finally {
+                        services.close()
+                    }
+                }
+            }
+        }
+
+        // Case 3: remote classpath fetch throws (e.g. unlogged-in remote client after session drop)
+        run {
+            val (projectDir, app, apkFile) = createFullBuildProjectFixture("remote-fetch-throws-project")
+            val services = StandaloneProjectServices(
+                projectDir,
+                RuntimeInfo("standalone", "4.0", "java-17", "build-1"),
+                StandaloneDaemonActivity(),
+                StandaloneProjectResources(),
+            )
+            try {
+                val sentinel = services.pathManager.compileRootDir.resolve("incremental/keep.txt").apply {
+                    parentFile.mkdirs()
+                    writeText("keep")
+                }
+                services.deployTargetManager.setApks(listOf(ApkInfo(apkFile, "com.example.app")))
+                val remoteOptions = CliRunConfigurationGenerator.generateForModule(app).copy(
+                    isRemoteCompile = true,
+                    remoteSshUser = "tester",
+                    remoteSshIp = "127.0.0.1",
+                    remoteSshPort = 1,
+                    syncMode = SyncMode.RSYNC_SIMPLE.modeName,
+                ).toCompileOptions(services.pathManager)
+
+                services.initAfterFullBuild(System.currentTimeMillis(), remoteOptions)
+
+                assertNull(services.compilerHelper.juggCompiler)
+                assertNull(
+                    CompileContextDb(
+                        services.pathManager.juggRootDir,
+                        services.pathManager.compileContextDbDir,
+                        logger,
+                    ).getCompileBuildPathInfoFromDb()
+                )
+                assertTrue(sentinel.isFile, "Previous compile root should be preserved when remote classpath fetch throws")
+            } finally {
+                services.close()
+            }
+        }
+    }
+
+    private fun createFullBuildProjectFixture(name: String): Triple<File, ModuleInfo, File> {
+        val projectDir = temporaryFolder.newFolder(name).canonicalFile
+        val sdkDir = temporaryFolder.newFolder("$name-sdk").canonicalFile
+        projectDir.resolve("local.properties").writeText("sdk.dir=${sdkDir.absolutePath.replace("\\", "\\\\")}\n")
+        val pathManager = JuggPathManager(projectDir)
+        val moduleDir = projectDir.resolve("app").apply { mkdirs() }
+        val app = ModuleInfo.virtualModule.copy(
+            name = "app",
+            moduleType = ModuleInfo.Type.Application,
+            projectRootDir = projectDir,
+            moduleRootDir = moduleDir,
+            buildVariant = "debug",
+            buildPathInfo = ModuleBuildPathInfo(projectDir, moduleDir, "debug", buildDirRelativePath = ""),
+        )
+        ProjectInfoSerializer(pathManager.gradleProjectInfoFile, Logger.getInstance("StandaloneRuntimeTest"))
+            .save(JuggProjectInfo(linkedMapOf("app" to app), agpR8Classpath = null))
+        val apkFile = projectDir.resolve("app/build/outputs/apk/debug/app-debug.apk").apply {
+            parentFile.mkdirs()
+            ZipOutputStream(outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("AndroidManifest.xml"))
+                zip.write(byteArrayOf(0))
+                zip.closeEntry()
+            }
+        }
+        return Triple(projectDir, app, apkFile)
     }
 
     private fun call(toolName: String, arguments: Map<String, Any?> = emptyMap()): McpToolCallResult {
