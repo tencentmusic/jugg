@@ -138,8 +138,12 @@ class TaskRunnerManager internal constructor(
         }
     }
 
-    fun <T> runProjectWriteLocked(jobName: String, action: () -> T): T {
-        return runCoordinatedProjectWriteTransaction(jobName, action = action)
+    fun <T> runProjectWriteLocked(
+        jobName: String,
+        claimRuntimeOwner: Boolean = true,
+        action: () -> T,
+    ): T {
+        return runCoordinatedProjectWriteTransaction(jobName, claimRuntimeOwner, action)
     }
 
     /** Runs a project transaction only when no unrelated local owner or other runtime owns the project. */
