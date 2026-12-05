@@ -6,7 +6,7 @@ Provides: port detection, projectDir resolution, record session management,
 
 from __future__ import annotations
 
-from jugg_paths import global_root
+from jugg_paths import global_root, standalone_project_log_dir
 
 import contextlib
 import hashlib
@@ -564,9 +564,11 @@ def launch_standalone(project_dir: str) -> StandaloneLaunch:
     command = [str(launcher)] + (["--project-dir", project_dir] if project_dir else [])
     if sys.platform == "win32" and launcher.suffix.lower() in (".bat", ".cmd"):
         command = ["cmd", "/c", *command]
-    # The JVM redirects startup output through FileLogger, whose active generation is .0.log.
-    startup_log = (Path(project_dir) / "build" / "jugg" / "log" / "standlone_cli" / "standalone_startup.0.log"
-                   if project_dir else _cache_dir() / "standalone_startup.0.log")
+    # Write directly to the global log dir so launch never pre-creates the legacy project log symlink path.
+    startup_log = (
+        standalone_project_log_dir(project_dir, root=global_root()) / "standalone_startup.0.log"
+        if project_dir else _cache_dir() / "standalone_startup.0.log"
+    )
     startup_log.parent.mkdir(parents=True, exist_ok=True)
     popen_args = {"stdin": subprocess.DEVNULL, "close_fds": True}
     creation_flags = 0
@@ -577,7 +579,9 @@ def launch_standalone(project_dir: str) -> StandaloneLaunch:
         popen_args["creationflags"] = creation_flags
     else:
         popen_args["start_new_session"] = True
-    with startup_log.open("w", encoding="utf-8") as output:
+    # Truncate before opening in append mode so inherited stdout/stderr never overwrites FileLogger appends.
+    startup_log.write_text("", encoding="utf-8")
+    with startup_log.open("a", encoding="utf-8") as output:
         output.write(f"=== Starting Jugg standalone for {project_dir} ===\n")
         output.write(
             "launcher_diagnostics="
@@ -611,18 +615,26 @@ def _print_standalone_startup_failure(launch: StandaloneLaunch, reason: str) -> 
 
 
 def _standalone_runtime_log_path(project_dir: str) -> Path:
-    return Path(project_dir) / "build" / "jugg" / "log" / "standlone_cli" / "compile_latest.log"
+    return standalone_project_log_dir(project_dir, root=global_root()) / "compile_latest.log"
 
 
 def _latest_standalone_runtime_log_line(project_dir: str) -> str:
-    log_path = _standalone_runtime_log_path(project_dir)
-    try:
-        with log_path.open("rb") as log_file:
-            log_file.seek(0, os.SEEK_END)
-            size = log_file.tell()
-            log_file.seek(max(0, size - _STANDALONE_RUNTIME_LOG_READ_BYTES))
-            content = log_file.read().decode("utf-8", errors="replace")
-    except OSError:
+    candidates = (
+        _standalone_runtime_log_path(project_dir),
+        Path(project_dir) / "build" / "jugg" / "log" / "standlone_cli" / "compile_latest.log",
+    )
+    content = ""
+    for log_path in candidates:
+        try:
+            with log_path.open("rb") as log_file:
+                log_file.seek(0, os.SEEK_END)
+                size = log_file.tell()
+                log_file.seek(max(0, size - _STANDALONE_RUNTIME_LOG_READ_BYTES))
+                content = log_file.read().decode("utf-8", errors="replace")
+            break
+        except OSError:
+            continue
+    if not content:
         return ""
 
     for line in reversed(content.splitlines()):

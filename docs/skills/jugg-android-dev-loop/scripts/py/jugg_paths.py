@@ -1,4 +1,6 @@
 """Global Jugg storage discovery shared by the CLI and agent hooks."""
+import hashlib
+import os
 from pathlib import Path
 
 
@@ -15,3 +17,11 @@ def global_root(home=None):
         return path
     except (OSError, UnicodeError, ValueError):
         return home / ".jugg"
+
+
+def standalone_project_log_dir(project_dir, root=None):
+    """Return the global standalone log directory matching JuggPathManager.standaloneCliLogDir."""
+    resolved = Path(os.path.realpath(str(project_dir)))
+    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
+    base = global_root() if root is None else Path(root)
+    return base / "log" / f"{resolved.name}_{digest}" / "standlone_cli"

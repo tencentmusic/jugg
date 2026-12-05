@@ -148,8 +148,11 @@ public final class StandaloneBootstrap {
 
     private static void launch(File storageDir, Manifest manifest, String[] args) throws Exception {
         URL[] urls = runtimeUrls(storageDir, manifest);
-        try (URLClassLoader loader = new URLClassLoader(urls, ClassLoader.getPlatformClassLoader())) {
-            Thread.currentThread().setContextClassLoader(loader);
+        // Keep the runtime class loader open until JVM exit so shutdown hooks can load cleanup classes.
+        URLClassLoader loader = new URLClassLoader(urls, ClassLoader.getPlatformClassLoader());
+        ClassLoader previousContextClassLoader = Thread.currentThread().getContextClassLoader();
+        Thread.currentThread().setContextClassLoader(loader);
+        try {
             Class<?> entry = Class.forName("com.sickworm.intellij.jugg.cmdline.standalone.JuggDaemonKt", true, loader);
             Method main = entry.getMethod("main", String[].class);
             try {
@@ -157,6 +160,8 @@ public final class StandaloneBootstrap {
             } catch (InvocationTargetException error) {
                 throw rethrow(error.getCause());
             }
+        } finally {
+            Thread.currentThread().setContextClassLoader(previousContextClassLoader);
         }
     }
 
