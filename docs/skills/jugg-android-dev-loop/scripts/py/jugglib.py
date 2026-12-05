@@ -24,7 +24,7 @@ import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional, Union
 
 
 # ─── cache paths (overridable via env) ───────────────────────────────────────
@@ -554,6 +554,36 @@ def _standalone_java_command() -> str:
     return shutil.which("java") or "java"
 
 
+_WINDOWS_CMD_QUOTE_CHARS = frozenset(' \t&<>()@^|,;=!')
+
+
+def _quote_windows_cmd_arg(arg: str) -> str:
+    """Quote one argument for cmd.exe while preserving MSVC backslash escaping."""
+    if arg and not any(ch in _WINDOWS_CMD_QUOTE_CHARS for ch in arg) and '"' not in arg:
+        return arg
+    quoted = subprocess.list2cmdline([arg])
+    if quoted.startswith('"') and quoted.endswith('"'):
+        return quoted
+    # subprocess.list2cmdline only wraps spaces, tabs, or empty strings; add quotes
+    # for cmd metacharacters while keeping trailing backslashes escaped before `"`.
+    trailing_backslashes = len(arg) - len(arg.rstrip("\\"))
+    return '"' + quoted + ("\\" * trailing_backslashes) + '"'
+
+
+def _standalone_launcher_command(launcher: Path, args: list[str]) -> Union[list[str], str]:
+    """Build the subprocess command for invoking the standalone launcher.
+
+    On Windows, batch files (.bat/.cmd) must be passed to subprocess as a single
+    `cmd /d /s /c "..."` string so CreateProcess forwards the outer quotes verbatim,
+    `/d` disables AutoRun interference, and `/s` strips only the outer quote pair.
+    """
+    command = [str(launcher), *args]
+    if sys.platform == "win32" and launcher.suffix.lower() in (".bat", ".cmd"):
+        inner = " ".join(_quote_windows_cmd_arg(arg) for arg in command)
+        return f'cmd /d /s /c "{inner}"'
+    return command
+
+
 def launch_standalone(project_dir: str) -> StandaloneLaunch:
     """Start the installed standalone daemon, optionally with its first project."""
     launcher = _standalone_launcher_path()
@@ -561,9 +591,8 @@ def launch_standalone(project_dir: str) -> StandaloneLaunch:
         print(f"ERROR: Jugg standalone launcher not found: {launcher}", file=sys.stderr)
         print("       Install the standalone runtime or set JUGG_STANDALONE_LAUNCHER.", file=sys.stderr)
         sys.exit(1)
-    command = [str(launcher)] + (["--project-dir", project_dir] if project_dir else [])
-    if sys.platform == "win32" and launcher.suffix.lower() in (".bat", ".cmd"):
-        command = ["cmd", "/c", *command]
+    launcher_args = ["--project-dir", project_dir] if project_dir else []
+    command = _standalone_launcher_command(launcher, launcher_args)
     # The JVM redirects startup output through FileLogger, whose active generation is .0.log.
     startup_log = (Path(project_dir) / "build" / "jugg" / "log" / "standlone_cli" / "standalone_startup.0.log"
                    if project_dir else _cache_dir() / "standalone_startup.0.log")
