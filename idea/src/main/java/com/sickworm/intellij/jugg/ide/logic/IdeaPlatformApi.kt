@@ -14,6 +14,7 @@ import com.sickworm.intellij.jugg.deploy.run.IdeVersion
 import com.sickworm.intellij.jugg.ide.ui.UserAndPasswordInputDialog
 import com.sickworm.intellij.jugg.ide.ui.CommonConfirmDialog
 import com.sickworm.intellij.jugg.loader.JuggInitializer
+import com.sickworm.intellij.jugg.loader.JuggLoader
 import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcRequest
 import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcResponse
 import com.sickworm.intellij.jugg.platform.IPlatformApi
@@ -25,13 +26,31 @@ import org.jetbrains.plugins.gradle.settings.GradleSettings
 import java.io.File
 
 class IdeaPlatformApi : IPlatformApi {
-    private val runtimeInfoValue: RuntimeInfo by lazy {
-        RuntimeInfo(
+    @Volatile
+    private var cachedRuntimeInfo: Pair<ClassLoader, RuntimeInfo>? = null
+
+    private fun resolveRuntimeInfo(): RuntimeInfo {
+        val activeClassLoader = JuggLoader.getClassLoader()
+        val cached = cachedRuntimeInfo
+        if (cached != null && cached.first === activeClassLoader) {
+            return cached.second
+        }
+        val originClassLoader = IdeaPlatformApi::class.java.classLoader
+        val manifest = PluginInfoReader.readManifest(activeClassLoader)
+            ?.takeIf { it.mainAttributes.isNotEmpty() }
+            ?: if (activeClassLoader !== originClassLoader) {
+                PluginInfoReader.readManifest(originClassLoader)
+            } else {
+                null
+            }
+        val runtimeInfo = RuntimeInfo(
             runtimeType = "idea",
-            runtimeVersion = PluginInfoReader.getPluginVersion(),
+            runtimeVersion = PluginInfoReader.getPluginVersion(manifest),
             hostVersion = getIdeVersion(),
-            buildTime = PluginInfoReader.getPluginCompileTimestamp(),
+            buildTime = PluginInfoReader.getPluginCompileTimestamp(manifest),
         )
+        cachedRuntimeInfo = activeClassLoader to runtimeInfo
+        return runtimeInfo
     }
 
     override fun showDialog(
@@ -150,7 +169,7 @@ class IdeaPlatformApi : IPlatformApi {
     }
 
     override fun getRuntimeInfo(): RuntimeInfo {
-        return runtimeInfoValue
+        return resolveRuntimeInfo()
     }
 
     override fun isHasRelaunchActivityIssues(device: IDeviceAdb, logger: Logger): Boolean {
