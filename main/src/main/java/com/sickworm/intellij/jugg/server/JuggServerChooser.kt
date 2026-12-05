@@ -216,13 +216,33 @@ class JuggServerChooser(logger: Logger) {
         JuggSettingsEditor(this).set("serverUrl", newServerUrl, confirm = true)
     }
 
+    internal data class AutomaticSelection(
+        val selectedServerUrl: String?,
+        val updates: Map<String, JsonElement>,
+        val bundledServersToPersist: List<ServerRule>,
+    )
+
     /** Resolves a user's return to automatic selection before acquiring the settings write lock. */
-    internal fun automaticSettings(snapshot: JsonObject): Map<String, JsonElement> {
-        val selected = selectServer(serverRules ?: getEmbeddedServers())?.url?.takeIf { it.isNotBlank() }
-        return mapOf(
+    internal fun automaticSettings(snapshot: JsonObject): AutomaticSelection {
+        val embeddedServers = if (serverRules == null) getEmbeddedServers() else emptyList()
+        val rules = serverRules ?: loadDefaultServers(snapshot, persistBundled = false, embeddedServers = embeddedServers)
+        val selected = selectServer(rules)?.url?.takeIf { it.isNotBlank() }
+        val updates = mapOf(
             "serverUrl" to (selected?.let(::JsonPrimitive) ?: snapshot["serverUrl"] ?: JsonNull.INSTANCE),
             "serverExpireTimeMill" to JsonPrimitive(if (selected == null) 0L else System.currentTimeMillis() + SERVER_EXPIRE_AFTER_TIME),
         )
+        return AutomaticSelection(
+            selectedServerUrl = selected,
+            updates = updates,
+            bundledServersToPersist = embeddedServers,
+        )
+    }
+
+    internal fun onAutomaticServerCommitted(selection: AutomaticSelection) {
+        selectedServerUrl = selection.selectedServerUrl
+        if (selection.bundledServersToPersist.isNotEmpty()) {
+            persistBundledServers(selection.bundledServersToPersist)
+        }
     }
 
     private fun commitAutomaticServer(url: String, snapshot: com.google.gson.JsonObject): Boolean {
@@ -237,19 +257,27 @@ class JuggServerChooser(logger: Logger) {
     }
 
     /** Remembers bundled defaults across public upgrades without changing explicit custom servers. */
-    private fun loadDefaultServers(): List<ServerRule> {
-        val embeddedServers = getEmbeddedServers()
+    private fun loadDefaultServers(
+        snapshot: JsonObject? = null,
+        persistBundled: Boolean = true,
+        embeddedServers: List<ServerRule> = getEmbeddedServers(),
+    ): List<ServerRule> {
         if (embeddedServers.isNotEmpty()) {
             logger.debug("Load default server JSON from bundled config/servers.json (${embeddedServers.size} rules).")
-            try {
-                JuggSettings.inheritedServerRulesJson = Gson().toJson(embeddedServers)
-            } catch (e: Exception) {
-                logger.debug("Persist bundled server rules failed, continue with bundled defaults.", e)
+            if (persistBundled) {
+                persistBundledServers(embeddedServers)
             }
             return embeddedServers
         }
         return try {
-            val json = JuggSettings.inheritedServerRulesJson
+            val json = if (snapshot != null) {
+                snapshot["inheritedServerRulesJson"]
+                    ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                    ?.asString
+                    .orEmpty()
+            } else {
+                JuggSettings.inheritedServerRulesJson
+            }
             if (json.isBlank()) {
                 logger.debug("No bundled or inherited default server JSON available.")
                 return emptyList()
@@ -262,6 +290,14 @@ class JuggServerChooser(logger: Logger) {
         } catch (e: Exception) {
             logger.debug("Read inherited server rules failed, ignore inherited defaults.", e)
             emptyList()
+        }
+    }
+
+    private fun persistBundledServers(embeddedServers: List<ServerRule>) {
+        try {
+            JuggSettings.inheritedServerRulesJson = Gson().toJson(embeddedServers)
+        } catch (e: Exception) {
+            logger.debug("Persist bundled server rules failed, continue with bundled defaults.", e)
         }
     }
 
