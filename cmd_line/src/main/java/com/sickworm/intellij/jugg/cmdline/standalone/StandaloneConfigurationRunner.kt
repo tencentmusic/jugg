@@ -235,7 +235,8 @@ internal class StandaloneConfigurationRunner(
         if (devices.isEmpty()) {
             val failedReason = handler.targetDeviceSerial?.let {
                 "Device $it is not connected. Stop deploying."
-            } ?: "No device found. Stop deploying."
+            } ?: services.deployTargetManager.getSelectedDeviceUnavailableReason()
+                ?: "No device found. Stop deploying."
             val runResult = RunResult(
                 compileResult.isGradleCompile, true, false, handler.isCanceled,
                 failedReason = failedReason,
