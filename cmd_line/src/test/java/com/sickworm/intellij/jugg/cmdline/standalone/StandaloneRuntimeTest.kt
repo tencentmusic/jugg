@@ -5,6 +5,7 @@ import com.sickworm.intellij.jugg.JuggException
 import com.sickworm.intellij.jugg.ai.mcp.McpErrorCode
 import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpc
 import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcRequest
+import com.sickworm.intellij.jugg.ai.mcp.McpLocalServer
 import com.sickworm.intellij.jugg.ai.mcp.McpProjectInfo
 import com.sickworm.intellij.jugg.ai.mcp.McpToolCallResult
 import com.sickworm.intellij.jugg.ai.mcp.McpToolsListResult
@@ -14,10 +15,13 @@ import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationGenerator
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
 import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import com.sickworm.intellij.jugg.runtime.PluginInfoReader
+import com.intellij.openapi.diagnostic.DefaultLogger
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.ide.bean.SyncMode
 import com.sickworm.intellij.jugg.logger.JuggLogger
@@ -31,6 +35,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.test.assertEquals
@@ -449,6 +454,136 @@ class StandaloneRuntimeTest {
 
         com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor().set("isEnableDirectOverlayDeploy", "true")
         assertTrue(environment.isDirectOverlayEnabled)
+    }
+
+    @Test
+    fun `daemon idle timeout stops server releases lease and does not self-interrupt registry close`() {
+        val projectDir = temporaryFolder.newFolder("idle-exit-project")
+        val logKey = projectDir.canonicalFile.absolutePath
+        val closeLogObserved = AtomicBoolean(false)
+        val interruptedDuringRegistryClose = AtomicBoolean(true)
+        val listener = onProjectCloseLog {
+            closeLogObserved.set(true)
+            interruptedDuringRegistryClose.set(Thread.currentThread().isInterrupted)
+        }
+        val daemon = JuggDaemon(idleTimeoutMillis = 100, idleRecheckMillis = 150)
+        val currentPid = ProcessHandle.current().pid()
+        var awaitThread: Thread? = null
+
+        try {
+            daemon.start(listOf(projectDir))
+            JuggLogger.listenProjectLog(logKey, listener)
+            assertTrue(McpLocalServer.isRunning())
+            assertTrue(currentPid in JuggProcessLease.liveProcesses("standalone", JuggGlobalPathManager.rootDir))
+
+            awaitThread = thread(isDaemon = true, name = "test-daemon-idle-await") {
+                daemon.awaitTermination()
+            }
+            awaitThread.join(3_000)
+
+            assertFalse(awaitThread.isAlive, "daemon.awaitTermination() should return after idle shutdown")
+            assertTrue(closeLogObserved.get(), "registry.close() should run during idle shutdown")
+            assertFalse(
+                interruptedDuringRegistryClose.get(),
+                "idle shutdown must not self-interrupt the timer thread before registry.close()",
+            )
+            assertFalse(McpLocalServer.isRunning())
+            assertFalse(currentPid in JuggProcessLease.liveProcesses("standalone", JuggGlobalPathManager.rootDir))
+        } finally {
+            awaitThread?.interrupt()
+            runCatching { JuggLogger.stopListenProjectLog(logKey, listener) }
+            runCatching { daemon.close() }
+        }
+    }
+
+    @Test
+    fun `daemon close releases lease and unblocks awaitTermination when registry close throws`() {
+        val projectDir = temporaryFolder.newFolder("direct-close-failure-project")
+        val logKey = projectDir.canonicalFile.absolutePath
+        val failingListener = onProjectCloseLog {
+            throw IllegalStateException("Simulated project close failure")
+        }
+        val daemon = JuggDaemon()
+        val currentPid = ProcessHandle.current().pid()
+        var awaitThread: Thread? = null
+
+        try {
+            daemon.start(listOf(projectDir))
+            JuggLogger.listenProjectLog(logKey, failingListener)
+            assertTrue(McpLocalServer.isRunning())
+            assertTrue(currentPid in JuggProcessLease.liveProcesses("standalone", JuggGlobalPathManager.rootDir))
+
+            val error = assertFailsWith<IllegalStateException> {
+                daemon.close()
+            }
+            assertEquals("Simulated project close failure", error.message)
+            assertFalse(McpLocalServer.isRunning())
+            assertFalse(
+                currentPid in JuggProcessLease.liveProcesses("standalone", JuggGlobalPathManager.rootDir),
+                "processLease must still be released when registry.close() throws",
+            )
+
+            awaitThread = thread(isDaemon = true, name = "test-daemon-direct-close-await") {
+                daemon.awaitTermination()
+            }
+            awaitThread.join(1_000)
+            assertFalse(
+                awaitThread.isAlive,
+                "stoppedLatch must still count down when registry.close() throws",
+            )
+        } finally {
+            awaitThread?.interrupt()
+            runCatching { JuggLogger.stopListenProjectLog(logKey, failingListener) }
+            runCatching { daemon.close() }
+        }
+    }
+
+    @Test
+    fun `daemon idle shutdown releases lease and unblocks awaitTermination when registry close throws`() {
+        val projectDir = temporaryFolder.newFolder("idle-close-failure-project")
+        val logKey = projectDir.canonicalFile.absolutePath
+        val failingListener = onProjectCloseLog {
+            throw IllegalStateException("Simulated idle project close failure")
+        }
+        val daemon = JuggDaemon(idleTimeoutMillis = 100, idleRecheckMillis = 150)
+        val currentPid = ProcessHandle.current().pid()
+        var awaitThread: Thread? = null
+
+        try {
+            daemon.start(listOf(projectDir))
+            JuggLogger.listenProjectLog(logKey, failingListener)
+            assertTrue(McpLocalServer.isRunning())
+            assertTrue(currentPid in JuggProcessLease.liveProcesses("standalone", JuggGlobalPathManager.rootDir))
+
+            awaitThread = thread(isDaemon = true, name = "test-daemon-idle-failure-await") {
+                daemon.awaitTermination()
+            }
+            awaitThread.join(3_000)
+
+            assertFalse(
+                awaitThread.isAlive,
+                "daemon.awaitTermination() must not hang when idle shutdown hits a registry.close() failure",
+            )
+            assertFalse(McpLocalServer.isRunning())
+            assertFalse(
+                currentPid in JuggProcessLease.liveProcesses("standalone", JuggGlobalPathManager.rootDir),
+                "processLease must be released even if idle shutdown hits a registry.close() failure",
+            )
+        } finally {
+            awaitThread?.interrupt()
+            runCatching { JuggLogger.stopListenProjectLog(logKey, failingListener) }
+            runCatching { daemon.close() }
+        }
+    }
+
+    private fun onProjectCloseLog(action: () -> Unit): Logger {
+        return object : DefaultLogger("StandaloneRuntimeTest") {
+            override fun info(message: String?) {
+                if (message.orEmpty().startsWith("Close Jugg standalone project")) {
+                    action()
+                }
+            }
+        }
     }
 
     private fun call(toolName: String, arguments: Map<String, Any?> = emptyMap()): McpToolCallResult {
