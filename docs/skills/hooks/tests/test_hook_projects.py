@@ -46,6 +46,71 @@ class HookProjectDiscoveryTest(unittest.TestCase):
             }
             self.assertTrue(session_write_needs_verification(state, structured, str(project)))
 
+    def test_needs_verification_returns_false_when_session_files_are_only_outside_project(self):
+        with tempfile.TemporaryDirectory() as project_dir, tempfile.TemporaryDirectory() as outside_dir:
+            outside_file = Path(outside_dir) / "Scratch.kt"
+            state = {
+                "sessionWriteSeen": True,
+                "sessionWriteFiles": [str(outside_file)],
+                "lastWriteTimeMs": 2_000,
+            }
+            structured_with_pending = {
+                "data": {
+                    "files": ["app/src/main/java/Existing.kt"],
+                    "lastCompileTime": "1970-01-01 00:00:00",
+                }
+            }
+            structured_without_files = {
+                "data": {
+                    "files": [],
+                    "lastCompileTime": "1970-01-01 00:00:00",
+                }
+            }
+            self.assertFalse(
+                session_write_needs_verification(state, structured_with_pending, project_dir)
+            )
+            self.assertFalse(
+                session_write_needs_verification(state, structured_without_files, project_dir)
+            )
+
+    def test_needs_verification_returns_false_when_in_project_session_file_is_not_pending(self):
+        with tempfile.TemporaryDirectory() as project_dir:
+            recorded_file = Path(project_dir) / "scratch" / "Tmp.kt"
+            state = {
+                "sessionWriteSeen": True,
+                "sessionWriteFiles": [str(recorded_file)],
+                "lastWriteTimeMs": 2_000,
+            }
+            structured = {
+                "data": {
+                    "files": ["app/src/main/java/Old.kt"],
+                    "lastCompileTime": "1970-01-01 00:00:00",
+                }
+            }
+            self.assertFalse(session_write_needs_verification(state, structured, project_dir))
+
+    def test_needs_verification_supports_legacy_session_write_file_names(self):
+        with tempfile.TemporaryDirectory() as project_dir:
+            state = {
+                "sessionWriteSeen": True,
+                "sessionWriteFileNames": ["HookEdit.kt"],
+                "lastWriteTimeMs": 2_000,
+            }
+            mismatch = {
+                "data": {
+                    "files": ["app/src/main/java/Other.kt"],
+                    "lastCompileTime": "1970-01-01 00:00:00",
+                }
+            }
+            match = {
+                "data": {
+                    "files": ["app/src/main/java/HookEdit.kt"],
+                    "lastCompileTime": "1970-01-01 00:00:00",
+                }
+            }
+            self.assertFalse(session_write_needs_verification(state, mismatch, project_dir))
+            self.assertTrue(session_write_needs_verification(state, match, project_dir))
+
     def test_antigravity_path_accepts_json_encoded_tool_arguments(self):
         payload = {
             "toolCall": {

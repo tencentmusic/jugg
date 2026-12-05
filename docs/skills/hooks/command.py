@@ -161,8 +161,7 @@ def _evaluate_gradle_target(
     if not is_remote_compile and not has_pending:
         return False, True, "exit: allow raw gradle command because pendingModifiedFiles show no pending changes"
 
-    verification_project = target_project_cwd if (client == "antigravity" or used_fallback) else None
-    if not is_remote_compile and not session_write_needs_verification(state, structured, verification_project):
+    if not is_remote_compile and not session_write_needs_verification(state, structured, target_project_cwd):
         return (
             False,
             True,

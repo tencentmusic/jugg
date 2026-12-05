@@ -135,11 +135,12 @@ def _main_impl() -> int:
             continue
         statuses.append((candidate, structured, has_pending_files(extract_file_counts(structured))))
     pending_statuses = [item for item in statuses if item[2]]
-    needs_verification = any(
-        session_write_needs_verification(state, item[1], item[0])
+    verifiable_statuses = [
+        item
         for item in pending_statuses
-        if item[1] is not None
-    )
+        if item[1] is not None and session_write_needs_verification(state, item[1], item[0])
+    ]
+    needs_verification = bool(verifiable_statuses)
     debug_log(
         "JUGG-STOP",
         "decision computed "
@@ -181,7 +182,7 @@ def _main_impl() -> int:
                 print(json.dumps({}, ensure_ascii=False))
             return 0
         summary_lines = []
-        for candidate, structured, _ in pending_statuses:
+        for candidate, structured, _ in verifiable_statuses:
             summary = format_status_summary(structured or {})
             summary_lines.append(f"{candidate}:\n{summary}" if summary else f"{candidate}: pending changes")
         status_summary = "\n".join(summary_lines)
