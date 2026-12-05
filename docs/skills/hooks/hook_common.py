@@ -27,6 +27,7 @@ PROJECT_CWDS_KEY = "projectCwds"
 WORKSPACE_ROOTS_KEY = "workspaceRoots"
 AVAILABLE_PROJECTS_KEY = "availableProjects"
 SESSION_WRITE_FILES_KEY = "sessionWriteFiles"
+SESSION_WRITE_FILE_NAMES_KEY = "sessionWriteFileNames"
 JUGG_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 DEBUG_LOG_ENV = "JUGG_HOOK_DEBUG_LOG"
 DEBUG_PAYLOAD_ENV = "JUGG_HOOK_DEBUG_PAYLOAD"
@@ -542,7 +543,11 @@ def is_codebuddy_ide_payload(payload: dict[str, Any]) -> bool:
 
 
 def has_session_write_seen(state: dict[str, Any]) -> bool:
-    return bool(state.get(SESSION_WRITE_SEEN_KEY) or state.get(SESSION_WRITE_FILES_KEY))
+    return bool(
+        state.get(SESSION_WRITE_SEEN_KEY)
+        or state.get(SESSION_WRITE_FILES_KEY)
+        or get_session_write_file_names(state)
+    )
 
 
 def _extract_file_name(value: str) -> str | None:
@@ -551,6 +556,22 @@ def _extract_file_name(value: str) -> str | None:
         return None
     name = Path(normalized).name.strip()
     return name or None
+
+
+def get_session_write_file_names(state: dict[str, Any]) -> list[str]:
+    """Read legacy basename write records from pre-upgrade hook state files."""
+    raw = state.get(SESSION_WRITE_FILE_NAMES_KEY)
+    if not isinstance(raw, list):
+        return []
+    names: list[str] = []
+    for value in raw:
+        if not isinstance(value, str):
+            continue
+        name = _extract_file_name(value)
+        if not name or name in names:
+            continue
+        names.append(name)
+    return names
 
 
 def mark_session_write_seen(state: dict[str, Any], file_paths: list[str] | None = None) -> None:
@@ -619,24 +640,55 @@ def extract_last_compile_time_ms(structured: dict[str, Any]) -> int:
     return int(parsed_time.timestamp() * 1000)
 
 
+def _path_in_project(path: str, project_root: str) -> bool:
+    norm_path = os.path.normcase(path)
+    norm_root = os.path.normcase(project_root)
+    prefix = norm_root if norm_root.endswith(os.sep) else norm_root + os.sep
+    return norm_path == norm_root or norm_path.startswith(prefix)
+
+
 def session_write_needs_verification(
     state: dict[str, Any], structured: dict[str, Any], project_dir: str | None = None
 ) -> bool:
     if not has_session_write_seen(state):
         return False
     session_files = state.get(SESSION_WRITE_FILES_KEY)
-    if isinstance(session_files, list) and project_dir:
-        project_root = str(Path(project_dir).resolve())
-        relevant_files = [
-            str(Path(path).resolve())
-            for path in session_files
-            if isinstance(path, str)
-            and (str(Path(path).resolve()) == project_root
-                 or str(Path(path).resolve()).startswith(project_root + os.sep))
-        ]
-        status_paths = extract_status_file_paths(structured, project_root)
-        if relevant_files and status_paths:
-            if not any(path in status_paths for path in relevant_files):
+    recorded_files: list[str] = []
+    if isinstance(session_files, list):
+        for path in session_files:
+            if not isinstance(path, str) or not path.strip():
+                continue
+            resolved = canonical_path(path, project_dir)
+            if resolved and resolved not in recorded_files:
+                recorded_files.append(resolved)
+    if recorded_files:
+        if project_dir:
+            project_root = canonical_path(project_dir) or str(Path(project_dir).resolve())
+            status_paths = {
+                os.path.normcase(path)
+                for path in extract_status_file_paths(structured, project_root)
+            }
+            relevant_files = [
+                path for path in recorded_files if _path_in_project(path, project_root)
+            ]
+            if not relevant_files:
+                # Out-of-project edits do not require verification for this project unless
+                # status explicitly reports one of the recorded paths (e.g. subdirectory cwd).
+                if not (
+                    status_paths
+                    and any(os.path.normcase(path) in status_paths for path in recorded_files)
+                ):
+                    return False
+            elif status_paths:
+                if not any(os.path.normcase(path) in status_paths for path in relevant_files):
+                    return False
+    else:
+        legacy_file_names = get_session_write_file_names(state)
+        if legacy_file_names:
+            status_file_names = set(extract_status_file_names(structured))
+            if status_file_names and not any(
+                name in status_file_names for name in legacy_file_names
+            ):
                 return False
     last_write_time_ms = safe_int(state.get(LAST_WRITE_TIME_MS_KEY, 0))
     if last_write_time_ms <= 0:
