@@ -2,9 +2,11 @@ package com.sickworm.intellij.jugg.project.runtime
 
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.google.gson.InstanceCreator
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.bean.SyncMode
+import com.sickworm.intellij.jugg.ide.bean.parseRemoteSyncExcludePatterns
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import java.io.File
@@ -46,6 +48,14 @@ data class CliRunConfiguration(
     val remoteSyncExcludePatterns: String = "",
     /** Whether [remoteSyncExcludePatterns] replaces the default exclude patterns. */
     val isRemoteSyncExcludePatternsCustomized: Boolean = false,
+    /** Whether app APK install operations should use [customApkInstallScript]. */
+    val enableCustomApkInstallScript: Boolean = false,
+    /** Project-local shell script used for app APK install and reinstall operations. */
+    val customApkInstallScript: String = "",
+    /** Whether the rewritten APK should be signed by [customApkSignScript]. */
+    val enableCustomApkSignScript: Boolean = false,
+    /** Project-local shell script used to sign the rewritten APK in place. */
+    val customApkSignScript: String = "",
 ) {
 
     override fun toString(): String {
@@ -151,6 +161,10 @@ object CliRunConfigurationGenerator {
             environmentVariables = options.environmentVariables,
             remoteSyncExcludePatterns = options.remoteSyncExcludePatterns.joinToString(";"),
             isRemoteSyncExcludePatternsCustomized = options.isRemoteSyncExcludePatternsCustomized,
+            enableCustomApkInstallScript = options.enableCustomApkInstallScript,
+            customApkInstallScript = options.customApkInstallScript,
+            enableCustomApkSignScript = options.enableCustomApkSignScript,
+            customApkSignScript = options.customApkSignScript,
         )
     }
 
@@ -305,7 +319,26 @@ class CliRunConfigurationSerializer {
     private data class CurrentPointer(val schemaVersion: Int, val configId: String)
 
     companion object {
-        private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
+        private val gson: Gson = GsonBuilder()
+            .setPrettyPrinting()
+            .registerTypeAdapter(
+                CliRunConfiguration::class.java,
+                InstanceCreator {
+                    CliRunConfiguration(
+                        schemaVersion = 0,
+                        id = "",
+                        name = "",
+                        generatedBy = "",
+                        generatedAt = 0L,
+                        moduleName = "",
+                        variant = "",
+                        buildTarget = BuildTarget.APP,
+                        compileCommand = "",
+                        outputApkName = "",
+                    )
+                },
+            )
+            .create()
     }
 }
 
@@ -404,7 +437,15 @@ fun CliRunConfiguration.toCompileOptions(pathManager: JuggPathManager): JuggGrad
         syncMode = SyncMode.values().find { it.modeName == syncMode } ?: SyncMode.IFT,
         environmentVariables = environmentVariables,
         buildTarget = buildTarget,
-        remoteSyncExcludePatterns = remoteSyncExcludePatterns.split(';').map { it.trim() }.filter { it.isNotEmpty() },
+        remoteSyncExcludePatterns = if (isRemoteSyncExcludePatternsCustomized) {
+            parseRemoteSyncExcludePatterns(remoteSyncExcludePatterns)
+        } else {
+            emptyList()
+        },
         isRemoteSyncExcludePatternsCustomized = isRemoteSyncExcludePatternsCustomized,
+        enableCustomApkInstallScript = enableCustomApkInstallScript,
+        customApkInstallScript = customApkInstallScript,
+        enableCustomApkSignScript = enableCustomApkSignScript,
+        customApkSignScript = customApkSignScript,
     )
 }
