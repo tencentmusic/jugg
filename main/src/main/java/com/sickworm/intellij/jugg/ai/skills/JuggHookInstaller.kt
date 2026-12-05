@@ -10,6 +10,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.ai.skills.agents.AgentHookConfigStyle
 import com.sickworm.intellij.jugg.ai.skills.agents.AgentHookTarget
 import com.sickworm.intellij.jugg.ai.skills.agents.InstallAgents
+import com.sickworm.intellij.jugg.logger.JuggLogger
 import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import java.io.File
 import java.io.FileOutputStream
@@ -26,7 +27,9 @@ import java.nio.file.StandardCopyOption
 object JuggHookInstaller {
     private const val MATCHER_ALL = "*"
     private const val CLIENT_OPTION = "--client"
+    private const val UTF8_BOM = "\uFEFF"
     private val gson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
+    private val logger by lazy { JuggLogger.getGlobalLogger("JuggHookInstaller") }
 
     /** Updates only Jugg-managed hook paths in known agent configuration files. */
     fun relocateManagedPaths(oldRoot: File, newRoot: File, userHome: File) {
@@ -35,12 +38,30 @@ object JuggHookInstaller {
             val newPath = hookPath(File(newRoot.canonicalFile, suffix).path.replace('\\', '/'))
             listOf(hookPath(oldPath), oldPath).distinct().map { it to newPath }
         }
-        InstallAgents.allInstallers().flatMap { it.resolveHookTargets(userHome) }
-            .map { it.settingsFile }.distinct().filter { it.isFile }.forEach { file ->
-                val json = JsonParser.parseString(file.readText())
+        // Match both raw and JSON-escaped variants so paths containing '$' or '\' are not skipped.
+        val needles = replacements.flatMap { (old, _) ->
+            listOf(old, gson.toJson(old).removeSurrounding("\""))
+        }.distinct()
+        val settingsFiles = InstallAgents.allInstallers()
+            .flatMap { it.resolveHookTargets(userHome) }
+            .map { it.settingsFile }
+            .distinct()
+            .filter { it.isFile }
+        for (file in settingsFiles) {
+            try {
+                val rawText = file.readText(StandardCharsets.UTF_8).removePrefix(UTF8_BOM)
+                if (needles.none { rawText.contains(it) }) {
+                    continue
+                }
+                val json = JsonParser.parseString(rawText)
                 val updated = relocateHookElement(json, replacements)
-                if (updated != json) writeAtomically(file, gson.toJson(updated))
+                if (updated != json) {
+                    writeAtomically(file, gson.toJson(updated))
+                }
+            } catch (e: Exception) {
+                logger.warn("Skip relocating Jugg hook paths in agent config file: ${file.path}", e)
             }
+        }
     }
 
     private fun relocateHookElement(element: JsonElement, replacements: List<Pair<String, String>>): JsonElement {
