@@ -2,8 +2,8 @@ package com.sickworm.intellij.jugg.cmdline.standalone
 
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Stops the daemon after external inactivity while allowing active work to finish. */
 class DaemonIdleTimer(
@@ -15,14 +15,25 @@ class DaemonIdleTimer(
     private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "jugg-standalone-idle").apply { isDaemon = true }
     }
-    private val started = AtomicBoolean()
+    private val lifecycleLock = Any()
+    private var scheduledTask: ScheduledFuture<*>? = null
+    private var started = false
+    private var closed = false
 
     @Volatile
     private var lastExternalActivityMillis = System.currentTimeMillis()
 
     fun start() {
-        if (!started.compareAndSet(false, true)) return
-        scheduler.scheduleWithFixedDelay(::checkIdle, recheckMillis, recheckMillis, TimeUnit.MILLISECONDS)
+        synchronized(lifecycleLock) {
+            if (started || closed) return
+            started = true
+            scheduledTask = scheduler.scheduleWithFixedDelay(
+                ::checkIdle,
+                recheckMillis,
+                recheckMillis,
+                TimeUnit.MILLISECONDS,
+            )
+        }
     }
 
     fun recordExternalActivity(nowMillis: Long = System.currentTimeMillis()) {
@@ -40,6 +51,13 @@ class DaemonIdleTimer(
     }
 
     override fun close() {
-        scheduler.shutdownNow()
+        synchronized(lifecycleLock) {
+            if (closed) return
+            closed = true
+            scheduledTask?.cancel(false)
+            scheduledTask = null
+            // Avoid shutdownNow() because onIdle() invokes close() on the timer thread itself.
+            scheduler.shutdown()
+        }
     }
 }
