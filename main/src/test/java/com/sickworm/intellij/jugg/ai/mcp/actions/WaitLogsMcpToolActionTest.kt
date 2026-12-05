@@ -518,6 +518,7 @@ class WaitLogsMcpToolActionTest {
 
     private fun buildRuntime(fakeAdb: IDeviceAdb, dir: File): IMcpRuntime {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(fakeAdb.isOnline)
         PlatformApi.impl = object : IPlatformApi {
             override fun showDialog(
                 title: String,

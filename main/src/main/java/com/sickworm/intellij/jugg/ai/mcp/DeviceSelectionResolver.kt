@@ -18,8 +18,8 @@ class DeviceSelectionResolver {
             return DeviceSelectionResult.Selected(selectedDevice)
         }
 
-        val selectedDevices = deployTargetManager.getSelectedDevices()
-        val connectedDevices = deployTargetManager.getConnectedDevices()
+        val selectedDevices = deployTargetManager.getSelectedDevices().filter { it.isOnline }
+        val connectedDevices = deployTargetManager.getConnectedDevices().filter { it.isOnline }
 
         if (selectedDevices.size > 1) {
             return DeviceSelectionResult.MultipleDevices(multipleDevicesMessage(selectedDevices))
