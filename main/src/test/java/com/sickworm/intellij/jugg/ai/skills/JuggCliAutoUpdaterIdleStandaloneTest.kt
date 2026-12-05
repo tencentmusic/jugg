@@ -1,9 +1,14 @@
 package com.sickworm.intellij.jugg.ai.skills
 
 import com.google.gson.JsonParser
+import com.sickworm.intellij.jugg.mock.IsolatedHomeRule
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
+import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
 import com.sun.net.httpserver.HttpServer
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.mockito.Mockito.`when`
 import org.mockito.Mockito.mock
@@ -12,8 +17,12 @@ import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.Optional
+import java.util.concurrent.TimeUnit
 
 class JuggCliAutoUpdaterIdleStandaloneTest {
+
+    @get:Rule
+    val isolatedHome = IsolatedHomeRule()
 
     @Test
     fun isStandalonePort_distinguishesStandaloneFromIdea() {
@@ -115,12 +124,104 @@ class JuggCliAutoUpdaterIdleStandaloneTest {
         assertFalse(JuggCliAutoUpdater.isStandaloneDaemon(nonStandalone, rootDir.canonicalFile))
     }
 
+    @Test
+    fun isStandaloneDaemon_matchesWindowsCommandLineAndConfiguredRootAndExcludesControl() {
+        val temp = Files.createTempDirectory("jugg-win-cmdline").toFile()
+        val spacedRoot = File(temp, "John Doe/.jugg").apply { mkdirs() }
+        val configuredRoot = File(temp, "configured-root").apply { mkdirs() }
+        JuggGlobalPathManager.writeRootLocation(configuredRoot)
+        try {
+            val windowsDaemon = mockWindowsCommandLineHandle(
+                "\"C:\\Program Files\\Java\\bin\\java.exe\" \"-Djugg.root.dir=${spacedRoot.absolutePath}\" " +
+                    "-cp \"C:\\bootstrap\\*\" com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap --project-dir \"C:\\My App\""
+            )
+            val windowsZeroProject = mockWindowsCommandLineHandle(
+                "\"C:\\Program Files\\Java\\bin\\java.exe\" \"-Djugg.root.dir=${spacedRoot.absolutePath}\" " +
+                    "-cp \"C:\\bootstrap\\*\" com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap"
+            )
+            val windowsStopAll = mockWindowsCommandLineHandle(
+                "\"C:\\Program Files\\Java\\bin\\java.exe\" \"-Djugg.root.dir=${spacedRoot.absolutePath}\" " +
+                    "-cp \"C:\\bootstrap\\*\" com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap --stop-all"
+            )
+            val windowsVerify = mockWindowsCommandLineHandle(
+                "\"C:\\Program Files\\Java\\bin\\java.exe\" \"-Djugg.root.dir=${spacedRoot.absolutePath}\" " +
+                    "-cp \"C:\\bootstrap\\*\" com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap --verify"
+            )
+            val configuredRootDaemon = mockProcessHandle(
+                arrayOf("com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap")
+            )
+
+            assertTrue(JuggCliAutoUpdater.isStandaloneDaemon(windowsDaemon, spacedRoot.canonicalFile))
+            assertTrue(JuggCliAutoUpdater.isStandaloneDaemon(windowsZeroProject, spacedRoot.canonicalFile))
+            assertFalse(JuggCliAutoUpdater.isStandaloneDaemon(windowsStopAll, spacedRoot.canonicalFile))
+            assertFalse(JuggCliAutoUpdater.isStandaloneDaemon(windowsVerify, spacedRoot.canonicalFile))
+            assertTrue(JuggCliAutoUpdater.isStandaloneDaemon(configuredRootDaemon, configuredRoot.canonicalFile))
+            assertFalse(JuggCliAutoUpdater.isStandaloneDaemon(configuredRootDaemon, JuggGlobalPathManager.preferredRootDir.canonicalFile))
+        } finally {
+            temp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun findStandaloneDaemons_discoversLeaseBackedDaemonWithoutBootstrapArguments() {
+        val temp = Files.createTempDirectory("jugg-updater-lease").toFile()
+        val targetRoot = File(temp, "target-root").apply { mkdirs() }
+        val foreignRoot = File(temp, "foreign-root").apply { mkdirs() }
+        val targetDaemon = startLeaseHolder("standalone", targetRoot)
+        val foreignDaemon = startLeaseHolder("standalone", foreignRoot)
+        val ideaProcess = startLeaseHolder("idea", targetRoot)
+        try {
+            val discoveredPids = JuggCliAutoUpdater.findStandaloneDaemons(targetRoot).map { it.pid() }
+            assertEquals(listOf(targetDaemon.pid()), discoveredPids)
+        } finally {
+            listOf(targetDaemon, foreignDaemon, ideaProcess).forEach {
+                it.destroyForcibly()
+                it.waitFor(5, TimeUnit.SECONDS)
+            }
+            temp.deleteRecursively()
+        }
+    }
+
+    private fun startLeaseHolder(type: String, root: File): Process {
+        val java = File(System.getProperty("java.home"), "bin/java")
+        val process = ProcessBuilder(
+            java.path,
+            "-Duser.home=${JuggGlobalPathManager.currentUserHome}",
+            "-cp",
+            System.getProperty("java.class.path"),
+            JuggCliAutoUpdaterIdleStandaloneTest::class.java.name,
+            type,
+            root.path,
+        ).redirectErrorStream(true).start()
+        assertEquals("ready", process.inputStream.bufferedReader().readLine())
+        return process
+    }
+
     private fun mockProcessHandle(args: Array<String>): ProcessHandle {
         val handle = mock(ProcessHandle::class.java)
         val info = mock(ProcessHandle.Info::class.java)
         `when`(handle.info()).thenReturn(info)
         `when`(info.arguments()).thenReturn(Optional.of(args))
         return handle
+    }
+
+    private fun mockWindowsCommandLineHandle(commandLine: String): ProcessHandle {
+        val handle = mock(ProcessHandle::class.java)
+        val info = mock(ProcessHandle.Info::class.java)
+        `when`(handle.info()).thenReturn(info)
+        `when`(info.arguments()).thenReturn(Optional.empty())
+        `when`(info.commandLine()).thenReturn(Optional.of(commandLine))
+        return handle
+    }
+
+    companion object {
+        @JvmStatic
+        fun main(args: Array<String>) {
+            JuggProcessLease.acquire(args[0], File(args[1])).use {
+                println("ready")
+                System.`in`.read()
+            }
+        }
     }
 
     private fun escapeJson(value: String): String = value.replace("\\", "\\\\")
