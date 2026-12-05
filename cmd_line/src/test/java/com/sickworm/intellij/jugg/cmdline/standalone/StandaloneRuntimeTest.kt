@@ -451,6 +451,65 @@ class StandaloneRuntimeTest {
         assertTrue(environment.isDirectOverlayEnabled)
     }
 
+    @Test
+    fun `standalone deploy environment tolerates absent package during clearAppData and uninstall`() {
+        val device = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.api.IDevice::class.java)
+        val operations = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager.StandaloneDeviceOperations::class.java)
+        val deviceManager = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java)
+        org.mockito.Mockito.`when`(deviceManager.deviceOperations(device)).thenReturn(operations)
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.missing")).thenReturn("Failed")
+        org.mockito.Mockito.`when`(operations.shell("pm path com.example.missing")).thenReturn("")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.missing")).thenReturn("Failure [DELETE_FAILED_INTERNAL_ERROR]")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.notinstalled")).thenReturn("Failure [not installed for 0]")
+        org.mockito.Mockito.`when`(operations.shell("pm path com.example.notinstalled")).thenReturn("")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.unknown")).thenReturn("Failure [Unknown package: com.example.unknown]")
+        org.mockito.Mockito.`when`(operations.shell("pm path com.example.unknown")).thenReturn("")
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.installed")).thenReturn("Success")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.installed")).thenReturn("Success")
+
+        val testLogger = Logger.getInstance("StandaloneRuntimeTest")
+        val environment = StandaloneDeployEnvironment(deviceManager, testLogger, "adb")
+
+        environment.clearAppData(device, "com.example.missing", testLogger)
+        environment.uninstall(device, "com.example.missing", testLogger)
+        environment.uninstall(device, "com.example.notinstalled", testLogger)
+        environment.uninstall(device, "com.example.unknown", testLogger)
+        environment.clearAppData(device, "com.example.installed", testLogger)
+        environment.uninstall(device, "com.example.installed", testLogger)
+
+        org.mockito.Mockito.verify(operations, org.mockito.Mockito.never()).shell("pm path com.example.installed")
+    }
+
+    @Test
+    fun `standalone deploy environment throws on real errors during clearAppData and uninstall`() {
+        val device = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.api.IDevice::class.java)
+        val operations = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager.StandaloneDeviceOperations::class.java)
+        val deviceManager = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java)
+        org.mockito.Mockito.`when`(deviceManager.deviceOperations(device)).thenReturn(operations)
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.installed")).thenReturn("Failed")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.installed")).thenReturn("Failure [DELETE_FAILED_INTERNAL_ERROR]")
+        org.mockito.Mockito.`when`(operations.shell("pm path com.example.installed")).thenReturn("package:/data/app/com.example.installed/base.apk")
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.denied")).thenReturn("SecurityException: Permission Denial")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.restricted")).thenReturn("Failure [DELETE_FAILED_USER_RESTRICTED]")
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.empty")).thenReturn("")
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.pmbroken")).thenReturn("Failed")
+        org.mockito.Mockito.`when`(operations.shell("pm path com.example.pmbroken")).thenReturn("Error: Could not access the Package Manager.")
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.offline")).thenAnswer { throw java.io.IOException("device offline") }
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.offline")).thenAnswer { throw java.io.IOException("device offline") }
+
+        val testLogger = Logger.getInstance("StandaloneRuntimeTest")
+        val environment = StandaloneDeployEnvironment(deviceManager, testLogger, "adb")
+
+        assertFailsWith<IllegalStateException> { environment.clearAppData(device, "com.example.installed", testLogger) }
+        assertFailsWith<IllegalStateException> { environment.uninstall(device, "com.example.installed", testLogger) }
+        assertFailsWith<IllegalStateException> { environment.clearAppData(device, "com.example.denied", testLogger) }
+        assertFailsWith<IllegalStateException> { environment.uninstall(device, "com.example.restricted", testLogger) }
+        assertFailsWith<IllegalStateException> { environment.clearAppData(device, "com.example.empty", testLogger) }
+        assertFailsWith<IllegalStateException> { environment.clearAppData(device, "com.example.pmbroken", testLogger) }
+        assertFailsWith<java.io.IOException> { environment.clearAppData(device, "com.example.offline", testLogger) }
+        assertFailsWith<java.io.IOException> { environment.uninstall(device, "com.example.offline", testLogger) }
+    }
+
     private fun call(toolName: String, arguments: Map<String, Any?> = emptyMap()): McpToolCallResult {
         val response = registry!!.invokeMcp(
             McpJsonRpcRequest(

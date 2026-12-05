@@ -42,8 +42,9 @@ class StandaloneDeployEnvironment(
 
     override fun notify(message: String) = logger.info(message)
     override fun clearAppData(device: IDevice, packageName: String, logger: Logger) {
-        val output = createDeviceAdb(device, logger).execAdbShellCmd("pm clear $packageName")
-        checkPackageCommand("clear app data", packageName, output)
+        val adb = createDeviceAdb(device, logger)
+        val output = adb.execAdbShellCmd("pm clear $packageName")
+        checkPackageCommand(adb, "clear app data", packageName, output, logger)
     }
 
     override fun hasRelaunchActivityIssues(adb: IDeviceAdb, logger: Logger): Boolean = adb.api >= 35
@@ -52,14 +53,35 @@ class StandaloneDeployEnvironment(
     ): LaunchResult? = null
     override fun onDeployTimeout(device: IDevice, logger: Logger) = SliceDeployHelper(logger).onTimeout(createDeviceAdb(device, logger))
     override fun uninstall(device: IDevice, packageName: String, logger: Logger) {
-        val output = createDeviceAdb(device, logger).execAdbShellCmd("pm uninstall $packageName")
-        checkPackageCommand("uninstall", packageName, output)
+        val adb = createDeviceAdb(device, logger)
+        val output = adb.execAdbShellCmd("pm uninstall $packageName")
+        checkPackageCommand(adb, "uninstall", packageName, output, logger)
     }
 
-    private fun checkPackageCommand(action: String, packageName: String, output: String) {
-        check(output.lineSequence().any { it.trim() == "Success" }) {
-            "Standalone $action failed for $packageName: ${output.ifBlank { "empty adb response" }}"
+    private fun checkPackageCommand(
+        adb: IDeviceAdb,
+        action: String,
+        packageName: String,
+        output: String,
+        logger: Logger,
+    ) {
+        if (output.lineSequence().any { it.trim() == "Success" }) return
+        if (isPossibleAbsentPackageFailure(output) && adb.execAdbShellCmd("pm path $packageName").isBlank()) {
+            logger.debug("Skip standalone $action because $packageName is not installed: $output")
+            return
         }
+        throw IllegalStateException(
+            "Standalone $action failed for $packageName: ${output.ifBlank { "empty adb response" }}",
+        )
+    }
+
+    private fun isPossibleAbsentPackageFailure(output: String): Boolean {
+        val trimmed = output.trim()
+        if (trimmed.isEmpty()) return false
+        return trimmed == "Failed" ||
+            trimmed.contains("DELETE_FAILED_INTERNAL_ERROR", ignoreCase = true) ||
+            trimmed.contains("not installed", ignoreCase = true) ||
+            trimmed.contains("Unknown package", ignoreCase = true)
     }
 
     private class StandaloneDeviceAdb(
