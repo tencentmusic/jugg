@@ -30,7 +30,7 @@ object StandaloneBundleInstallService {
         val embeddedBundle = resolveBundle()
         val bundledManifest = readBundleManifest(embeddedBundle.bundle)
         val activeManifest = readManifest(juggRootDir.resolve("hot_update/standalone_load_manifest.json"))
-        if (!shouldInstallRuntime(isCliInstalled, activeManifest, bundledManifest.releaseBuildId)) {
+        if (!shouldInstallRuntime(isCliInstalled, activeManifest, bundledManifest.releaseBuildId, juggRootDir)) {
             return false
         }
         install(embeddedBundle.bundle, embeddedBundle.pluginLibDir)
@@ -41,11 +41,30 @@ object StandaloneBundleInstallService {
         isCliInstalled: Boolean,
         activeManifest: StandaloneHotUpdateManifest?,
         bundledReleaseBuildId: String,
+        juggRootDir: File,
     ): Boolean {
         if (!isCliInstalled) return false
         if (activeManifest == null) return true
         if (activeManifest.managedBy == "external") return false
-        return activeManifest.toolingReleaseBuildId != bundledReleaseBuildId
+        if (activeManifest.toolingReleaseBuildId != bundledReleaseBuildId) return true
+        return !hasInstalledTooling(juggRootDir, activeManifest.toolingReleaseBuildId)
+    }
+
+    private fun hasInstalledTooling(juggRootDir: File, toolingReleaseBuildId: String): Boolean {
+        if (toolingReleaseBuildId.isBlank() || toolingReleaseBuildId == "." || toolingReleaseBuildId.contains('/') ||
+            toolingReleaseBuildId.contains('\\') || toolingReleaseBuildId.contains("..") ||
+            toolingReleaseBuildId.any(Char::isISOControl)
+        ) {
+            return false
+        }
+        val bootstrapDir = juggRootDir.resolve("standalone/bootstrap/$toolingReleaseBuildId")
+        val hasBootstrap = bootstrapDir.isDirectory && bootstrapDir.listFiles().orEmpty().any(File::isFile)
+        val launcherName = if (System.getProperty("os.name").lowercase().contains("win")) {
+            "jugg-standalone.bat"
+        } else {
+            "jugg-standalone"
+        }
+        return hasBootstrap && juggRootDir.resolve("standalone/bin/$launcherName").isFile
     }
 
     private fun resolveBundle(): EmbeddedBundleLocation {

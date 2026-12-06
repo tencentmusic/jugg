@@ -63,7 +63,12 @@ class JuggSettingsEditor(
             confirmation(definition.key, previous, value, snapshot)?.let {
                 if (!confirm) throw SettingConfirmationRequired(definition.key, it)
             }
-            val updates = updates(definition, value, snapshot)
+            val automaticSelection = if (definition.key == "serverUrl" && value.isJsonNull) {
+                serverChooser.automaticSettings(snapshot)
+            } else {
+                null
+            }
+            val updates = updates(definition, value, snapshot, automaticSelection)
             val next = snapshot.deepCopy().also { copy -> updates.forEach { (key, field) -> copy.add(key, field) } }
             val appliedValue = definition.value(next)
             val changed = previous != appliedValue || updates.any { (key, field) ->
@@ -75,6 +80,9 @@ class JuggSettingsEditor(
                     if (attempt == 0) return@repeat else throw e
                 }
             }
+            if (automaticSelection != null) {
+                serverChooser.onAutomaticServerCommitted(automaticSelection)
+            }
             return linkedMapOf<String, Any?>("key" to definition.key, "previousValue" to definition.display(previous),
                 "value" to definition.display(appliedValue), "changed" to changed).also { result ->
                 if (changed && definition.key in EFFECT_KEYS) result["effects"] = "Applied by each project before its next operation."
@@ -83,11 +91,16 @@ class JuggSettingsEditor(
         error("Settings changed concurrently.")
     }
 
-    private fun updates(definition: JuggSettingDefinition, value: JsonElement, snapshot: JsonObject): MutableMap<String, JsonElement> {
+    private fun updates(
+        definition: JuggSettingDefinition,
+        value: JsonElement,
+        snapshot: JsonObject,
+        automaticSelection: JuggServerChooser.AutomaticSelection?,
+    ): MutableMap<String, JsonElement> {
         val stored = if (definition.key == "defaultCompileSettings") JsonPrimitive(value.toString()) else value
         val updates = mutableMapOf(definition.storageKey to stored)
         if (definition.key == "serverUrl") {
-            if (value.isJsonNull) updates.putAll(serverChooser.automaticSettings(snapshot))
+            if (automaticSelection != null) updates.putAll(automaticSelection.updates)
             else updates["serverExpireTimeMill"] = JsonPrimitive(-1L)
         }
         if (definition.key == "serverExpireTimeMill" && value.asLong == -1L) {

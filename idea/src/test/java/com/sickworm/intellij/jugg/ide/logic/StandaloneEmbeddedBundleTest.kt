@@ -70,6 +70,80 @@ class StandaloneEmbeddedBundleTest {
         }
     }
 
+    @Test
+    fun `recreate delta bundle restores changed shared jars and omits newly shared jars`() {
+        val root = Files.createTempDirectory("jugg-embedded-bundle-recreate").toFile()
+        val oldLibDir = root.resolve("old-lib").apply { mkdirs() }
+        val newLibDir = root.resolve("new-lib").apply { mkdirs() }
+        val sharedRuntime = "shared-runtime".toByteArray()
+        val sharedBootstrap = "shared-bootstrap".toByteArray()
+        val standaloneRuntime = "standalone-runtime".toByteArray()
+        oldLibDir.resolve("runtime.jar").writeBytes(sharedRuntime)
+        oldLibDir.resolve("bootstrap.jar").writeBytes(sharedBootstrap)
+        val fullBundle = createBundle(root.resolve("full.zip"), sharedRuntime, sharedBootstrap, standaloneRuntime)
+        val oldDelta = root.resolve("old-delta.zip")
+        StandaloneEmbeddedBundle.createDeltaBundle(fullBundle, oldLibDir, oldDelta)
+
+        val newRuntimeJar = newLibDir.resolve("runtime.jar").apply { writeBytes("updated-runtime".toByteArray()) }
+        val newBootstrapJar = newLibDir.resolve("bootstrap.jar").apply { writeBytes(sharedBootstrap) }
+        val newlySharedJar = newLibDir.resolve("standalone.jar").apply { writeBytes(standaloneRuntime) }
+        val newDelta = root.resolve("new-delta.zip")
+
+        StandaloneEmbeddedBundle.recreateDeltaBundle(
+            sourceBundle = oldDelta,
+            sourcePluginLibDir = oldLibDir,
+            targetSharedJarFiles = listOf(newRuntimeJar, newBootstrapJar, newlySharedJar),
+            targetBundle = newDelta,
+        )
+
+        ZipFile(newDelta).use { zip ->
+            assertNotNull(zip.getEntry("jars/${contentAddressedName("shared", sharedRuntime)}"))
+            assertNull(zip.getEntry("bootstrap/shared-bootstrap.jar"))
+            assertNull(zip.getEntry("jars/${contentAddressedName("standalone", standaloneRuntime)}"))
+            assertNotNull(zip.getEntry("standalone_bundle_manifest.json"))
+        }
+
+        val stageDir = root.resolve("stage")
+        extract(newDelta, stageDir)
+        StandaloneEmbeddedBundle.restoreSharedJars(stageDir, newLibDir)
+
+        assertContentEquals(
+            sharedRuntime,
+            stageDir.resolve("jars/${contentAddressedName("shared", sharedRuntime)}").readBytes(),
+        )
+        assertContentEquals(sharedBootstrap, stageDir.resolve("bootstrap/shared-bootstrap.jar").readBytes())
+        assertContentEquals(
+            standaloneRuntime,
+            stageDir.resolve("jars/${contentAddressedName("standalone", standaloneRuntime)}").readBytes(),
+        )
+    }
+
+    @Test
+    fun `recreate delta bundle fails when omitted jar is unavailable in source plugin lib`() {
+        val root = Files.createTempDirectory("jugg-embedded-bundle-recreate-missing").toFile()
+        val oldLibDir = root.resolve("old-lib").apply { mkdirs() }
+        val sharedRuntime = "shared-runtime".toByteArray()
+        val sharedBootstrap = "shared-bootstrap".toByteArray()
+        val standaloneRuntime = "standalone-runtime".toByteArray()
+        oldLibDir.resolve("runtime.jar").writeBytes(sharedRuntime)
+        oldLibDir.resolve("bootstrap.jar").writeBytes(sharedBootstrap)
+        val fullBundle = createBundle(root.resolve("full.zip"), sharedRuntime, sharedBootstrap, standaloneRuntime)
+        val oldDelta = root.resolve("old-delta.zip")
+        StandaloneEmbeddedBundle.createDeltaBundle(fullBundle, oldLibDir, oldDelta)
+
+        val emptyOldLib = root.resolve("empty-old-lib").apply { mkdirs() }
+        val newDelta = root.resolve("new-delta.zip")
+
+        assertFailsWith<IllegalStateException> {
+            StandaloneEmbeddedBundle.recreateDeltaBundle(
+                sourceBundle = oldDelta,
+                sourcePluginLibDir = emptyOldLib,
+                targetSharedJarFiles = emptyList(),
+                targetBundle = newDelta,
+            )
+        }
+    }
+
     private fun createBundle(
         target: File,
         sharedRuntime: ByteArray,

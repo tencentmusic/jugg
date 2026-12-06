@@ -6,6 +6,7 @@ import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -99,6 +100,59 @@ class JuggProcessLeaseTest {
             lease.close()
             assertTrue(JuggProcessLease.liveProcesses("idea", root).isEmpty())
         } finally {
+            home.deleteRecursively()
+        }
+    }
+
+    @Test fun liveProcessesDoesNotReleaseCurrentProcessKernelLock() {
+        val home = Files.createTempDirectory("jugg-lease-probe").toFile()
+        val root = File(home, "root")
+        val otherRoot = File(home, "other-root")
+        val currentPid = ProcessHandle.current().pid()
+        try {
+            JuggProcessLease.acquire("idea", root).use {
+                assertEquals(setOf(currentPid), JuggProcessLease.liveProcesses("idea", root))
+                assertTrue(JuggProcessLease.liveProcesses("idea", otherRoot).isEmpty())
+
+                val probe = ProcessBuilder(
+                    File(System.getProperty("java.home"), "bin/java").path,
+                    "-Duser.home=${JuggGlobalPathManager.currentUserHome}",
+                    "-cp",
+                    System.getProperty("java.class.path"),
+                    JuggProcessLeaseTest::class.java.name,
+                    "probe",
+                    "idea",
+                    root.path,
+                ).redirectErrorStream(true).start()
+                try {
+                    val output = probe.inputStream.bufferedReader().readText().trim()
+                    assertTrue(probe.waitFor(5, TimeUnit.SECONDS))
+                    assertEquals(0, probe.exitValue(), "Probe process failed: $output")
+                    val observedPids = output.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
+                    assertEquals(setOf(currentPid), observedPids, "Kernel lease lock was released by in-process probe")
+                } finally {
+                    probe.destroyForcibly()
+                    probe.waitFor(5, TimeUnit.SECONDS)
+                }
+            }
+        } finally {
+            home.deleteRecursively()
+        }
+    }
+
+    @Test fun liveProcessesDoesNotRecreateMissingLockTarget() {
+        val home = Files.createTempDirectory("jugg-lease-dangling").toFile()
+        val root = File(home, "root")
+        val missingTarget = File(home, "deleted-target.lock")
+        val leaseDir = JuggGlobalPathManager.processLeaseDir
+        assertTrue(leaseDir.isDirectory || leaseDir.mkdirs())
+        val danglingLink = File(leaseDir, "dangling-${UUID.randomUUID()}.lock")
+        try {
+            Files.createSymbolicLink(danglingLink.toPath(), missingTarget.toPath())
+            assertTrue(JuggProcessLease.liveProcesses("idea", root).isEmpty())
+            assertFalse(missingTarget.exists(), "Probing a vanished lease file must not recreate it")
+        } finally {
+            Files.deleteIfExists(danglingLink.toPath())
             home.deleteRecursively()
         }
     }
@@ -217,6 +271,10 @@ class JuggProcessLeaseTest {
 
     companion object {
         @JvmStatic fun main(args: Array<String>) {
+            if (args.size >= 3 && args[0] == "probe") {
+                println(JuggProcessLease.liveProcesses(args[1], File(args[2])).sorted().joinToString(","))
+                return
+            }
             if (args.firstOrNull() == "check-locks") {
                 val leaseDir = File(args[1])
                 val expectedCount = args[2].toInt()

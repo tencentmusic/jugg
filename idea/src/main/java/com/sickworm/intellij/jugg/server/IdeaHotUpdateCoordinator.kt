@@ -174,28 +174,25 @@ class IdeaHotUpdateCoordinator(
     @Synchronized
     private fun installPlugin(updateResult: JuggHotUpdateResult, targetVersion: String): Boolean {
         logEvent("downloadHotUpdate install")
-        val zipFile = File(juggHotUpdateManager.hotUpdateDir, "jugg_plugin_${System.currentTimeMillis()}.zip")
-        zipFile.parentFile?.mkdirs()
-        val embeddedBundle = updateResult.standaloneBundleCandidate?.let { bundle ->
-            File(juggHotUpdateManager.hotUpdateDir, ".standalone-${UUID.randomUUID()}.zip").also {
-                StandaloneEmbeddedBundle.createDeltaBundle(bundle, updateResult.jarFiles, it)
-            }
+        val ideaPluginDescriptor = ideaPluginDescriptor ?: run {
+            logEvent("downloadHotUpdate install failed, plugin not found") // this should not happen
+            return false
         }
+        val zipFile = File(juggHotUpdateManager.hotUpdateDir, "jugg_plugin_${System.currentTimeMillis()}.zip")
         try {
-            ZipOutputStream(zipFile.outputStream()).use { zip ->
-                updateResult.jarFiles.forEach { file ->
-                    zip.putNextEntry(ZipEntry("jugg/lib/${file.name}"))
-                    file.inputStream().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                }
-                embeddedBundle?.let { bundle ->
-                    zip.putNextEntry(ZipEntry("jugg/standalone/jugg-standalone-$targetVersion.zip"))
-                    bundle.inputStream().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                }
+            buildPluginInstallZip(
+                updateResult = updateResult,
+                targetVersion = targetVersion,
+                existingPluginPath = ideaPluginDescriptor.pluginPath,
+                targetZip = zipFile,
+            )
+        } catch (e: Throwable) {
+            zipFile.delete()
+            if (updateResult.standaloneBundleCandidate != null) {
+                throw e
             }
-        } finally {
-            embeddedBundle?.delete()
+            logEvent("downloadHotUpdate install failed: $e", e)
+            return false
         }
         if (!zipFile.exists() || zipFile.length() <= 0) {
             logEvent("downloadHotUpdate zip file is invalid, skip install")
@@ -203,10 +200,6 @@ class IdeaHotUpdateCoordinator(
         }
 
         try {
-            val ideaPluginDescriptor =  ideaPluginDescriptor ?: run {
-                logEvent("downloadHotUpdate install failed, plugin not found") // this should not happen
-                return false
-            }
             logEvent("install from $zipFile to ${ideaPluginDescriptor.pluginPath}")
             installAfterRestart(ideaPluginDescriptor, zipFile.toPath())
             logEvent("downloadHotUpdate install success")
@@ -278,6 +271,90 @@ class IdeaHotUpdateCoordinator(
 
         @Volatile
         private var isUpdatedThisRuntime: Boolean = false
+
+        internal fun buildPluginInstallZip(
+            updateResult: JuggHotUpdateResult,
+            targetVersion: String,
+            existingPluginPath: Path?,
+            targetZip: File,
+        ) {
+            val parentDir = targetZip.absoluteFile.parentFile
+            parentDir.mkdirs()
+            val embeddedBundle = prepareEmbeddedStandaloneBundle(
+                updateResult = updateResult,
+                targetVersion = targetVersion,
+                existingPluginPath = existingPluginPath,
+                stagingDir = parentDir,
+            )
+            try {
+                ZipOutputStream(targetZip.outputStream()).use { zip ->
+                    updateResult.jarFiles.forEach { file ->
+                        zip.putNextEntry(ZipEntry("jugg/lib/${file.name}"))
+                        file.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                    embeddedBundle?.let { (entryName, bundleFile) ->
+                        zip.putNextEntry(ZipEntry("jugg/standalone/$entryName"))
+                        bundleFile.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+            } catch (e: Throwable) {
+                targetZip.delete()
+                throw e
+            } finally {
+                embeddedBundle?.second?.delete()
+            }
+        }
+
+        private fun prepareEmbeddedStandaloneBundle(
+            updateResult: JuggHotUpdateResult,
+            targetVersion: String,
+            existingPluginPath: Path?,
+            stagingDir: File,
+        ): Pair<String, File>? {
+            val candidate = updateResult.standaloneBundleCandidate
+            if (candidate != null) {
+                val stagedBundle = File(stagingDir, ".standalone-${UUID.randomUUID()}.zip")
+                try {
+                    StandaloneEmbeddedBundle.createDeltaBundle(candidate, updateResult.jarFiles, stagedBundle)
+                    return "jugg-standalone-$targetVersion.zip" to stagedBundle
+                } catch (e: Throwable) {
+                    stagedBundle.delete()
+                    throw e
+                }
+            }
+
+            val existingBundle = findExistingEmbeddedStandaloneBundle(existingPluginPath) ?: return null
+            val existingLibDir = existingPluginPath!!.resolve("lib").toFile()
+            val stagedBundle = File(stagingDir, ".standalone-${UUID.randomUUID()}.zip")
+            try {
+                StandaloneEmbeddedBundle.recreateDeltaBundle(
+                    sourceBundle = existingBundle,
+                    sourcePluginLibDir = existingLibDir,
+                    targetSharedJarFiles = updateResult.jarFiles,
+                    targetBundle = stagedBundle,
+                )
+                return existingBundle.name to stagedBundle
+            } catch (e: Throwable) {
+                stagedBundle.delete()
+                throw e
+            }
+        }
+
+        private fun findExistingEmbeddedStandaloneBundle(existingPluginPath: Path?): File? {
+            if (existingPluginPath == null) return null
+            val standaloneDir = existingPluginPath.resolve("standalone").toFile()
+            if (!standaloneDir.isDirectory) return null
+            val bundles = standaloneDir.listFiles().orEmpty().filter {
+                it.isFile && it.name.startsWith("jugg-standalone-") && it.extension == "zip"
+            }
+            if (bundles.isEmpty()) return null
+            check(bundles.size == 1) {
+                "Expected one embedded standalone Bundle in $standaloneDir, found ${bundles.size}"
+            }
+            return bundles.single()
+        }
     }
 
 }

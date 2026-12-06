@@ -6,6 +6,7 @@ import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel
+import java.nio.charset.Charset
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -98,6 +99,9 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
         check(manifest.releaseBuildId.isNotBlank() && manifest.releaseBuildId == manifest.toolingReleaseBuildId) {
             "Standalone Bundle build identity is inconsistent"
         }
+        validateBuildId(manifest.releaseBuildId)
+        validateBuildId(manifest.toolingReleaseBuildId)
+        check(manifest.jarFileNames.isNotEmpty()) { "Standalone Bundle runtime is empty" }
         check(manifest.jarFileNames.distinct().size == manifest.jarFileNames.size) { "Duplicate standalone runtime JAR" }
         manifest.jarFileNames.forEach { name ->
             validateFileName(name)
@@ -112,6 +116,7 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
             check(source.isFile && !Files.isSymbolicLink(source.toPath())) { "Invalid standalone bootstrap file: $name" }
             check(source.sha256() == manifest.bootstrapSha256[name]) { "SHA-256 check failed for $name" }
         }
+        validateCliDir(bundle.rootDir.resolve("cli"))
     }
 
     private fun publishImmutable(source: File, target: File, hash: String) {
@@ -177,9 +182,9 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
             "%JAVA_EXE%" "-Djugg.root.dir=${juggRootDir.absolutePath.replace("%", "%%")}" -cp "${bootstrapDir.absolutePath.replace("%", "%%")}\*" $javaMain %*
             exit /b %ERRORLEVEL%
         """.trimIndent().replace("\n", "\r\n") + "\r\n"
-        binDir.resolve("jugg-standalone").apply { writeText(posix); setExecutable(true, false) }
-        binDir.resolve("jugg-standalone.cmd").writeText(windows)
-        binDir.resolve("jugg-standalone.bat").writeText(windows)
+        writeTextAtomically(binDir.resolve("jugg-standalone"), posix, executable = true)
+        writeTextAtomically(binDir.resolve("jugg-standalone.cmd"), windows)
+        writeTextAtomically(binDir.resolve("jugg-standalone.bat"), windows)
     }
 
     private fun publishTooling(bundle: StandaloneBundle) {
@@ -192,26 +197,51 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
     }
 
     private fun installPythonCli(sourceDir: File) {
-        check(sourceDir.resolve("jugg.py").isFile) { "Standalone Bundle Python CLI is missing" }
-        check(sourceDir.resolve("jugg").isFile && sourceDir.resolve("jugg.cmd").isFile) {
-            "Standalone Bundle Python launcher is missing"
-        }
+        validateCliDir(sourceDir)
         val cliDir = juggRootDir.resolve("bin")
-        val stageDir = juggRootDir.resolve("standalone/stage-cli-${System.nanoTime()}")
+        val token = System.nanoTime()
+        val stageDir = juggRootDir.resolve("standalone/stage-cli-$token")
+        val backupDir = juggRootDir.resolve("standalone/backup-cli-$token")
+        var movedExistingToBackup = false
+        var installedNewCli = false
         try {
+            stageDir.parentFile.mkdirs()
             sourceDir.copyRecursively(stageDir)
-            cliDir.deleteRecursively()
+            prepareStagedPythonCli(stageDir)
+            if (Files.exists(cliDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                moveAtomically(cliDir, backupDir)
+                movedExistingToBackup = true
+            }
             moveAtomically(stageDir, cliDir)
-            cliDir.resolve("jugg").setExecutable(true, false)
-            val pythonCli = cliDir.resolve("jugg.py")
-            check(pythonCli.setExecutable(true, false) || pythonCli.canExecute()) {
-                "Failed to make standalone Python CLI executable: $pythonCli"
+            installedNewCli = true
+        } catch (t: Throwable) {
+            if (movedExistingToBackup && !installedNewCli &&
+                !Files.exists(cliDir.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                Files.exists(backupDir.toPath(), LinkOption.NOFOLLOW_LINKS)
+            ) {
+                runCatching { moveAtomically(backupDir, cliDir) }
+                    .onFailure { restoreError -> t.addSuppressed(restoreError) }
             }
-            cliDir.resolve("jugg.cmd").apply {
-                writeText(readText().replace("\r\n", "\n").replace("\n", "\r\n"), Charsets.US_ASCII)
-            }
+            throw t
         } finally {
-            stageDir.deleteRecursively()
+            runCatching { deleteTreeWithoutFollowingLinks(stageDir.toPath()) }
+            if (installedNewCli) {
+                runCatching { deleteTreeWithoutFollowingLinks(backupDir.toPath()) }
+            }
+        }
+    }
+
+    private fun prepareStagedPythonCli(stageDir: File) {
+        val posixLauncher = stageDir.resolve("jugg")
+        check(posixLauncher.setExecutable(true, false) || posixLauncher.canExecute()) {
+            "Failed to make standalone Python launcher executable: $posixLauncher"
+        }
+        val pythonCli = stageDir.resolve("jugg.py")
+        check(pythonCli.setExecutable(true, false) || pythonCli.canExecute()) {
+            "Failed to make standalone Python CLI executable: $pythonCli"
+        }
+        stageDir.resolve("jugg.cmd").apply {
+            writeText(readText().replace("\r\n", "\n").replace("\n", "\r\n"), Charsets.US_ASCII)
         }
     }
 
@@ -221,9 +251,12 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
 
     /** Deletes the obsolete versioned deployer directory without following symbolic links. */
     private fun deleteLegacyRuntimeResources() {
-        val runtimeDir = juggRootDir.resolve("runtime").toPath()
-        if (!Files.exists(runtimeDir, LinkOption.NOFOLLOW_LINKS)) return
-        Files.walkFileTree(runtimeDir, object : SimpleFileVisitor<Path>() {
+        deleteTreeWithoutFollowingLinks(juggRootDir.resolve("runtime").toPath())
+    }
+
+    private fun deleteTreeWithoutFollowingLinks(root: Path) {
+        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return
+        Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
                 Files.delete(file)
                 return FileVisitResult.CONTINUE
@@ -243,10 +276,25 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
     }
 
     private fun writeAtomically(target: File, value: Any) {
-        target.parentFile?.mkdirs()
-        val temp = target.parentFile.resolve("${target.name}.${System.nanoTime()}.tmp")
+        writeTextAtomically(target, Gson().toJson(value))
+    }
+
+    private fun writeTextAtomically(
+        target: File,
+        content: String,
+        charset: Charset = Charsets.UTF_8,
+        executable: Boolean = false,
+    ) {
+        val parentDir = target.absoluteFile.parentFile
+        parentDir.mkdirs()
+        val temp = parentDir.resolve("${target.name}.${System.nanoTime()}.tmp")
         try {
-            temp.writeText(Gson().toJson(value))
+            temp.writeText(content, charset)
+            if (executable) {
+                check(temp.setExecutable(true, false) || temp.canExecute()) {
+                    "Failed to make standalone launcher executable: $target"
+                }
+            }
             moveAtomically(temp, target)
         } finally {
             temp.delete()
@@ -268,8 +316,53 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
         }
     }
 
+    private fun validateBuildId(buildId: String) {
+        check(
+            buildId.isNotBlank() &&
+                buildId != "." &&
+                !buildId.contains("..") &&
+                !buildId.endsWith('.') &&
+                BUILD_ID_PATTERN.matches(buildId),
+        ) { "Invalid standalone releaseBuildId: $buildId" }
+        validateFileName(buildId)
+    }
+
+    private fun validateCliDir(sourceDir: File) {
+        val sourcePath = sourceDir.toPath()
+        check(Files.isDirectory(sourcePath, LinkOption.NOFOLLOW_LINKS)) {
+            "Standalone Bundle Python CLI directory is missing"
+        }
+        val pythonCli = sourceDir.resolve("jugg.py").toPath()
+        check(Files.isRegularFile(pythonCli, LinkOption.NOFOLLOW_LINKS)) {
+            "Standalone Bundle Python CLI is missing"
+        }
+        val posixLauncher = sourceDir.resolve("jugg").toPath()
+        val windowsLauncher = sourceDir.resolve("jugg.cmd").toPath()
+        check(
+            Files.isRegularFile(posixLauncher, LinkOption.NOFOLLOW_LINKS) &&
+                Files.isRegularFile(windowsLauncher, LinkOption.NOFOLLOW_LINKS),
+        ) {
+            "Standalone Bundle Python launcher is missing"
+        }
+        Files.walkFileTree(sourcePath, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                check(!attrs.isSymbolicLink) {
+                    "Symbolic link is not allowed in standalone CLI: ${sourcePath.relativize(dir)}"
+                }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                check(!attrs.isSymbolicLink && attrs.isRegularFile) {
+                    "Invalid standalone CLI entry: ${sourcePath.relativize(file)}"
+                }
+                return FileVisitResult.CONTINUE
+            }
+        })
+    }
+
     private fun validateFileName(name: String) {
-        check(name.isNotBlank() && name == File(name).name && !name.contains('/') && !name.contains('\\') &&
+        check(name.isNotBlank() && name != "." && name == File(name).name && !name.contains('/') && !name.contains('\\') &&
                 !name.contains("..") && name.none(Char::isISOControl)) { "Invalid standalone file name: $name" }
     }
 
@@ -284,5 +377,9 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private companion object {
+        val BUILD_ID_PATTERN = Regex("[A-Za-z0-9._-]+")
     }
 }

@@ -10,7 +10,8 @@ plugins {
 def versionName = '4.0.6'
 def gitBranch = 'git rev-parse --abbrev-ref HEAD'.execute().text.trim().replace('/', '_')
 def gitBranchPrefix = gitBranch == 'main' ? 'release' : (gitBranch.startsWith('develop') ? 'SNAPSHOT' : gitBranch + '-SNAPSHOT')
-def pluginVersionArg = "${versionName}-${gitBranchPrefix}"
+def explicitPluginVersion = findProperty('pluginVersion')?.toString()?.trim()
+def pluginVersionArg = explicitPluginVersion ?: "${versionName}-${gitBranchPrefix}"
 def releaseBuildDate = new Date()
 def releaseBuildFormat = new SimpleDateFormat('yyyyMMddHHmmssSSS')
 releaseBuildFormat.timeZone = TimeZone.getTimeZone('UTC')

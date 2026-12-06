@@ -46,7 +46,8 @@ class StandaloneDeployEnvironment(
         checkPackageCommand("clear app data", packageName, output)
     }
 
-    override fun hasRelaunchActivityIssues(adb: IDeviceAdb, logger: Logger): Boolean = adb.api >= 35
+    // The standalone runtime bundles the Quail 1 deployer, which does not have the pre-Meerkat Android 15 relaunch issue.
+    override fun hasRelaunchActivityIssues(adb: IDeviceAdb, logger: Logger): Boolean = false
     override fun launchAndroidTest(
         request: JuggDeployRunTaskRequest, data: JuggDeployData, launchResult: LaunchResult,
     ): LaunchResult? = null

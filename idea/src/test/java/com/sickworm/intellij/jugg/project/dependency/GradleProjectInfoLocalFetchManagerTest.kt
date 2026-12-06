@@ -3,25 +3,35 @@ package com.sickworm.intellij.jugg.project.dependency
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
+import com.sickworm.intellij.jugg.compiler.context.CompileEnvironmentSource
 import com.sickworm.intellij.jugg.compiler.context.ICompileEnvironmentSource
+import com.sickworm.intellij.jugg.compiler.isWindows
 import com.sickworm.intellij.jugg.deploy.FullBuildInfo
 import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
+import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.gradle.compile.BaseSshCommand
 import com.sickworm.intellij.jugg.gradle.compile.CmdExecutor
+import com.sickworm.intellij.jugg.project.runtime.IHostTaskExecutor
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
+import com.sickworm.intellij.jugg.server.JuggServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito.after
 import org.mockito.Mockito.timeout
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -81,7 +91,7 @@ class GradleProjectInfoLocalFetchManagerTest {
         doAnswer {
             updateAction = it.getArgument(1)
             null
-        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any())
+        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull())
         val manager = GradleProjectInfoLocalFetchManager(
             pathManager,
             mock<CompileContextManager>(),
@@ -122,7 +132,7 @@ class GradleProjectInfoLocalFetchManagerTest {
             updateAction!!.run()
             assertTrue(waitFinished.await(1, TimeUnit.SECONDS))
             assertTrue(waitResult.get())
-            verify(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), eq(false))
+            verify(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), eq(false), anyOrNull())
             verify(logger, never()).debug("finalCompileCommand: regular-invalid-command is not normal gradle command, can not update")
             verify(logger).debug("finalCompileCommand: remote-invalid-command is not normal gradle command, can not update")
         } finally {
@@ -189,7 +199,7 @@ class GradleProjectInfoLocalFetchManagerTest {
         doAnswer {
             updateAction = it.getArgument(1)
             null
-        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any())
+        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull())
         val manager = GradleProjectInfoLocalFetchManager(
             pathManager,
             mock<CompileContextManager>(),
@@ -232,7 +242,7 @@ class GradleProjectInfoLocalFetchManagerTest {
         doAnswer {
             updateAction = it.getArgument(1)
             null
-        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any())
+        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull())
         val manager = GradleProjectInfoLocalFetchManager(
             pathManager,
             mock<CompileContextManager>(),
@@ -257,6 +267,7 @@ class GradleProjectInfoLocalFetchManagerTest {
                 eq(true),
                 eq(true),
                 eq(false),
+                anyOrNull(),
             )
 
             updateAction!!.run()
@@ -294,6 +305,227 @@ class GradleProjectInfoLocalFetchManagerTest {
             assertFalse(manager.isIncrementalCompileAvailable)
         } finally {
             manager.close()
+        }
+    }
+
+    @Test
+    fun `disposed task runner does not latch rebuilding state or block waiters`() {
+        val pathManager = JuggPathManager(temporaryFolder.root)
+        val deployHistoryManager = mock<IDeployHistoryManager>()
+        whenever(deployHistoryManager.getFullBuildInfo()).thenReturn(
+            FullBuildInfo("./gradlew assembleDebug", BuildTarget.APP, 1L),
+        )
+        val taskRunnerManager = createRealTaskRunnerManager(pathManager, immediateHostTaskExecutor())
+        taskRunnerManager.dispose()
+        val manager = GradleProjectInfoLocalFetchManager(
+            pathManager,
+            mock<CompileContextManager>(),
+            taskRunnerManager,
+            mock<IDependencyChangeManager>(),
+            deployHistoryManager,
+            mock<ICompileEnvironmentSource>(),
+            mock<Logger>(),
+        )
+
+        val currentWaitFinished = CountDownLatch(1)
+        val remoteWaitFinished = CountDownLatch(1)
+        try {
+            manager.runUpdateIfNeeded(
+                isForce = true,
+                specificCompileCommand = "./gradlew assembleDebug",
+                shouldWaitForRemoteInit = true,
+            )
+
+            assertFalse(manager.isRebuildingMissingProjectInfo)
+            val currentWaiter = thread(isDaemon = true) {
+                manager.waitForCurrentUpdate()
+                currentWaitFinished.countDown()
+            }
+            val remoteWaiter = thread(isDaemon = true) {
+                manager.waitForRemoteInitUpdate()
+                remoteWaitFinished.countDown()
+            }
+            try {
+                assertTrue(currentWaitFinished.await(1, TimeUnit.SECONDS))
+                assertTrue(remoteWaitFinished.await(1, TimeUnit.SECONDS))
+            } finally {
+                manager.close()
+                currentWaiter.join(1_000)
+                remoteWaiter.join(1_000)
+            }
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun `task runner disposed after queueing does not latch rebuilding state or block waiters`() {
+        val pathManager = JuggPathManager(temporaryFolder.root)
+        val deployHistoryManager = mock<IDeployHistoryManager>()
+        whenever(deployHistoryManager.getFullBuildInfo()).thenReturn(
+            FullBuildInfo("./gradlew assembleDebug", BuildTarget.APP, 1L),
+        )
+        var queuedAction: Runnable? = null
+        val queuedExecutor = object : IHostTaskExecutor {
+            override val isOnEdt: Boolean = false
+            override fun submit(title: String, cancelText: String, showIndicator: Boolean, action: Runnable) {
+                queuedAction = action
+            }
+        }
+        val taskRunnerManager = createRealTaskRunnerManager(pathManager, queuedExecutor)
+        val manager = GradleProjectInfoLocalFetchManager(
+            pathManager,
+            mock<CompileContextManager>(),
+            taskRunnerManager,
+            mock<IDependencyChangeManager>(),
+            deployHistoryManager,
+            mock<ICompileEnvironmentSource>(),
+            mock<Logger>(),
+        )
+
+        val currentWaitFinished = CountDownLatch(1)
+        val remoteWaitFinished = CountDownLatch(1)
+        try {
+            manager.runUpdateIfNeeded(
+                isForce = true,
+                specificCompileCommand = "./gradlew assembleDebug",
+                shouldWaitForRemoteInit = true,
+            )
+            taskRunnerManager.dispose()
+            queuedAction!!.run()
+
+            assertFalse(manager.isRebuildingMissingProjectInfo)
+            val currentWaiter = thread(isDaemon = true) {
+                manager.waitForCurrentUpdate()
+                currentWaitFinished.countDown()
+            }
+            val remoteWaiter = thread(isDaemon = true) {
+                manager.waitForRemoteInitUpdate()
+                remoteWaitFinished.countDown()
+            }
+            try {
+                assertTrue(currentWaitFinished.await(1, TimeUnit.SECONDS))
+                assertTrue(remoteWaitFinished.await(1, TimeUnit.SECONDS))
+            } finally {
+                manager.close()
+                currentWaiter.join(1_000)
+                remoteWaiter.join(1_000)
+            }
+        } finally {
+            manager.close()
+            taskRunnerManager.dispose()
+        }
+    }
+
+    @Test
+    fun `close interrupts synchronous local fetch without blocking on update lock`() {
+        val projectDir = temporaryFolder.root
+        val pathManager = JuggPathManager(projectDir)
+        val markerFile = File(projectDir, "gradle_started.marker")
+        val pidFile = File(projectDir, "gradle.pid")
+        val compileCommand = if (isWindows) {
+            val script = File(projectDir, "gradlew.bat")
+            script.writeText(
+                """
+                @echo off
+                echo started > "${markerFile.absolutePath}"
+                ping -n 30 127.0.0.1 > nul
+                """.trimIndent(),
+            )
+            "gradlew.bat assembleDebug"
+        } else {
+            val script = File(projectDir, "gradlew")
+            script.writeText(
+                """
+                #!/bin/sh
+                echo $$ > "${pidFile.absolutePath}"
+                touch "${markerFile.absolutePath}"
+                exec sleep 30
+                """.trimIndent() + "\n",
+            )
+            assertTrue(script.setExecutable(true))
+            "./gradlew assembleDebug"
+        }
+
+        val deployHistoryManager = mock<IDeployHistoryManager>()
+        whenever(deployHistoryManager.getFullBuildInfo()).thenReturn(
+            FullBuildInfo(compileCommand, BuildTarget.APP, 1L),
+        )
+        val taskRunnerManager = createRealTaskRunnerManager(pathManager, immediateHostTaskExecutor())
+        val envSource = CompileEnvironmentSource(
+            androidHome = null,
+            compileEnv = System.getenv().map { (key, value) -> "$key=$value" },
+        )
+        val manager = GradleProjectInfoLocalFetchManager(
+            pathManager,
+            mock<CompileContextManager>(),
+            taskRunnerManager,
+            mock<IDependencyChangeManager>(),
+            deployHistoryManager,
+            envSource,
+            mock<Logger>(),
+        )
+
+        val updateFinished = CountDownLatch(1)
+        val updateThread = thread(isDaemon = true, name = "sync-local-fetch") {
+            try {
+                manager.runUpdateIfNeeded(isForce = true, specificCompileCommand = compileCommand)
+            } finally {
+                updateFinished.countDown()
+            }
+        }
+        val closeFinished = CountDownLatch(1)
+        var closeThread: Thread? = null
+        try {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!markerFile.exists() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
+            }
+            assertTrue(markerFile.exists(), "Expected fake gradlew script to start")
+
+            closeThread = thread(isDaemon = true, name = "close-local-fetch") {
+                try {
+                    manager.close()
+                } finally {
+                    closeFinished.countDown()
+                }
+            }
+            assertTrue(closeFinished.await(2, TimeUnit.SECONDS), "close() blocked on runUpdateIfNeeded monitor")
+            assertTrue(updateFinished.await(2, TimeUnit.SECONDS), "runUpdateIfNeeded did not stop after close()")
+            assertFalse(manager.isRebuildingMissingProjectInfo)
+        } finally {
+            if (updateThread.isAlive && pidFile.exists()) {
+                pidFile.readText().trim().toLongOrNull()?.let { pid ->
+                    ProcessHandle.of(pid).ifPresent { it.destroyForcibly() }
+                }
+            }
+            updateThread.join(2_000)
+            closeThread?.join(2_000)
+            manager.close()
+            taskRunnerManager.dispose()
+        }
+    }
+
+    private fun createRealTaskRunnerManager(
+        pathManager: JuggPathManager,
+        hostTaskExecutor: IHostTaskExecutor,
+    ): TaskRunnerManager {
+        return TaskRunnerManager(
+            logger = mock<Logger>(),
+            deployStateManager = mock<IDeployStateManager>(),
+            juggServer = mock<JuggServer>(),
+            hostTaskExecutor = hostTaskExecutor,
+            pathManager = pathManager,
+            runtimeType = "standalone",
+            runtimeVersion = "test",
+            coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        )
+    }
+
+    private fun immediateHostTaskExecutor(): IHostTaskExecutor = object : IHostTaskExecutor {
+        override val isOnEdt: Boolean = false
+        override fun submit(title: String, cancelText: String, showIndicator: Boolean, action: Runnable) {
+            action.run()
         }
     }
 }

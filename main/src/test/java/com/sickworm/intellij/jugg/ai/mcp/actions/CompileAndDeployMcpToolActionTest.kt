@@ -10,6 +10,7 @@ import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
 import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
+import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
@@ -23,6 +24,7 @@ import org.junit.After
 import org.junit.Assert
 import org.junit.Before
 import org.junit.Test
+import org.mockito.Mockito
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -371,6 +373,56 @@ class CompileAndDeployMcpToolActionTest {
         Assert.assertEquals("2000-01-01 00:00:00", registry.getTimestamp(projectDir))
     }
 
+    @Test
+    fun testDeployWithoutSerialUpdatesResolvedDeviceDeployTimestamps() {
+        val projectDir = "/fake/project/no-serial-deploy-updates-device-timestamps"
+        val staleTimestamp = "01-01 00:00:00.000"
+        val registry = LastDeployTimestampRegistry.INSTANCE
+        registry.setTimestamp(projectDir, staleTimestamp, "device-A")
+        registry.setTimestamp(projectDir, staleTimestamp, "device-B")
+        registry.setTimestamp(projectDir, staleTimestamp, "unselected-device")
+
+        val deviceA = Mockito.mock(IDevice::class.java).also {
+            Mockito.`when`(it.serialNumber).thenReturn("device-A")
+        }
+        val deviceB = Mockito.mock(IDevice::class.java).also {
+            Mockito.`when`(it.serialNumber).thenReturn("device-B")
+        }
+        val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(deployTargetManager.getTargetDevices(null)).thenReturn(listOf(deviceA, deviceB))
+
+        val runtime = runtimeWithRunner(
+            runFirstConfiguration = {
+                JuggRunInvocationResult(
+                    isSuccess = true,
+                    runResult = RunResult(
+                        isGradleCompile = false,
+                        isCompileSuccess = true,
+                        isDeploySuccess = true,
+                        isCancel = false,
+                    ),
+                )
+            },
+            projectDir = projectDir,
+            deployTargetManagerProvider = { deployTargetManager },
+        )
+
+        val result = CompileAndDeployMcpToolAction().execute(
+            mapOf("projectDir" to projectDir),
+            runtime,
+        )
+
+        Assert.assertEquals(McpToolStatus.OK, result.status)
+        Assert.assertNotNull(registry.getTimestamp(projectDir, null))
+        val updatedA = registry.getTimestamp(projectDir, "device-A")
+        val updatedB = registry.getTimestamp(projectDir, "device-B")
+        Assert.assertNotNull(updatedA)
+        Assert.assertNotEquals(staleTimestamp, updatedA)
+        Assert.assertNotNull(updatedB)
+        Assert.assertNotEquals(staleTimestamp, updatedB)
+        Assert.assertEquals(staleTimestamp, registry.getTimestamp(projectDir, "unselected-device"))
+    }
+
     private fun runtimeWithResult(
         result: JuggRunInvocationResult,
         projectDir: String = "/fake/project",
@@ -385,6 +437,9 @@ class CompileAndDeployMcpToolActionTest {
         runFirstConfiguration: () -> JuggRunInvocationResult,
         isAppReadyProvider: () -> Boolean = { true },
         projectDir: String = "/fake/project",
+        deployTargetManagerProvider: () -> IDeployTargetManager = {
+            throw UnsupportedOperationException("not used in this test")
+        },
     ): IMcpRuntime {
         return object : com.sickworm.intellij.jugg.ai.mcp.TestMcpRuntime() {
             override val logger: com.intellij.openapi.diagnostic.Logger
@@ -392,7 +447,7 @@ class CompileAndDeployMcpToolActionTest {
             override val projectDir: String = projectDir
 
             override val deployTargetManager: IDeployTargetManager
-                get() = throw UnsupportedOperationException("not used in this test")
+                get() = deployTargetManagerProvider()
 
             override val forceGradleCompileHelper: ForceGradleCompileHelper = object : ForceGradleCompileHelper() {
                 override fun executeGradleCompile(autoConfirm: Boolean, useCleanAndReinstall: Boolean) {

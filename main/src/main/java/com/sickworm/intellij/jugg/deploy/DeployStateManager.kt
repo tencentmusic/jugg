@@ -157,7 +157,7 @@ class DeployStateManager(
             )
             hostState.state != IdeDeployState.State.OK -> JuggDeployState(
                 JuggDeployState.State.READY_INCREMENTAL_COMPILE,
-                hostState.message,
+                if (device == null) deployTargetManager.getSelectedDeviceUnavailableReason() ?: hostState.message else hostState.message,
                 hostState,
             )
             else -> JuggDeployState.READY
