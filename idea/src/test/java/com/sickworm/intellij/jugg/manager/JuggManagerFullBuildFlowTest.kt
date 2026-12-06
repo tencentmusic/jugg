@@ -51,6 +51,12 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.SwingUtilities
 
 class JuggManagerFullBuildFlowTest {
 
@@ -96,10 +102,92 @@ class JuggManagerFullBuildFlowTest {
         manager.dispose()
     }
 
+    @Test
+    fun applyFileSelection_returnsFalseWithoutBlockingEdtWhileProjectWriteLockIsHeld() {
+        val files = mock<DeployFileManager>()
+        val source = temporaryFolder.newFile("Main.kt")
+        val changed = com.sickworm.intellij.jugg.project.change.ChangedFile(
+            com.sickworm.intellij.jugg.compiler.CompileFile.Type.Kotlin, source, temporaryFolder.root,
+            com.sickworm.intellij.jugg.project.info.ModuleInfo.virtualModule)
+        val contextManager = mock<CompileContextManager>()
+        whenever(contextManager.compileContext).thenReturn(mock<ICompileContext>())
+        val taskRunnerManager = com.sickworm.intellij.jugg.createTestTaskRunnerManager(
+            JuggPathManager(temporaryFolder.root))
+        val manager = fileSelectionManager(files, contextManager, mock(), taskRunnerManager)
+        val lockAcquired = CountDownLatch(1)
+        val invokeOnEdtRequested = CountDownLatch(1)
+        val invokeOnEdtDone = CountDownLatch(1)
+        val releaseLock = CountDownLatch(1)
+        val runInvokeOnEdt = AtomicBoolean(false)
+        val edtInvokeCompleted = AtomicBoolean(false)
+        val lockHolder = Thread {
+            taskRunnerManager.runProjectWriteLocked("Run Jugg") {
+                lockAcquired.countDown()
+                if (invokeOnEdtRequested.await(5, TimeUnit.SECONDS) && runInvokeOnEdt.get()) {
+                    SwingUtilities.invokeAndWait { edtInvokeCompleted.set(true) }
+                    invokeOnEdtDone.countDown()
+                }
+                releaseLock.await(5, TimeUnit.SECONDS)
+            }
+        }
+        try {
+            lockHolder.start()
+            kotlin.test.assertTrue(
+                lockAcquired.await(2, TimeUnit.SECONDS),
+                "Background task did not acquire project write lock",
+            )
+
+            val selectionResult = CompletableFuture<Boolean>()
+            SwingUtilities.invokeLater {
+                try {
+                    selectionResult.complete(manager.applyFileSelection(listOf(changed), emptySet()))
+                } catch (t: Throwable) {
+                    selectionResult.completeExceptionally(t)
+                }
+            }
+
+            val appliedWhileLocked = try {
+                selectionResult.get(2, TimeUnit.SECONDS)
+            } catch (e: TimeoutException) {
+                kotlin.test.fail(
+                    "applyFileSelection blocked the EDT while the project write lock was held",
+                    e,
+                )
+            }
+            kotlin.test.assertFalse(appliedWhileLocked)
+            verify(files, never()).applyFileSelection(any(), any())
+
+            // Verify a background task holding the project write lock can still invokeAndWait on EDT
+            // without AB-BA deadlock while FileChangeManagerDialog confirmation is rejected.
+            runInvokeOnEdt.set(true)
+            invokeOnEdtRequested.countDown()
+            kotlin.test.assertTrue(
+                invokeOnEdtDone.await(2, TimeUnit.SECONDS),
+                "Background task holding project write lock deadlocked waiting for EDT",
+            )
+            kotlin.test.assertTrue(edtInvokeCompleted.get())
+
+            releaseLock.countDown()
+            lockHolder.join(5_000)
+            kotlin.test.assertFalse(lockHolder.isAlive, "Background lock holder did not finish")
+
+            kotlin.test.assertTrue(manager.applyFileSelection(listOf(changed), setOf(source.absolutePath)))
+            verify(files).applyFileSelection(listOf(changed), setOf(source.absolutePath))
+        } finally {
+            invokeOnEdtRequested.countDown()
+            releaseLock.countDown()
+            lockHolder.join(5_000)
+            SwingUtilities.invokeAndWait {}
+            manager.dispose()
+        }
+    }
+
     private fun fileSelectionManager(
         files: DeployFileManager,
         contextManager: CompileContextManager,
         compilerHelper: JuggCompilerHelper,
+        taskRunnerManager: TaskRunnerManager = com.sickworm.intellij.jugg.createTestTaskRunnerManager(
+            JuggPathManager(temporaryFolder.root)),
     ): JuggManager {
         val project = mock<Project>()
         whenever(project.basePath).thenReturn(temporaryFolder.root.absolutePath)
@@ -113,8 +201,7 @@ class JuggManagerFullBuildFlowTest {
             fileChangeManager = mock(), runManager = mock(),
             fileChangesHandler = mock(), fileChangesDetector = mock(),
             deployHistoryManager = mock(), deployTargetManager = mock(),
-            deployStateManager = mock(), taskRunnerManager = com.sickworm.intellij.jugg.createTestTaskRunnerManager(
-                JuggPathManager(temporaryFolder.root)),
+            deployStateManager = mock(), taskRunnerManager = taskRunnerManager,
             customCompilerManager = mock(), deployFileManager = files,
             compileContextManager = contextManager, juggRunningTaskStatusManager = mock(),
             dependencyChangeManager = mock(), gradleProjectInfoLocalFetchManager = mock(),

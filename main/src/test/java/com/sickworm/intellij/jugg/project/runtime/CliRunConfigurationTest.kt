@@ -1,7 +1,9 @@
 package com.sickworm.intellij.jugg.project.runtime
 
 import com.google.gson.JsonParser
+import com.sickworm.intellij.jugg.JuggException
 import com.sickworm.intellij.jugg.compiler.BuildTarget
+import com.sickworm.intellij.jugg.ide.bean.getDefaultRemoteSyncExcludePatterns
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
@@ -10,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -273,6 +276,108 @@ class CliRunConfigurationTest {
 
         assertEquals("legacy/**", loaded.remoteSyncExcludePatterns)
         assertFalse(loaded.isRemoteSyncExcludePatternsCustomized)
+    }
+
+    @Test
+    fun `customized remote sync exclude patterns parse newlines commas comments and normalize separators`() {
+        val pathManager = JuggPathManager(temporaryFolder.newFolder("exclude_patterns_multiline"))
+        val shared = configuration(id = "014f6d67-28c7-4a25-bd8d-7bd467cb9a84", moduleName = "app", variant = "debug")
+            .copy(
+                remoteSyncExcludePatterns = "# comment line\nlocal-temp\\cache/**\r\n**/*.keystore, build-cache/; # ignored\n  logs/**  ",
+                isRemoteSyncExcludePatternsCustomized = true,
+            )
+
+        val options = shared.toCompileOptions(pathManager)
+
+        assertEquals(
+            listOf("local-temp/cache/**", "**/*.keystore", "build-cache/", "logs/**"),
+            options.remoteSyncExcludePatterns,
+        )
+        assertTrue(options.isRemoteSyncExcludePatternsCustomized)
+    }
+
+    @Test
+    fun `customized remote sync exclude patterns reject unsafe entries and ignore them when uncustomized`() {
+        val pathManager = JuggPathManager(temporaryFolder.newFolder("exclude_patterns_unsafe"))
+        val base = configuration(id = "2d257e92-3d76-4c41-a792-93ac08a6d73f", moduleName = "app", variant = "debug")
+
+        listOf("../shared/**", "foo'bar", "foo\"bar", "C:/temp/**").forEach { unsafePattern ->
+            val customized = base.copy(
+                remoteSyncExcludePatterns = unsafePattern,
+                isRemoteSyncExcludePatternsCustomized = true,
+            )
+            assertThrows(JuggException::class.java) {
+                customized.toCompileOptions(pathManager)
+            }
+        }
+
+        val uncustomized = base.copy(
+            remoteSyncExcludePatterns = "../ignored-when-default/**",
+            isRemoteSyncExcludePatternsCustomized = false,
+        )
+        val options = uncustomized.toCompileOptions(pathManager)
+        assertTrue(options.remoteSyncExcludePatterns.isEmpty())
+        assertEquals(getDefaultRemoteSyncExcludePatterns(), options.effectiveRemoteSyncExcludePatterns)
+    }
+
+    @Test
+    fun `custom apk install and sign scripts round trip through json and compile options`() {
+        val pathManager = JuggPathManager(temporaryFolder.newFolder("custom_apk_scripts_round_trip"))
+        val projectInfo = projectInfo(applicationModule(pathManager.projectDir, "app", "debug"))
+        val store = CliRunConfigurationStore(pathManager)
+        val base = configuration(id = "014f6d67-28c7-4a25-bd8d-7bd467cb9a84", moduleName = "app", variant = "debug")
+        val compileOptions = base.toCompileOptions(pathManager).copy(
+            enableCustomApkInstallScript = true,
+            customApkInstallScript = "./scripts/install_system_apk.sh",
+            enableCustomApkSignScript = true,
+            customApkSignScript = "./scripts/sign_apk.sh",
+        )
+
+        val persisted = CliRunConfigurationGenerator.fromCompileOptions(base, compileOptions, projectInfo, generatedAt = 25L)
+        store.save(persisted)
+        val loaded = store.load(persisted.id)!!
+        val restored = loaded.toCompileOptions(pathManager)
+
+        assertTrue(restored.enableCustomApkInstallScript)
+        assertEquals("./scripts/install_system_apk.sh", restored.customApkInstallScript)
+        assertTrue(restored.enableCustomApkSignScript)
+        assertEquals("./scripts/sign_apk.sh", restored.customApkSignScript)
+        assertFalse(loaded.toString().contains("./scripts/install_system_apk.sh"))
+        assertFalse(loaded.toString().contains("./scripts/sign_apk.sh"))
+        assertFalse(restored.toSafeString().contains("./scripts/install_system_apk.sh"))
+        assertFalse(restored.toSafeString().contains("./scripts/sign_apk.sh"))
+    }
+
+    @Test
+    fun `schema version 1 json without custom apk script fields deserializes with safe defaults`() {
+        val pathManager = JuggPathManager(temporaryFolder.newFolder("legacy_custom_scripts_json"))
+        val store = CliRunConfigurationStore(pathManager)
+        val id = "014f6d67-28c7-4a25-bd8d-7bd467cb9a84"
+        val legacyJson = JsonParser.parseString(
+            CliRunConfigurationSerializer().serialize(
+                configuration(id = id, moduleName = "app", variant = "debug").copy(isRemoteCompile = false),
+            ),
+        ).asJsonObject.apply {
+            remove("enableCustomApkInstallScript")
+            remove("customApkInstallScript")
+            remove("enableCustomApkSignScript")
+            remove("customApkSignScript")
+        }.toString()
+        pathManager.runConfigurationsDir.mkdirs()
+        File(pathManager.runConfigurationsDir, "$id.json").writeText(legacyJson)
+
+        val loaded = store.load(id)!!
+        assertFalse(loaded.enableCustomApkInstallScript)
+        assertEquals("", loaded.customApkInstallScript)
+        assertFalse(loaded.enableCustomApkSignScript)
+        assertEquals("", loaded.customApkSignScript)
+        val options = loaded.toCompileOptions(pathManager)
+
+        assertFalse(options.enableCustomApkInstallScript)
+        assertEquals("", options.customApkInstallScript)
+        assertFalse(options.enableCustomApkSignScript)
+        assertEquals("", options.customApkSignScript)
+        options.checkConfig()
     }
 
     @Test
