@@ -2,8 +2,11 @@ package com.sickworm.intellij.jugg.ai.mcp
 
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonSerializer
 import com.google.gson.JsonSyntaxException
+import com.sickworm.intellij.jugg.ai.mcp.actions.McpToolActionRegistry
 import com.sickworm.intellij.jugg.logger.JuggLogger
 import com.sickworm.intellij.jugg.platform.PlatformApi
 import com.sun.net.httpserver.HttpExchange
@@ -46,7 +49,27 @@ object McpLocalServer {
     @Volatile
     private var externalActivityListener: () -> Unit = {}
     private val gson = Gson()
-    private val settingsGson = GsonBuilder().serializeNulls().create()
+    // Preserve explicit JSON null values inside settings payloads while omitting absent JSON-RPC envelope members.
+    private val settingsGson = GsonBuilder()
+        .serializeNulls()
+        .registerTypeAdapter(
+            McpJsonRpcResponse::class.java,
+            JsonSerializer<McpJsonRpcResponse> { src, _, context ->
+                JsonObject().apply {
+                    addProperty("jsonrpc", src.jsonrpc)
+                    if (src.id != null) {
+                        add("id", context.serialize(src.id))
+                    }
+                    if (src.result != null) {
+                        add("result", context.serialize(src.result))
+                    }
+                    if (src.error != null) {
+                        add("error", context.serialize(src.error))
+                    }
+                }
+            },
+        )
+        .create()
 
     private val logger = JuggLogger.getGlobalLogger("McpLocalServer")
 
@@ -315,11 +338,13 @@ object McpLocalServer {
                 }
 
                 val response = PlatformApi.invokeMcp(request)
+                val isSettingsToolCall = request.method == McpJsonRpc.Method.ToolsCall &&
+                    (request.params as? Map<*, *>)?.get("name") == McpToolActionRegistry.ToolNames.SETTINGS
                 sendJsonResponse(
                     exchange,
                     200,
                     response,
-                    includeNulls = (request.params as? Map<*, *>)?.get("name") == "settings",
+                    includeNulls = isSettingsToolCall && response.error == null,
                     allowedOrigin = allowedOrigin,
                 )
             } catch (e: JsonSyntaxException) {

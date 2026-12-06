@@ -72,7 +72,11 @@ class StandaloneRuntimeTest {
             connection.setRequestProperty("Content-Type", "application/json")
             connection.outputStream.use { it.write("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"settings","arguments":{"action":"list"}}}""".toByteArray()) }
             val response = connection.inputStream.use { com.google.gson.JsonParser.parseReader(it.reader()).asJsonObject }
-            val data = response.getAsJsonObject("result").getAsJsonObject("structuredContent").getAsJsonObject("data")
+            assertTrue(response.has("result"))
+            assertFalse(response.has("error"))
+            val structuredContent = response.getAsJsonObject("result").getAsJsonObject("structuredContent")
+            assertFalse(structuredContent.has("errorCode"))
+            val data = structuredContent.getAsJsonObject("data")
             val server = data.getAsJsonArray("items").first { it.asJsonObject["key"].asString == "serverUrl" }.asJsonObject
             assertTrue(server.has("value"))
             assertTrue(server["value"].isJsonNull)
