@@ -488,6 +488,7 @@ class LayoutDumpMcpToolActionTest {
         shellOutputs: Map<String, String> = emptyMap(),
     ): SetupResult {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val adb = FakeDeviceAdb(shellOutputs)
         PlatformApi.impl = FakePlatformApi()
 

@@ -22,13 +22,13 @@ class DeviceSelectionResolver {
             deployTargetManager.getSelectedDevices()
         } catch (e: Exception) {
             return DeviceSelectionResult.NoDevice(e.message ?: "Selected device is not online.")
-        }
+        }.filter { it.isOnline }
         if (selectedDevices.isEmpty()) {
             deployTargetManager.getSelectedDeviceUnavailableReason()?.let { reason ->
                 return DeviceSelectionResult.NoDevice(reason)
             }
         }
-        val connectedDevices = deployTargetManager.getConnectedDevices()
+        val connectedDevices = deployTargetManager.getConnectedDevices().filter { it.isOnline }
 
         if (selectedDevices.size > 1) {
             return DeviceSelectionResult.MultipleDevices(multipleDevicesMessage(selectedDevices))
