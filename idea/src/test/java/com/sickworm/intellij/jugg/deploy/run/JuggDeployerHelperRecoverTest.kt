@@ -21,6 +21,8 @@ import org.junit.Assert.assertEquals
 import org.junit.BeforeClass
 import org.junit.Test
 import org.mockito.Mockito
+import org.mockito.kotlin.any
+import org.mockito.kotlin.eq
 import java.io.IOException
 
 class JuggDeployerHelperRecoverTest {
@@ -626,6 +628,49 @@ class JuggDeployerHelperRecoverTest {
         Mockito.verify(deployStateManager, Mockito.never()).updateDeployState()
     }
 
+    @Test
+    fun `recoverDeployState should skip clearAppData when history requires clean reinstall and app is not installed`() {
+        val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.serialNumber).thenReturn("device-1")
+        val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(deployTargetManager.isAppInstalled(device)).thenReturn(false)
+        Mockito.`when`(deployTargetManager.getPackageName()).thenReturn("com.example.app")
+        Mockito.`when`(deployTargetManager.getApks()).thenReturn(emptyList())
+
+        val deployHistoryManager = Mockito.mock(IDeployHistoryManager::class.java)
+        Mockito.`when`(deployHistoryManager.isCleanAndReinstall).thenReturn(true)
+
+        val deployFileManager = Mockito.mock(DeployFileManager::class.java)
+        val environment = Mockito.spy(TestDeployEnvironment(isDirectOverlayEnabled = true))
+        Mockito.doThrow(IllegalStateException("Standalone clear app data failed for com.example.app: Failed"))
+            .`when`(environment).clearAppData(eq(device), eq("com.example.app"), any())
+
+        val recoverHost = RecordingRecoverHost()
+        val recover = DeployStateRecover(
+            deployTargetManager = deployTargetManager,
+            deployFileManager = deployFileManager,
+            deployHistoryManager = deployHistoryManager,
+            deployStateManager = Mockito.mock(DeployStateManager::class.java),
+            deployRunHost = recoverHost,
+            deploymentService = Mockito.mock(IJuggDeploymentService::class.java),
+            environment = environment,
+            logger = TestGlobal.getLogger(),
+        )
+
+        val result = recover.recoverDeployState(
+            device = device,
+            progress = null,
+            isNeedDryDeployFirst = true,
+            isSkipExceptOverlayCheck = false,
+            compileUiHandler = CompileUiHandler.DEFAULT,
+            isCleanReinstall = false,
+        )
+
+        assertEquals(true to true, result)
+        assertEquals(1, recoverHost.recoverInvokeCount)
+        Mockito.verify(environment, Mockito.never()).clearAppData(any(), any(), any())
+        Mockito.verify(deployFileManager).resetAfterReinstall(false)
+    }
     private fun createDeployStateRecover(
         deployTargetManager: IDeployTargetManager = Mockito.mock(IDeployTargetManager::class.java),
         deployFileManager: DeployFileManager = Mockito.mock(DeployFileManager::class.java),

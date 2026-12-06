@@ -49,11 +49,8 @@ open class DeployStateRecover(
             "Deploy state not match, start reinstalling app..."
         }
 
-        if (isCleanReinstall) {
+        if (isCleanAndReinstall) {
             clearInstalledAppData(device, progress)
-        } else if (isCleanAndReinstall) {
-            progress?.update("Cleaning app...")
-            environment.clearAppData(device, deployTargetManager.getPackageName(), logger)
         }
 
         // dry deploy first, if success, no need to reinstall and recover

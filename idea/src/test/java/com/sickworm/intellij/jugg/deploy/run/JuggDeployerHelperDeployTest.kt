@@ -824,6 +824,70 @@ class JuggDeployerHelperDeployTest {
             failFirstReplay = true)
     }
 
+    @Test
+    fun `history clean reinstall skips clearAppData and clears flag when app is not installed`() {
+        val device = device(apiLevel = 30)
+        val apk = apkInfo("/tmp/jugg-deploy-test/app.apk")
+        val targets = readyTargetManager(apk)
+        Mockito.`when`(targets.getPackageName()).thenReturn(apk.applicationId)
+        Mockito.`when`(targets.isAppInstalled(device)).thenReturn(false)
+        val notReady = JuggDeployState(
+            JuggDeployState.State.READY_INCREMENTAL_COMPILE,
+            "App not installed",
+            IdeDeployState(IdeDeployState.State.NO_DEPLOYABLE_APP, "App not installed"),
+        )
+        val stateManager = Mockito.mock(DeployStateManager::class.java).also {
+            Mockito.`when`(it.updateDeployState(device)).thenReturn(notReady)
+            Mockito.`when`(it.getDeployState(device)).thenReturn(notReady)
+        }
+        val historyManager = object : IDeployHistoryManager by com.sickworm.intellij.jugg.deploy.run.deployflow.DeployFlowTestHistoryManager() {
+            override var lastDeployOverlayIds: Map<String, String> = mapOf(apk.applicationId to "cleanAndReinstall")
+            override var isCleanAndReinstall: Boolean
+                get() = lastDeployOverlayIds.any { it.value == "cleanAndReinstall" }
+                set(value) {
+                    require(value) { "isCleanAndReinstall can only be set to true" }
+                    lastDeployOverlayIds = lastDeployOverlayIds.mapValues { "cleanAndReinstall" }
+                }
+        }
+        val files = Mockito.mock(DeployFileManager::class.java)
+        Mockito.`when`(files.getDeployData(Mockito.anyBoolean(), Mockito.anyBoolean()))
+            .thenReturn(hotReloadDeployData(apk, "HistoryCleanReinstallUninstalledTarget"))
+        val dependencies = Mockito.mock(IDependencyChangeManager::class.java)
+        Mockito.`when`(dependencies.getRemovedLibraryFiles()).thenReturn(emptyList())
+        val adb = Mockito.mock(IDeviceAdb::class.java)
+        whenever(adb.execAdbShellScript(any())).thenReturn("")
+        val environment = Mockito.spy(TestDeployEnvironment(adb = adb, isDirectOverlayEnabled = true))
+        Mockito.doThrow(IllegalStateException("Standalone clear app data failed for ${apk.applicationId}: Failed"))
+            .`when`(environment).clearAppData(eq(device), eq(apk.applicationId), any())
+        val steps = mutableListOf<String>()
+        val executor = object : IJuggDeployRunTaskExecutor {
+            override fun execute(request: JuggDeployRunTaskRequest): LaunchResult {
+                steps.add(when {
+                    request.data.isInstall -> "install"
+                    request.data.isRecoverReplayAfterReinstall -> "replay"
+                    else -> "unexpected deploy"
+                })
+                return LaunchResult(true, 0, null, mapOf(apk.applicationId to "fresh-overlay"))
+            }
+        }
+
+        val result = createHelper(
+            deployTargetManager = targets,
+            deployStateManager = stateManager,
+            deployFileManager = files,
+            dependencyChangeManager = dependencies,
+            deployHistoryManager = historyManager,
+            environment = environment,
+            deployRunTaskExecutor = executor,
+        ).deploy(DeployOptions(device = device, isLastDevice = true, isInstall = false, isCleanReinstall = false))
+
+        assertTrue(result.failedReason, result.isSuccess)
+        assertEquals(listOf("install", "replay"), steps)
+        assertFalse(historyManager.isCleanAndReinstall)
+        assertEquals(mapOf(apk.applicationId to "fresh-overlay"), historyManager.lastDeployOverlayIds)
+        Mockito.verify(environment, Mockito.never()).clearAppData(any(), any(), any())
+    }
+
     private fun assertCleanReinstall(
         isInstall: Boolean, expectedTasks: List<String>, failFirstReplay: Boolean = false,
     ) {
