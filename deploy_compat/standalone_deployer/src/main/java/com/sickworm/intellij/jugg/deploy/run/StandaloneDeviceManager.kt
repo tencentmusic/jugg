@@ -140,16 +140,35 @@ class StandaloneDeviceManager(adbFile: File) : AutoCloseable {
         @Synchronized
         private fun acquireBridge(adbFile: File): Pair<AndroidDebugBridge, String> {
             AndroidDebugBridge.initIfNeeded(false)
+            val createdHere = connection == null
             val current = connection ?: adbFile.absolutePath.let { path ->
                 val bridge = checkNotNull(AndroidDebugBridge.createBridge(path, false)) {
                     "Could not start ADB bridge using $path."
                 }
-                (bridge to path).also { connection = it }
+                bridge to path
             }
-            val bridge = current.first
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-            while (!bridge.hasInitialDeviceList() && System.nanoTime() < deadline) Thread.sleep(50)
-            check(bridge.hasInitialDeviceList()) { "ADB initial device list did not become ready within 10 seconds." }
+            try {
+                val bridge = current.first
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (!bridge.hasInitialDeviceList() && System.nanoTime() - deadline < 0) Thread.sleep(50)
+                check(bridge.hasInitialDeviceList()) { "ADB initial device list did not become ready within 10 seconds." }
+            } catch (failure: Throwable) {
+                if (createdHere) {
+                    // Use terminate() instead of disconnectBridge() to avoid invoking global `adb kill-server`
+                    // without a timeout while still stopping DeviceMonitor/MonitorThread and resetting ddmlib state.
+                    runCatching { AndroidDebugBridge.terminate() }
+                        .exceptionOrNull()
+                        ?.let(failure::addSuppressed)
+                }
+                // Restore interrupt status after cleanup so terminate() joins ddmlib threads without an early interrupt.
+                if (failure is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                throw failure
+            }
+            if (createdHere) {
+                connection = current
+            }
             referenceCount++
             return current
         }
