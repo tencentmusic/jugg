@@ -96,6 +96,26 @@ class RuntimeOwnerSwitchTest {
         assertNull(ideaManager.consumeRuntimeOwnerChange())
     }
 
+    @Test
+    fun `project write locked without owner claim preserves existing runtime owner`() {
+        val pathManager = JuggPathManager(temporaryFolder.newFolder("project"))
+        val ideaManager = createManager(pathManager, "idea", "4.0")
+        val standaloneManager = createManager(pathManager, "standalone", "4.0")
+
+        standaloneManager.runProjectWriteLocked("initialize standalone") {}
+        var executed = false
+        ideaManager.runProjectWriteLocked("Read deployment cache state", claimRuntimeOwner = false) {
+            executed = true
+        }
+
+        assertTrue(executed)
+        assertEquals("standalone", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+        assertNull(ideaManager.consumeRuntimeOwnerChange())
+
+        standaloneManager.runProjectWriteLocked("next standalone run") {}
+        assertNull(standaloneManager.consumeRuntimeOwnerChange())
+    }
+
     private fun createManager(pathManager: JuggPathManager, runtimeType: String, runtimeVersion: String): TaskRunnerManager {
         return TaskRunnerManager(
             logger = mock<Logger>(),
