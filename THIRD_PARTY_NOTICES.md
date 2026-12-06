@@ -110,7 +110,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://repo1.maven.org/maven2/net/sf/kxml/kxml2/2.3.0/kxml2-2.3.0.pom
 - Download/source: https://repo1.maven.org/maven2/net/sf/kxml/kxml2/2.3.0/kxml2-2.3.0.jar
 - Modified by Jugg: No
-- Notes: Embedded in R8 8.4.21 as an Android Tools dependency; org.kxml2 code is subject to BSD-style terms, while the org.xmlpull.v1 API is public domain.
+- Notes: Embedded in R8 8.4.21 as an Android Tools dependency and distributed as a separate JAR in the standalone runtime bundle as a transitive dependency of Android Tools sdklib; org.kxml2 code is subject to BSD-style terms, while the org.xmlpull.v1 API is public domain.
 
 ## 13. Android JVMTI Apply Changes / Slicer source N/A
 
@@ -200,7 +200,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://dl.google.com/dl/android/maven2/com/android/tools/annotations/30.4.2/annotations-30.4.2.pom
 - Download/source: https://dl.google.com/dl/android/maven2/com/android/tools/annotations/30.4.2/annotations-30.4.2.jar
 - Modified by Jugg: No
-- Notes: Distributed in the cmd_line standalone distribution as a transitive dependency of Data Binding 7.4.2; coexists with Android Tools Annotations 31.7.3 in the plugin distribution.
+- Notes: Distributed with the plugin as a transitive dependency of Data Binding 7.4.2; the standalone runtime resolves Android Tools Annotations 31.3.2.
 
 ## 23. Android Tools Annotations 31.7.3
 
@@ -209,7 +209,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://dl.google.com/dl/android/maven2/com/android/tools/annotations/31.7.3/annotations-31.7.3.pom
 - Download/source: https://dl.google.com/dl/android/maven2/com/android/tools/annotations/31.7.3/annotations-31.7.3.jar
 - Modified by Jugg: No
-- Notes: Distributed with the plugin as a separate JAR dependency of the Android toolchain.
+- Notes: Not distributed in the current plugin or standalone release; replaced by 30.4.2 in the plugin and 31.3.2 in the standalone runtime.
 
 ## 24. Android Tools libraries 31.2.0-rc01
 
@@ -254,7 +254,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://github.com/apache/commons-io/blob/rel/commons-io-2.13.0/LICENSE.txt
 - Download/source: https://repo1.maven.org/maven2/commons-io/commons-io/2.13.0/commons-io-2.13.0.jar
 - Modified by Jugg: No
-- Notes: Distributed with the plugin as a separate JAR direct dependency.
+- Notes: Not distributed in the current plugin or standalone release; Data Binding 7.4.2 resolves Commons IO 2.4.
 
 ## 29. Apache Commons IO 2.4
 
@@ -263,7 +263,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://repo1.maven.org/maven2/commons-io/commons-io/2.4/commons-io-2.4.pom
 - Download/source: https://repo1.maven.org/maven2/commons-io/commons-io/2.4/commons-io-2.4.jar
 - Modified by Jugg: No
-- Notes: Distributed in the cmd_line standalone distribution as a transitive dependency of Data Binding 7.4.2; coexists with Commons IO 2.13.0 in the plugin distribution.
+- Notes: Distributed with the plugin and standalone runtime bundle as a transitive dependency of Data Binding 7.4.2.
 
 ## 30. Apache Commons Logging 1.2
 
@@ -272,7 +272,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://repo1.maven.org/maven2/commons-logging/commons-logging/1.2/commons-logging-1.2.pom
 - Download/source: https://repo1.maven.org/maven2/commons-logging/commons-logging/1.2/commons-logging-1.2.jar
 - Modified by Jugg: No
-- Notes: Embedded in R8 8.4.21 and distributed with the R8 JAR.
+- Notes: Embedded in R8 8.4.21 and distributed as a separate JAR in the standalone runtime bundle as a transitive dependency of Apache HttpClient.
 
 ## 31. Apache HttpClient / HttpMime 4.5.6
 
@@ -281,7 +281,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://repo1.maven.org/maven2/org/apache/httpcomponents/httpclient/4.5.6/httpclient-4.5.6.pom
 - Download/source: https://repo1.maven.org/maven2/org/apache/httpcomponents/httpclient/4.5.6/httpclient-4.5.6.jar
 - Modified by Jugg: No
-- Notes: Embedded in R8 8.4.21 and distributed with the R8 JAR.
+- Notes: Embedded in R8 8.4.21 and distributed as separate httpclient and httpmime JARs in the standalone runtime bundle as transitive dependencies of Android Tools sdklib.
 
 ## 32. Apache HttpCore 4.4.16
 
@@ -344,7 +344,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.3.4/error_prone_annotations-2.3.4.pom
 - Download/source: https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.3.4/error_prone_annotations-2.3.4.jar
 - Modified by Jugg: No
-- Notes: Distributed in the cmd_line standalone distribution as a transitive dependency of Guava 30.1-jre; coexists with Error Prone Annotations 2.18.0 embedded in R8.
+- Notes: Not distributed in the current standalone release; replaced by Error Prone Annotations 2.36.0 with Guava 33.4.8-jre.
 
 ## 39. Fast Infoset 1.2.16
 
@@ -389,7 +389,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://repo1.maven.org/maven2/com/google/guava/guava/30.1-jre/guava-30.1-jre.pom
 - Download/source: https://repo1.maven.org/maven2/com/google/guava/guava/30.1-jre/guava-30.1-jre.jar
 - Modified by Jugg: No
-- Notes: Distributed in the cmd_line standalone distribution as a transitive dependency of Data Binding 7.4.2; coexists with other Guava versions embedded in R8 and Kotlin compiler.
+- Notes: Not distributed in the current standalone release; replaced by Guava 33.4.8-jre.
 
 ## 44. Guava 32.1.2-jre
 
@@ -443,7 +443,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/1.3/j2objc-annotations-1.3.pom
 - Download/source: https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/1.3/j2objc-annotations-1.3.jar
 - Modified by Jugg: No
-- Notes: Distributed in the cmd_line standalone distribution as a transitive dependency of Guava 30.1-jre; coexists with J2ObjC Annotations 2.8 embedded in R8.
+- Notes: Not distributed in the current standalone release; replaced by J2ObjC Annotations 3.0.0 with Guava 33.4.8-jre.
 
 ## 50. J2ObjC Annotations 2.8
 
@@ -560,7 +560,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://github.com/JetBrains/kotlin/blob/v1.9.23/license/LICENSE.txt
 - Download/source: https://github.com/JetBrains/kotlin/archive/refs/tags/v1.9.23.zip
 - Modified by Jugg: No
-- Notes: Distributed with the plugin as multiple separate JARs including compiler, daemon, reflect, script runtime, and stdlib-jdk7/jdk8; components embedded in the compiler are listed separately.
+- Notes: Distributed with the plugin and standalone runtime bundle as multiple separate JARs including compiler, daemon, reflect, script runtime, stdlib (in standalone bootstrap), and stdlib-jdk7/jdk8; components embedded in the compiler are listed separately.
 
 ## 63. Kotlin Metadata JVM 2.2.21
 
@@ -569,7 +569,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://github.com/JetBrains/kotlin/blob/v2.2.21/license/LICENSE.txt
 - Download/source: https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-metadata-jvm/2.2.21/kotlin-metadata-jvm-2.2.21.jar
 - Modified by Jugg: No
-- Notes: Distributed with the plugin as a separate JAR direct dependency.
+- Notes: Not distributed in the current plugin or standalone release; replaced by Kotlin Metadata JVM 2.4.10.
 
 ## 64. Kotlin Reflect 1.9.0
 
@@ -587,7 +587,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://github.com/JetBrains/kotlin/blob/v1.9.21/license/LICENSE.txt
 - Download/source: https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.21/kotlin-stdlib-1.9.21.jar
 - Modified by Jugg: No
-- Notes: Embedded in R8 8.4.21 through kotlinx-metadata-jvm; coexists with the plugin's top-level Kotlin Standard Library 2.2.21.
+- Notes: Embedded in R8 8.4.21 through kotlinx-metadata-jvm; coexists with the plugin's top-level Kotlin Standard Library 2.4.10.
 
 ## 66. Kotlin Standard Library 2.2.21
 
@@ -596,7 +596,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://github.com/JetBrains/kotlin/blob/v2.2.21/license/LICENSE.txt
 - Download/source: https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.21/kotlin-stdlib-2.2.21.jar
 - Modified by Jugg: No
-- Notes: Distributed with the plugin as a separate JAR transitive dependency of Kotlin Metadata JVM.
+- Notes: Not distributed in the current plugin or standalone release; replaced by Kotlin Standard Library 2.4.10.
 
 ## 67. kotlinx-coroutines-core-jvm 1.6.4
 
@@ -614,7 +614,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-metadata-jvm/0.9.0/kotlinx-metadata-jvm-0.9.0.pom
 - Download/source: https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-metadata-jvm/0.9.0/kotlinx-metadata-jvm-0.9.0.jar
 - Modified by Jugg: No
-- Notes: Distributed with the plugin as a separate JAR direct dependency.
+- Notes: Not distributed in the current plugin or standalone release; replaced by Kotlin Metadata JVM 2.4.10.
 
 ## 69. kotlinx.collections.immutable JVM 0.3.1
 
@@ -848,7 +848,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://github.com/hunterhacker/jdom/blob/JDOM-2.0.6/LICENSE.txt
 - Download/source: https://packages.jetbrains.team/maven/p/ij/intellij-dependencies/org/jetbrains/intellij/deps/jdom/2.0.6/jdom-2.0.6.jar
 - Modified by Jugg: No
-- Notes: Distributed as an unmodified, unrelocated Jetifier Processor dependency alongside the version embedded in Kotlin compiler.
+- Notes: JDOM 2.0.6 is embedded and relocated in Kotlin compiler 1.9.23 and distributed with the compiler JAR.
 
 ## 95. Bouncy Castle Provider / PKIX 1.67
 
@@ -875,7 +875,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://github.com/typetools/checker-framework/blob/checker-framework-3.5.0/checker-qual/LICENSE.txt
 - Download/source: https://repo1.maven.org/maven2/org/checkerframework/checker-qual/3.5.0/checker-qual-3.5.0.jar
 - Modified by Jugg: No
-- Notes: Distributed in the cmd_line standalone distribution as a transitive dependency of Guava 30.1-jre; coexists with Checker Qual 3.33.0 embedded in R8.
+- Notes: Not distributed in the current standalone release; Guava 33.4.8-jre replaced Guava 30.1-jre and uses JSpecify instead of Checker Qual.
 
 ## 98. ClassGraph 4.8.110
 
@@ -902,7 +902,7 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - License/source reference: https://github.com/qos-ch/slf4j/blob/v_1.7.36/LICENSE.txt
 - Download/source: https://repo1.maven.org/maven2/org/slf4j/slf4j-nop/1.7.36/slf4j-nop-1.7.36.jar
 - Modified by Jugg: No
-- Notes: SLF4J API and NOP binding are distributed as separate JARs in the cmd_line distribution to provide a logging binding that emits no output.
+- Notes: SLF4J API and NOP binding are distributed as separate JARs in the standalone runtime bundle (including the copy embedded in the plugin ZIP) to provide a logging binding that emits no output.
 
 ## 101. jBCrypt, embedded in JSch N/A
 
@@ -975,3 +975,201 @@ The machine-readable inventory is `third_party/components.csv`. Corresponding li
 - Download/source: https://repo1.maven.org/maven2/org/jdom/jdom2/2.0.6/jdom2-2.0.6.jar
 - Modified by Jugg: No
 - Notes: Distributed as an unmodified, unrelocated Jetifier Processor dependency alongside the version embedded in Kotlin compiler.
+
+## 109. Android Studio Deployer source (Quail 1) AI-261.23567.138.2611.15503007
+
+- License: Apache-2.0
+- Copyright: Copyright © 2018 The Android Open Source Project
+- License/source reference: https://android.googlesource.com/platform/tools/base/+/refs/heads/studio-main/deploy/deployer/src/main/java/com/android/tools/deployer/Deployer.java
+- Download/source: https://android.googlesource.com/platform/tools/base/+/refs/heads/studio-main/deploy/deployer/
+- Modified by Jugg: Yes
+- Notes: Reconstructed from Android Studio Quail 1 (AI-261.23567.138.2611.15503007) sdk-tools.jar, libjava_sites.jar, and libjava_version.jar and compiled into standalone_deployer JAR in the standalone runtime bundle; reduced to the install and Apply Changes closure, replacing adblib with ddmlib and disabling optional Perfetto tracing; modified source and NOTICE.txt remain in deploy_compat/standalone_deployer.
+
+## 110. Android Studio Deployer native installer AI-261.23567.138.2611.15503007
+
+- License: Apache-2.0; includes statically linked third-party components
+- Copyright: Copyright © 2018 The Android Open Source Project
+- License/source reference: https://android.googlesource.com/platform/tools/base/+/refs/heads/studio-main/deploy/installer/main.cc
+- Download/source: https://android.googlesource.com/platform/tools/base/+/refs/heads/studio-main/deploy/installer/
+- Modified by Jugg: No
+- Notes: Four unmodified prebuilt Android native installer executables (arm64-v8a, armeabi-v7a, x86, x86_64; protocol c52d6b25) from Android Studio Quail 1 (AI-261.23567.138.2611.15503007) packaged inside standalone_deployer JAR in the standalone runtime bundle and extracted to run on connected Android devices as separate processes; statically links AOSP Slicer, Abseil C++, and Protocol Buffers Lite.
+
+## 111. Android Studio Deployer Protocol Definitions (deploy_java_proto) AI-261.23567.138.2611.15503007
+
+- License: Apache-2.0
+- Copyright: Copyright © 2018 The Android Open Source Project
+- License/source reference: https://www.apache.org/licenses/LICENSE-2.0.txt
+- Download/source: https://android.googlesource.com/platform/tools/base/+/refs/heads/studio-main/deploy/proto/
+- Modified by Jugg: No
+- Notes: Distributed as deploy_java_proto.jar in the standalone runtime bundle (including the copy embedded in the plugin ZIP); unmodified Bazel-built deploy protocol JAR (//tools/base/deploy/proto:_deploy_java_proto_internal) from Android Studio Quail 1 (AI-261.23567.138.2611.15503007).
+
+## 112. Protocol Buffers, Android Studio relocated runtime (studio-proto) AI-261.23567.138.2611.15503007
+
+- License: BSD-3-Clause
+- Copyright: Copyright © 2008 Google Inc. and protobuf contributors
+- License/source reference: https://android.googlesource.com/platform/external/protobuf/+/refs/heads/master/LICENSE
+- Download/source: https://android.googlesource.com/platform/external/protobuf/+archive/refs/heads/master.tar.gz
+- Modified by Jugg: No
+- Notes: Distributed as studio-proto.jar in the standalone runtime bundle (including the copy embedded in the plugin ZIP); unmodified Android Studio Quail 1 (AI-261.23567.138.2611.15503007) JAR packaging Protocol Buffers Java relocated to com.android.tools.idea.protobuf.*.
+
+## 113. Android Tools ddmlib 31.3.2
+
+- License: Apache-2.0
+- Copyright: Copyright © 2005-2008 The Android Open Source Project
+- License/source reference: https://dl.google.com/dl/android/maven2/com/android/tools/ddms/ddmlib/31.3.2/ddmlib-31.3.2.pom
+- Download/source: https://dl.google.com/dl/android/maven2/com/android/tools/ddms/ddmlib/31.3.2/ddmlib-31.3.2.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a direct dependency of standalone_deployer.
+
+## 114. Android Tools common 31.3.2
+
+- License: Apache-2.0
+- Copyright: Copyright © 2005-2013 The Android Open Source Project
+- License/source reference: https://dl.google.com/dl/android/maven2/com/android/tools/common/31.3.2/common-31.3.2.pom
+- Download/source: https://dl.google.com/dl/android/maven2/com/android/tools/common/31.3.2/common-31.3.2.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a direct dependency of standalone_deployer.
+
+## 115. Android Tools Annotations 31.3.2
+
+- License: Apache-2.0
+- Copyright: Copyright © 2005-2013 The Android Open Source Project
+- License/source reference: https://dl.google.com/dl/android/maven2/com/android/tools/annotations/31.3.2/annotations-31.3.2.pom
+- Download/source: https://dl.google.com/dl/android/maven2/com/android/tools/annotations/31.3.2/annotations-31.3.2.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools common and ddmlib 31.3.2.
+
+## 116. Android Tools sdklib 31.0.2
+
+- License: Apache-2.0
+- Copyright: Copyright © 2005-2008 The Android Open Source Project
+- License/source reference: https://dl.google.com/dl/android/maven2/com/android/tools/sdklib/31.0.2/sdklib-31.0.2.pom
+- Download/source: https://dl.google.com/dl/android/maven2/com/android/tools/sdklib/31.0.2/sdklib-31.0.2.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a direct dependency of standalone_deployer.
+
+## 117. Android Tools dvlib 31.0.2
+
+- License: Apache-2.0
+- Copyright: Copyright © 2005-2013 The Android Open Source Project
+- License/source reference: https://dl.google.com/dl/android/maven2/com/android/tools/dvlib/31.0.2/dvlib-31.0.2.pom
+- Download/source: https://dl.google.com/dl/android/maven2/com/android/tools/dvlib/31.0.2/dvlib-31.0.2.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools sdklib 31.0.2.
+
+## 118. Android Tools layoutlib-api 31.0.2
+
+- License: Apache-2.0
+- Copyright: Copyright © 2005-2008 The Android Open Source Project
+- License/source reference: https://dl.google.com/dl/android/maven2/com/android/tools/layoutlib/layoutlib-api/31.0.2/layoutlib-api-31.0.2.pom
+- Download/source: https://dl.google.com/dl/android/maven2/com/android/tools/layoutlib/layoutlib-api/31.0.2/layoutlib-api-31.0.2.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools sdklib 31.0.2.
+
+## 119. Guava 33.4.8-jre
+
+- License: Apache-2.0
+- Copyright: Copyright © 2005-2024 The Guava Authors
+- License/source reference: https://repo1.maven.org/maven2/com/google/guava/guava/33.4.8-jre/guava-33.4.8-jre.pom
+- Download/source: https://repo1.maven.org/maven2/com/google/guava/guava/33.4.8-jre/guava-33.4.8-jre.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a direct dependency of standalone_deployer; replaces Guava 30.1-jre in standalone.
+
+## 120. Guava FailureAccess 1.0.3
+
+- License: Apache-2.0
+- Copyright: Copyright © 2018-2024 The Guava Authors
+- License/source reference: https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.pom
+- Download/source: https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Guava 33.4.8-jre.
+
+## 121. Guava ListenableFuture (empty compatibility artifact) 9999.0-empty-to-avoid-conflict-with-guava
+
+- License: Apache-2.0
+- Copyright: Copyright © 2010-2018 The Guava Authors
+- License/source reference: https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.pom
+- Download/source: https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar
+- Modified by Jugg: No
+- Notes: Distributed as an empty compatibility JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Guava 33.4.8-jre.
+
+## 122. Error Prone Annotations 2.36.0
+
+- License: Apache-2.0
+- Copyright: Copyright © 2014-2023 The Error Prone Authors
+- License/source reference: https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.36.0/error_prone_annotations-2.36.0.pom
+- Download/source: https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.36.0/error_prone_annotations-2.36.0.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Guava 33.4.8-jre.
+
+## 123. J2ObjC Annotations 3.0.0
+
+- License: Apache-2.0
+- Copyright: Copyright © 2012 Google Inc.
+- License/source reference: https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/3.0.0/j2objc-annotations-3.0.0.pom
+- Download/source: https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/3.0.0/j2objc-annotations-3.0.0.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Guava 33.4.8-jre.
+
+## 124. JSpecify 1.0.0
+
+- License: Apache-2.0
+- Copyright: Copyright © 2018-2022 The JSpecify Authors
+- License/source reference: https://repo1.maven.org/maven2/org/jspecify/jspecify/1.0.0/jspecify-1.0.0.pom
+- Download/source: https://repo1.maven.org/maven2/org/jspecify/jspecify/1.0.0/jspecify-1.0.0.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Guava 33.4.8-jre.
+
+## 125. Protocol Buffers Java 3.22.3
+
+- License: BSD-3-Clause
+- Copyright: Copyright © 2008 Google Inc. and protobuf contributors
+- License/source reference: https://github.com/protocolbuffers/protobuf/blob/v22.3/LICENSE
+- Download/source: https://repo1.maven.org/maven2/com/google/protobuf/protobuf-java/3.22.3/protobuf-java-3.22.3.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools ddmlib 31.3.2.
+
+## 126. JetBrains Java Annotations 23.0.0
+
+- License: Apache-2.0
+- Copyright: Copyright © 2000-2021 JetBrains s.r.o.
+- License/source reference: https://repo1.maven.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.pom
+- Download/source: https://repo1.maven.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools common 31.3.2.
+
+## 127. Apache Commons Compress 1.20
+
+- License: Apache-2.0; some sevenz code comes from the public-domain LZMA SDK
+- Copyright: Copyright © 2002-2020 The Apache Software Foundation
+- License/source reference: https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.20/commons-compress-1.20.pom
+- Download/source: https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.20/commons-compress-1.20.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools sdklib 31.0.2; some sevenz code originates from the public-domain LZMA SDK.
+
+## 128. Apache HttpCore 4.4.15
+
+- License: Apache-2.0
+- Copyright: Copyright © 2005-2021 The Apache Software Foundation
+- License/source reference: https://repo1.maven.org/maven2/org/apache/httpcomponents/httpcore/4.4.15/httpcore-4.4.15.pom
+- Download/source: https://repo1.maven.org/maven2/org/apache/httpcomponents/httpcore/4.4.15/httpcore-4.4.15.jar
+- Modified by Jugg: No
+- Notes: Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Apache HttpClient 4.5.6.
+
+## 129. Kotlin Metadata JVM 2.4.10
+
+- License: Apache-2.0
+- Copyright: Copyright © 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors
+- License/source reference: https://github.com/JetBrains/kotlin/blob/v2.4.10/license/LICENSE.txt
+- Download/source: https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-metadata-jvm/2.4.10/kotlin-metadata-jvm-2.4.10.jar
+- Modified by Jugg: No
+- Notes: Distributed with the plugin and standalone runtime bundle as a separate JAR direct dependency; replaces Kotlin Metadata JVM 2.2.21.
+
+## 130. Kotlin Standard Library 2.4.10
+
+- License: Apache-2.0
+- Copyright: Copyright © 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors
+- License/source reference: https://github.com/JetBrains/kotlin/blob/v2.4.10/license/LICENSE.txt
+- Download/source: https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.4.10/kotlin-stdlib-2.4.10.jar
+- Modified by Jugg: No
+- Notes: Distributed with the plugin and standalone runtime bundle as a separate JAR transitive dependency of Kotlin Metadata JVM 2.4.10; replaces Kotlin Standard Library 2.2.21.

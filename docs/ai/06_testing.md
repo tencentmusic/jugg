@@ -163,7 +163,7 @@ Run targeted owners and the necessary artifact/Flow checks after development. Ne
 
 For an agent-bundle failure at `:jvmti_agent:buildInstrumentJar`, compare the same build under JDK 17 with a JDK 21 failure and inspect the D8 exception. Bundled AGP 7.2.2 D8 may reject JDK 21-generated metadata; JDK 17 success diagnoses build-tool compatibility, not device startup-agent correctness. Verify both relocated Dragonfly/private Kotlin runtime artifacts and the actual device behavior at their own boundaries.
 
-For release packaging, run `:idea:verifyThirdPartyCompliance` against the plugin ZIP. It checks notices, licenses, source revision/checksums, the 104-component inventory, and SPDX SBOM *inside the distribution*; repository files alone are insufficient. After `third_party/components.csv` changes, regenerate notices, modification records, and SBOM with `ruby tools/generate_third_party_compliance.rb`, then verify the package.
+For release packaging, run `:idea:verifyThirdPartyCompliance` against the plugin ZIP. It checks notices, licenses, source revision/checksums, the component inventory (including packaged non-Jugg JAR coverage across `jugg/lib/` and embedded `jugg/standalone/jugg-standalone-*.zip`), modification records, and SPDX SBOM *inside the distribution*; repository files alone are insufficient. After `third_party/components.csv` changes, regenerate notices, modification records, and SBOM with `ruby tools/generate_third_party_compliance.rb`, then verify the package.
 
 Targeted compilation (`./gradlew :idea:compileKotlin`) proves wiring only. `./gradlew :idea:buildPlugin` and artifact inspection prove packaging; they do not establish an IDE/device runtime result.
 
