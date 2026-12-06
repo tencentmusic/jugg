@@ -11,13 +11,17 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.After
 import org.junit.Assert
+import org.junit.Assume
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -386,6 +390,8 @@ class McpLocalServerTest {
         Assert.assertNotNull(boundAddress)
         Assert.assertFalse("Server must not bind wildcard address", boundAddress!!.isAnyLocalAddress)
         Assert.assertTrue("Server must bind loopback address", boundAddress.isLoopbackAddress)
+        Assert.assertTrue("Primary server socket must explicitly bind IPv4 loopback", boundAddress is Inet4Address)
+        Assert.assertEquals("127.0.0.1", boundAddress.hostAddress)
 
         val pingRequest = Request.Builder()
             .url("http://127.0.0.1:$port/jugg-mcp")
@@ -401,6 +407,216 @@ class McpLocalServerTest {
             ServerSocket().use { probeSocket ->
                 probeSocket.reuseAddress = false
                 probeSocket.bind(InetSocketAddress(nonLoopbackAddress, port))
+            }
+        }
+
+        val nonLoopbackIpv6Address = findNonLoopbackIpv6Address()
+        if (nonLoopbackIpv6Address != null) {
+            // If the server bound wildcard ::, binding the same port on a non-loopback IPv6 interface fails with BindException.
+            ServerSocket().use { probeSocket ->
+                probeSocket.reuseAddress = false
+                probeSocket.bind(InetSocketAddress(nonLoopbackIpv6Address, port))
+            }
+        }
+    }
+
+    @Test
+    fun testServesBothIpv4AndIpv6LoopbackWithOriginAndHostGuards() {
+        Assume.assumeTrue("IPv6 loopback is not available on this host", isIpv6LoopbackSupported())
+
+        val activityCount = AtomicInteger()
+        val invokeCount = AtomicInteger()
+        val delegate = IdeaPlatformApi()
+        PlatformApi.impl = object : IPlatformApi by delegate {
+            override fun invokeMcp(request: McpJsonRpcRequest): McpJsonRpcResponse {
+                invokeCount.incrementAndGet()
+                return delegate.invokeMcp(request)
+            }
+        }
+
+        McpLocalServer.start { activityCount.incrementAndGet() }
+        val port = McpLocalServer.getPort()
+        val pingBody = """{"jsonrpc":"2.0","id":204,"method":"ping","params":{}}"""
+
+        // Valid IPv4 loopback request
+        val ipv4Request = Request.Builder()
+            .url("http://127.0.0.1:$port/jugg-mcp")
+            .header("Host", "127.0.0.1:$port")
+            .post(pingBody.toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(ipv4Request).execute().use { response ->
+            Assert.assertEquals(200, response.code)
+            Assert.assertNull(response.header("Access-Control-Allow-Origin"))
+            val rpcResponse = gson.fromJson(response.body?.string().orEmpty(), McpJsonRpcResponse::class.java)
+            Assert.assertNull(rpcResponse.error)
+        }
+
+        // Valid IPv6 loopback request with Host: [::1]:<port> and no Origin
+        val ipv6NoOriginRequest = Request.Builder()
+            .url("http://[::1]:$port/jugg-mcp")
+            .header("Host", "[::1]:$port")
+            .post(pingBody.toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(ipv6NoOriginRequest).execute().use { response ->
+            Assert.assertEquals(200, response.code)
+            Assert.assertNull(response.header("Access-Control-Allow-Origin"))
+            val rpcResponse = gson.fromJson(response.body?.string().orEmpty(), McpJsonRpcResponse::class.java)
+            Assert.assertNull(rpcResponse.error)
+        }
+
+        // Valid IPv6 loopback request with Host: localhost:<port> and Origin: http://[::1]:3000
+        val ipv6LoopbackOrigin = "http://[::1]:3000"
+        val ipv6WithOriginRequest = Request.Builder()
+            .url("http://[::1]:$port/jugg-mcp")
+            .header("Host", "localhost:$port")
+            .header("Origin", ipv6LoopbackOrigin)
+            .post(pingBody.toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(ipv6WithOriginRequest).execute().use { response ->
+            Assert.assertEquals(200, response.code)
+            Assert.assertEquals(ipv6LoopbackOrigin, response.header("Access-Control-Allow-Origin"))
+            Assert.assertEquals("Origin", response.header("Vary"))
+            val rpcResponse = gson.fromJson(response.body?.string().orEmpty(), McpJsonRpcResponse::class.java)
+            Assert.assertNull(rpcResponse.error)
+        }
+
+        // Valid IPv6 CORS preflight OPTIONS request
+        val ipv6OptionsRequest = Request.Builder()
+            .url("http://[::1]:$port/jugg-mcp")
+            .header("Host", "[::1]:$port")
+            .header("Origin", ipv6LoopbackOrigin)
+            .method("OPTIONS", null)
+            .build()
+        client.newCall(ipv6OptionsRequest).execute().use { response ->
+            Assert.assertEquals(204, response.code)
+            Assert.assertEquals(ipv6LoopbackOrigin, response.header("Access-Control-Allow-Origin"))
+            Assert.assertEquals("OPTIONS, POST", response.header("Allow"))
+            Assert.assertEquals("Origin", response.header("Vary"))
+        }
+
+        Assert.assertEquals(4, activityCount.get())
+        Assert.assertEquals(3, invokeCount.get())
+
+        // Forbidden Origin and Host over IPv6 must still be rejected with 403 before activity/MCP dispatch
+        val forbiddenIpv6Requests = listOf(
+            Request.Builder()
+                .url("http://[::1]:$port/jugg-mcp")
+                .header("Origin", "https://evil.example")
+                .post(pingBody.toRequestBody("application/json".toMediaType()))
+                .build(),
+            Request.Builder()
+                .url("http://[::1]:$port/jugg-mcp")
+                .header("Origin", "https://evil.example")
+                .method("OPTIONS", null)
+                .build(),
+            Request.Builder()
+                .url("http://[::1]:$port/jugg-mcp")
+                .header("Host", "evil.example:$port")
+                .post(pingBody.toRequestBody("application/json".toMediaType()))
+                .build(),
+            Request.Builder()
+                .url("http://[::1]:$port/jugg-mcp")
+                .header("Host", "[::]:$port")
+                .post(pingBody.toRequestBody("application/json".toMediaType()))
+                .build(),
+        )
+
+        for (forbiddenRequest in forbiddenIpv6Requests) {
+            client.newCall(forbiddenRequest).execute().use { response ->
+                Assert.assertEquals(403, response.code)
+                Assert.assertNull(response.header("Access-Control-Allow-Origin"))
+            }
+        }
+
+        Assert.assertEquals("Forbidden IPv6 requests must not refresh activity", 4, activityCount.get())
+        Assert.assertEquals("Forbidden IPv6 requests must not invoke MCP", 3, invokeCount.get())
+    }
+
+    @Test
+    fun testStopReleasesBothIpv4AndIpv6LoopbackPorts() {
+        Assume.assumeTrue("IPv6 loopback is not available on this host", isIpv6LoopbackSupported())
+
+        McpLocalServer.start()
+        val port = McpLocalServer.getPort()
+        val pingBody = """{"jsonrpc":"2.0","id":205,"method":"ping","params":{}}"""
+
+        // Confirm both listeners are active before stop()
+        for (url in listOf("http://127.0.0.1:$port/jugg-mcp", "http://[::1]:$port/jugg-mcp")) {
+            val request = Request.Builder()
+                .url(url)
+                .post(pingBody.toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                Assert.assertEquals("Expected 200 from $url before stop()", 200, response.code)
+            }
+        }
+
+        McpLocalServer.stop()
+        Assert.assertFalse(McpLocalServer.isRunning())
+        Assert.assertNull(McpLocalServer.getAddress())
+
+        val ipv4Loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        val ipv6Loopback = ipv6LoopbackAddress()
+
+        // Confirm neither loopback listener accepts connections after stop()
+        assertPortRefused(ipv4Loopback, port)
+        assertPortRefused(ipv6Loopback, port)
+
+        // Confirm both loopback ports are released and immediately re-bindable (reuseAddress allows re-binding over TIME_WAIT)
+        ServerSocket().use { ipv4Socket ->
+            ipv4Socket.reuseAddress = true
+            ipv4Socket.bind(InetSocketAddress(ipv4Loopback, port))
+            ServerSocket().use { ipv6Socket ->
+                ipv6Socket.reuseAddress = true
+                ipv6Socket.bind(InetSocketAddress(ipv6Loopback, port))
+            }
+        }
+
+        // Confirm restart works cleanly on both IPv4 and IPv6 loopback after stop()
+        McpLocalServer.start()
+        val restartedPort = McpLocalServer.getPort()
+        for (url in listOf("http://127.0.0.1:$restartedPort/jugg-mcp", "http://[::1]:$restartedPort/jugg-mcp")) {
+            val request = Request.Builder()
+                .url(url)
+                .post(pingBody.toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                Assert.assertEquals("Expected 200 from $url after restart", 200, response.code)
+            }
+        }
+    }
+
+    @Test
+    fun testSkipsPortOccupiedOnlyOnIpv6Loopback() {
+        Assume.assumeTrue("IPv6 loopback is not available on this host", isIpv6LoopbackSupported())
+
+        McpLocalServer.start()
+        val preferredPort = McpLocalServer.getPort()
+        McpLocalServer.stop()
+        Assume.assumeTrue("Need at least one spare port above $preferredPort", preferredPort < 12329)
+
+        ServerSocket().use { ipv6Blocker ->
+            ipv6Blocker.reuseAddress = true
+            ipv6Blocker.bind(InetSocketAddress(ipv6LoopbackAddress(), preferredPort))
+
+            McpLocalServer.start()
+            Assert.assertTrue(McpLocalServer.isRunning())
+            val selectedPort = McpLocalServer.getPort()
+            Assert.assertNotEquals(
+                "Server must skip port occupied on IPv6 loopback to avoid split-brain localhost routing",
+                preferredPort,
+                selectedPort,
+            )
+
+            val pingBody = """{"jsonrpc":"2.0","id":206,"method":"ping","params":{}}"""
+            for (url in listOf("http://127.0.0.1:$selectedPort/jugg-mcp", "http://[::1]:$selectedPort/jugg-mcp")) {
+                val request = Request.Builder()
+                    .url(url)
+                    .post(pingBody.toRequestBody("application/json".toMediaType()))
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    Assert.assertEquals("Expected 200 from $url on fallback port $selectedPort", 200, response.code)
+                }
             }
         }
     }
@@ -604,6 +820,50 @@ class McpLocalServerTest {
             }
         }
         return null
+    }
+
+    private fun findNonLoopbackIpv6Address(): InetAddress? {
+        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+        while (interfaces.hasMoreElements()) {
+            val networkInterface = interfaces.nextElement()
+            if (!networkInterface.isUp || networkInterface.isLoopback) {
+                continue
+            }
+            val addresses = networkInterface.inetAddresses
+            while (addresses.hasMoreElements()) {
+                val address = addresses.nextElement()
+                if (address is Inet6Address && !address.isLoopbackAddress && !address.isLinkLocalAddress) {
+                    return address
+                }
+            }
+        }
+        return null
+    }
+
+    private fun ipv6LoopbackAddress(): InetAddress {
+        return InetAddress.getByAddress(byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
+    }
+
+    private fun isIpv6LoopbackSupported(): Boolean {
+        return try {
+            ServerSocket().use { socket ->
+                socket.bind(InetSocketAddress(ipv6LoopbackAddress(), 0))
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun assertPortRefused(address: InetAddress, port: Int) {
+        try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(address, port), 500)
+            }
+            Assert.fail("Expected connection to ${address.hostAddress}:$port to fail after stop()")
+        } catch (_: IOException) {
+            // Expected once listener is stopped
+        }
     }
 
     private fun doInitialize() {

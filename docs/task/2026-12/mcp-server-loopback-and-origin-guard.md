@@ -56,6 +56,27 @@ Observed results:
 - `:cmd_line:test` (`StandaloneRuntimeTest`): `18/18` passed
 - `:main:compileKotlin`, `:idea:compileKotlin`, `:cmd_line:compileKotlin`: `BUILD SUCCESSFUL`
 
+## Pre-merge review follow-up
+
+### Defect Caught in Review
+Binding a single `HttpServer` to `InetAddress.getLoopbackAddress()` introduced single-stack regressions:
+1. On Windows under default JVM settings (`preferIPv6Addresses=false`), `jugglib.py` connects to `http://localhost:<port>/jugg-mcp`, which resolves `::1` before `127.0.0.1` and incurs 1–2s TCP connect timeouts per call when only `127.0.0.1` is listening.
+2. Explicit IPv6 loopback (`http://[::1]:<port>/jugg-mcp`) clients failed with `ConnectException`, inconsistent with `isAllowedHost` accepting `[::1]`.
+3. Under `-Djava.net.preferIPv6Addresses=true`, `InetAddress.getLoopbackAddress()` resolves to `::1`, breaking hardcoded `127.0.0.1` callers (`JuggCliAutoUpdater`, `agent_setup.md`).
+
+### Minimal Fix
+1. Bind the primary `HttpServer` explicitly to IPv4 loopback `127.0.0.1` (`InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))`) so `-Djava.net.preferIPv6Addresses=true` never switches the primary listener off `127.0.0.1`.
+2. Probe both `127.0.0.1` and `::1` in `isLoopbackPortInUse` before binding a candidate port (catching `Exception` so IPv4-only JVMs/hosts never fail probing) to avoid split-brain `localhost` routing when another process occupies `[::1]:<port>`.
+3. Start a best-effort companion `HttpServer` on IPv6 loopback `::1` on the same chosen port sharing `McpRequestHandler` and `executor`, stopping both cleanly in `stop()`, and gracefully skipping IPv6 on IPv4-only hosts/JVMs.
+4. Keep `Host`/`Origin` 403 enforcement identical on both IPv4 and IPv6 listeners and never bind wildcard `0.0.0.0` or `::`.
+
+### Red -> Green Verification
+- **Red** (`./gradlew :idea:test --tests 'com.sickworm.intellij.jugg.ai.mcp.McpLocalServerTest' --no-daemon` before updating `McpLocalServer.kt`): `19 tests completed, 3 failed` — `testServesBothIpv4AndIpv6LoopbackWithOriginAndHostGuards` and `testStopReleasesBothIpv4AndIpv6LoopbackPorts` failed with `java.net.ConnectException` against `[::1]`; `testSkipsPortOccupiedOnlyOnIpv6Loopback` failed with `AssertionError` (did not skip IPv6-occupied port).
+- **Green**:
+  - `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :main:test --tests 'com.sickworm.intellij.jugg.ai.mcp.*Test' :idea:test --tests 'com.sickworm.intellij.jugg.ai.mcp.*Test' :cmd_line:test --tests 'com.sickworm.intellij.jugg.cmdline.standalone.StandaloneRuntimeTest' :main:compileKotlin :idea:compileKotlin :cmd_line:compileKotlin --no-daemon` -> `BUILD SUCCESSFUL` (`:main:test` 443/443, `:idea:test` 21/21 including `McpLocalServerTest` 19/19, `:cmd_line:test` 18/18, 0 skipped).
+  - `JAVA_TOOL_OPTIONS="-Djava.net.preferIPv6Addresses=true" ./gradlew :idea:cleanTest :idea:test --tests 'com.sickworm.intellij.jugg.ai.mcp.McpLocalServerTest' --no-daemon` -> `19/19` passed, `0` skipped.
+  - `JAVA_TOOL_OPTIONS="-Djava.net.preferIPv4Stack=true" ./gradlew :idea:cleanTest :idea:test --tests 'com.sickworm.intellij.jugg.ai.mcp.McpLocalServerTest' --no-daemon` -> `16/16` IPv4 tests passed (`3` IPv6-only tests skipped cleanly via `Assume`), confirming graceful IPv4-only fallback.
+
 ## Remaining Work
 
-None. All scoped security guards and regression tests are complete and passing.
+None. All scoped security guards, dual-loopback binding, and regression tests are complete and passing.

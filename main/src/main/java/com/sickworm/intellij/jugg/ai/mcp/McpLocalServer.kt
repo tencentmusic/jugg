@@ -34,8 +34,13 @@ object McpLocalServer {
     private const val HEADER_MCP_PROTOCOL_VERSION = "MCP-Protocol-Version"
 
     private val SUPPORTED_PROTOCOL_VERSIONS = setOf("2025-06-18", "2025-11-25")
+    private val IPV4_LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+    private val IPV6_LOOPBACK: InetAddress = InetAddress.getByAddress(
+        byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+    )
 
     private var server: HttpServer? = null
+    private var ipv6Server: HttpServer? = null
     private var executor: ExecutorService? = null
     private var actualPort: Int = PORT_START
     @Volatile
@@ -53,39 +58,62 @@ object McpLocalServer {
         externalActivityListener = onExternalActivity
 
         var lastException: IOException? = null
-        val loopbackAddress = InetAddress.getLoopbackAddress()
         for (port in PORT_START..PORT_END) {
-            // Avoid shadowing an existing wildcard listener (e.g., an older IDE instance) via SO_REUSEADDR on BSD/macOS.
-            if (isLoopbackPortInUse(loopbackAddress, port)) {
+            // Avoid shadowing an existing wildcard or loopback listener (e.g., an older IDE instance) via SO_REUSEADDR on BSD/macOS,
+            // and avoid split-brain localhost routing if another process already owns the same port on IPv6 loopback.
+            if (isLoopbackPortInUse(IPV4_LOOPBACK, port) || isLoopbackPortInUse(IPV6_LOOPBACK, port)) {
                 logger.debug("start: Port $port is already accepting connections, trying next port")
                 continue
             }
+            var primaryServer: HttpServer? = null
+            var sharedExecutor: ExecutorService? = null
             try {
-                server = HttpServer.create(InetSocketAddress(loopbackAddress, port), 0)
-                server?.let { httpServer ->
-                    httpServer.createContext(CONTEXT_PATH, McpRequestHandler())
-                    executor = Executors.newFixedThreadPool(4)
-                    httpServer.executor = executor
-                    httpServer.start()
-                    actualPort = port
-                    logger.debug("start: MCP Local Server started on ${httpServer.address.hostString}:$port")
-                    return
-                }
+                // Explicitly bind IPv4 127.0.0.1 instead of InetAddress.getLoopbackAddress() so -Djava.net.preferIPv6Addresses=true
+                // cannot break hardcoded 127.0.0.1 callers.
+                primaryServer = HttpServer.create(InetSocketAddress(IPV4_LOOPBACK, port), 0)
+                val handler = McpRequestHandler()
+                sharedExecutor = Executors.newFixedThreadPool(4)
+                primaryServer.createContext(CONTEXT_PATH, handler)
+                primaryServer.executor = sharedExecutor
+                primaryServer.start()
+
+                server = primaryServer
+                executor = sharedExecutor
+                actualPort = port
+                // Best-effort IPv6 loopback companion prevents Windows localhost (::1-first) connect timeouts and serves [::1] clients.
+                ipv6Server = startIpv6Companion(port, handler, sharedExecutor)
+                val ipv6Suffix = if (ipv6Server != null) " and [::1]:$port" else ""
+                logger.debug("start: MCP Local Server started on ${primaryServer.address.hostString}:$port$ipv6Suffix")
+                return
             } catch (e: BindException) {
+                runCatching { primaryServer?.stop(0) }
+                sharedExecutor?.shutdownNow()
                 logger.debug("start: Port $port is already in use, trying next port")
                 lastException = e
                 server = null
+                ipv6Server = null
+                executor = null
             } catch (e: IOException) {
+                runCatching { primaryServer?.stop(0) }
+                sharedExecutor?.shutdownNow()
                 logger.debug("start: Failed to start MCP Local Server on port $port: ${e.message}")
                 lastException = e
                 server = null
+                ipv6Server = null
+                executor = null
             }
         }
 
-        logger.debug("start: Failed to start MCP Local Server on any port in range $PORT_START-$PORT_END. Last error: ${lastException?.message}")
+        val lastError = lastException?.message ?: "all ports are already in use"
+        logger.debug("start: Failed to start MCP Local Server on any port in range $PORT_START-$PORT_END. Last error: $lastError")
     }
 
     fun stop() {
+        ipv6Server?.let { httpServer ->
+            runCatching { httpServer.stop(0) }
+                .onFailure { logger.debug("stop: Failed to stop IPv6 MCP Local Server: ${it.message}") }
+            ipv6Server = null
+        }
         server?.let { httpServer ->
             httpServer.stop(0)
             server = null
@@ -108,13 +136,32 @@ object McpLocalServer {
         return server?.address
     }
 
+    private fun startIpv6Companion(
+        port: Int,
+        handler: HttpHandler,
+        sharedExecutor: ExecutorService,
+    ): HttpServer? {
+        var companion: HttpServer? = null
+        return try {
+            companion = HttpServer.create(InetSocketAddress(IPV6_LOOPBACK, port), 0)
+            companion.createContext(CONTEXT_PATH, handler)
+            companion.executor = sharedExecutor
+            companion.start()
+            companion
+        } catch (e: Exception) {
+            runCatching { companion?.stop(0) }
+            logger.debug("start: Skipping IPv6 loopback listener on [::1]:$port: ${e.message}")
+            null
+        }
+    }
+
     private fun isLoopbackPortInUse(loopbackAddress: InetAddress, port: Int): Boolean {
         return try {
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(loopbackAddress, port), PORT_PROBE_TIMEOUT_MS)
             }
             true
-        } catch (_: IOException) {
+        } catch (_: Exception) {
             false
         }
     }
