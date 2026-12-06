@@ -12,6 +12,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** A process-lifetime lease, independent of task ownership and project count. */
 class JuggProcessLease private constructor(
@@ -19,27 +20,33 @@ class JuggProcessLease private constructor(
     private val handle: RandomAccessFile,
     private val lock: FileLock,
 ) : AutoCloseable {
+    private val closed = AtomicBoolean(false)
+
     override fun close() {
-        val canonical = file.canonicalFile
-        var firstError: Throwable? = null
+        if (!closed.compareAndSet(false, true)) return
+        var failure: Throwable? = null
         try {
-            lock.release()
-        } catch (error: Throwable) {
-            firstError = error
-        }
-        try {
-            handle.close()
-        } catch (error: Throwable) {
-            if (firstError == null) firstError = error else firstError.addSuppressed(error)
-        }
-        try {
-            file.delete()
-        } catch (error: Throwable) {
-            if (firstError == null) firstError = error else firstError.addSuppressed(error)
+            if (lock.isValid) {
+                lock.release()
+            }
+        } catch (e: Throwable) {
+            failure = e
         } finally {
-            activeLeases.remove(canonical)
+            try {
+                handle.close()
+            } catch (e: Throwable) {
+                if (failure == null) failure = e else failure.addSuppressed(e)
+            } finally {
+                try {
+                    file.delete()
+                } catch (e: Throwable) {
+                    if (failure == null) failure = e else failure.addSuppressed(e)
+                } finally {
+                    activeLeases.remove(file)
+                }
+            }
         }
-        if (firstError != null) throw firstError
+        failure?.let { throw it }
     }
 
     companion object {
@@ -51,6 +58,8 @@ class JuggProcessLease private constructor(
 
         private data class ActiveLease(val type: String, val pid: Long, val rootKey: String)
 
+        // Tracks in-process leases by canonical lock file so liveProcesses never opens/closes a
+        // second FD on this process's own inode (closing any FD releases POSIX fcntl locks).
         private val activeLeases = ConcurrentHashMap<File, ActiveLease>()
 
         fun acquire(type: String, root: File = JuggGlobalPathManager.rootDir): JuggProcessLease {
@@ -58,19 +67,40 @@ class JuggProcessLease private constructor(
             val dir = JuggGlobalPathManager.processLeaseDir
             check(dir.isDirectory || dir.mkdirs()) { "Cannot create process lease directory: $dir" }
             val pid = ProcessHandle.current().pid()
-            val file = File(dir, "$pid-${UUID.randomUUID()}.lock")
-            val handle = RandomAccessFile(file, "rw")
+            val file = File(dir.canonicalFile, "$pid-${UUID.randomUUID()}.lock")
+            val rootCanonicalPath = root.canonicalPath
+            activeLeases[file] = ActiveLease(type, pid, pathKey(root))
+            var handle: RandomAccessFile? = null
+            var lock: FileLock? = null
             try {
-                val lock = handle.channel.lock(0, 1, false)
+                val opened = RandomAccessFile(file, "rw")
+                handle = opened
+                val acquiredLock = opened.channel.lock(0, 1, false)
+                lock = acquiredLock
                 // Metadata lives outside the leased byte so Windows permits cross-process reads.
-                handle.seek(1)
-                handle.write("$type\n$pid\n${root.canonicalPath}".toByteArray(Charsets.UTF_8))
-                activeLeases[file.canonicalFile] = ActiveLease(type, pid, pathKey(root))
-                return JuggProcessLease(file, handle, lock)
+                opened.seek(1)
+                opened.write("$type\n$pid\n$rootCanonicalPath".toByteArray(Charsets.UTF_8))
+                return JuggProcessLease(file, opened, acquiredLock)
             } catch (e: Throwable) {
-                activeLeases.remove(file.canonicalFile)
-                runCatching { handle.close() }
-                file.delete()
+                try {
+                    if (lock?.isValid == true) lock.release()
+                } catch (suppressed: Throwable) {
+                    if (suppressed !== e) e.addSuppressed(suppressed)
+                } finally {
+                    try {
+                        handle?.close()
+                    } catch (suppressed: Throwable) {
+                        if (suppressed !== e) e.addSuppressed(suppressed)
+                    } finally {
+                        try {
+                            file.delete()
+                        } catch (suppressed: Throwable) {
+                            if (suppressed !== e) e.addSuppressed(suppressed)
+                        } finally {
+                            activeLeases.remove(file)
+                        }
+                    }
+                }
                 throw e
             }
         }
@@ -114,7 +144,8 @@ class JuggProcessLease private constructor(
             val files = if (!dir.exists()) emptyArray() else checkNotNull(dir.listFiles()) { "Cannot list process leases: $dir" }
             val targetRootKey = pathKey(root)
             return files.filter { it.extension == "lock" }.mapNotNull { file ->
-                val active = activeLeases[file.canonicalFile]
+                val canonical = runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
+                val active = activeLeases[canonical]
                 if (active != null) {
                     // Skip probing own lease files because closing any FD releases POSIX fcntl locks for this process.
                     return@mapNotNull if (active.type == type && active.rootKey == targetRootKey) active.pid else null

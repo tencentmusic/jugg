@@ -2,8 +2,14 @@ package com.sickworm.intellij.jugg.project.runtime
 
 import org.junit.Test
 import java.io.File
+import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.tools.ToolProvider
 import kotlin.test.*
 
@@ -83,6 +89,81 @@ class JuggProcessLeaseTest {
         }
     }
 
+    @Test fun closeIsIdempotentAndRemovesLease() {
+        val home = Files.createTempDirectory("jugg-lease-close").toFile()
+        val root = File(home, "root")
+        try {
+            val lease = JuggProcessLease.acquire("idea", root)
+            assertEquals(setOf(ProcessHandle.current().pid()), JuggProcessLease.liveProcesses("idea", root))
+            lease.close()
+            lease.close()
+            assertTrue(JuggProcessLease.liveProcesses("idea", root).isEmpty())
+        } finally {
+            home.deleteRecursively()
+        }
+    }
+
+    @Test fun liveProcessesDoesNotReleaseKernelLockDuringConcurrentAcquire() {
+        val home = Files.createTempDirectory("jugg-lease-concurrent-acquire").toFile()
+        val root = File(home, "root")
+        val otherRoot = File(home, "other-root")
+        val leaseCount = 40
+        val polling = AtomicBoolean(true)
+        val pollerError = AtomicReference<Throwable?>()
+        val started = CountDownLatch(2)
+        val pollers = listOf(root, otherRoot).map { queryRoot ->
+            Thread {
+                started.countDown()
+                try {
+                    while (polling.get()) {
+                        JuggProcessLease.liveProcesses("idea", queryRoot)
+                    }
+                } catch (e: Throwable) {
+                    pollerError.compareAndSet(null, e)
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        }
+        val leases = mutableListOf<JuggProcessLease>()
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            repeat(leaseCount) {
+                leases += JuggProcessLease.acquire("idea", root)
+            }
+            assertEquals(setOf(ProcessHandle.current().pid()), JuggProcessLease.liveProcesses("idea", root))
+            polling.set(false)
+            pollers.forEach { it.join(5_000) }
+            pollerError.get()?.let { throw AssertionError("Concurrent liveProcesses poller failed", it) }
+
+            val checker = ProcessBuilder(
+                File(System.getProperty("java.home"), "bin/java").path,
+                "-Duser.home=${JuggGlobalPathManager.currentUserHome}",
+                "-cp",
+                System.getProperty("java.class.path"),
+                JuggProcessLeaseTest::class.java.name,
+                "check-locks",
+                JuggGlobalPathManager.processLeaseDir.path,
+                leaseCount.toString(),
+            ).redirectErrorStream(true).start()
+            try {
+                val output = checker.inputStream.bufferedReader().readText().trim()
+                assertTrue(checker.waitFor(10, TimeUnit.SECONDS), "Lock checker process timed out")
+                assertEquals(0, checker.exitValue(), "Kernel lease lock was released during concurrent acquire/probe: $output")
+            } finally {
+                checker.destroyForcibly()
+                checker.waitFor(5, TimeUnit.SECONDS)
+            }
+        } finally {
+            polling.set(false)
+            pollers.forEach { it.join(5_000) }
+            leases.forEach { runCatching { it.close() } }
+            home.deleteRecursively()
+        }
+        assertTrue(JuggProcessLease.liveProcesses("idea", root).isEmpty())
+    }
+
     private fun startLeaseHolder(type: String, root: File): Process {
         val classpath = System.getProperty("java.class.path")
         val process = ProcessBuilder(
@@ -136,6 +217,35 @@ class JuggProcessLeaseTest {
 
     companion object {
         @JvmStatic fun main(args: Array<String>) {
+            if (args.firstOrNull() == "check-locks") {
+                val leaseDir = File(args[1])
+                val expectedCount = args[2].toInt()
+                val lockFiles = leaseDir.listFiles()?.filter { it.extension == "lock" }.orEmpty()
+                if (lockFiles.size != expectedCount) {
+                    System.err.println("expected=$expectedCount actual=${lockFiles.size}")
+                    kotlin.system.exitProcess(2)
+                }
+                val unlocked = mutableListOf<String>()
+                for (file in lockFiles) {
+                    FileChannel.open(file.toPath(), StandardOpenOption.READ, StandardOpenOption.WRITE).use { channel ->
+                        val lock = try {
+                            channel.tryLock(0, 1, false)
+                        } catch (_: OverlappingFileLockException) {
+                            null
+                        }
+                        if (lock != null) {
+                            lock.release()
+                            unlocked += file.name
+                        }
+                    }
+                }
+                if (unlocked.isNotEmpty()) {
+                    System.err.println("unlocked=${unlocked.size}/${lockFiles.size}: ${unlocked.take(5)}")
+                    kotlin.system.exitProcess(1)
+                }
+                println("locked=${lockFiles.size}")
+                return
+            }
             val type = args.getOrElse(1) { "idea" }
             JuggProcessLease.acquire(type, File(args[0])).use {
                 println("ready")
