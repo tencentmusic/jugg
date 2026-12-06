@@ -86,6 +86,55 @@ class StandaloneRuntimeInstallerTest {
     }
 
     @Test
+    fun `standalone launcher honors JUGG_ROOT_DIR override and falls back to installed root`() {
+        val root = Files.createTempDirectory("jugg-standalone-root-override").toFile()
+        val installedRoot = root.resolve("installed home")
+        val binDir = root.resolve("bin")
+        val overrideRoot = root.resolve("isolated override")
+        StandaloneRuntimeInstaller(installedRoot, binDir)
+            .installValidated(bundle(root.resolve("bundle"), "build-1", "runtime"))
+
+        val winScript = binDir.resolve("jugg-standalone.cmd").readText()
+        assertTrue(winScript.contains("set \"JUGG_EFFECTIVE_ROOT=${installedRoot.absolutePath.replace("%", "%%")}\""), winScript)
+        assertTrue(winScript.contains("if defined JUGG_ROOT_DIR if not \"%JUGG_ROOT_DIR%\"==\"\" set \"JUGG_EFFECTIVE_ROOT=%JUGG_ROOT_DIR%\""), winScript)
+        assertTrue(winScript.contains("\"-Djugg.root.dir=%JUGG_EFFECTIVE_ROOT%\""), winScript)
+        assertTrue(winScript.contains("\"-Djugg.install.dir=${installedRoot.absolutePath.replace("%", "%%")}\""), winScript)
+        assertEquals(winScript, binDir.resolve("jugg-standalone.bat").readText())
+
+        if (!System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+            val fakeJava = root.resolve("jdk/bin/java").apply {
+                parentFile.mkdirs()
+                writeText("#!/bin/sh\nfor arg in \"${'$'}@\"; do printf '%s\\n' \"${'$'}arg\"; done\n")
+                setExecutable(true)
+            }
+            fun runLauncher(rootEnv: String?): String {
+                val process = ProcessBuilder(binDir.resolve("jugg-standalone").path, "--stop-all")
+                    .redirectErrorStream(true)
+                    .apply {
+                        environment()["JAVA_HOME"] = fakeJava.parentFile.parent
+                        if (rootEnv == null) environment().remove("JUGG_ROOT_DIR")
+                        else environment()["JUGG_ROOT_DIR"] = rootEnv
+                    }.start()
+                val text = process.inputStream.bufferedReader().readText()
+                assertEquals(0, process.waitFor(), text)
+                return text
+            }
+
+            val defaultOutput = runLauncher(null)
+            assertTrue(defaultOutput.lines().contains("-Djugg.root.dir=${installedRoot.absolutePath}"), defaultOutput)
+            assertTrue(defaultOutput.lines().contains("-Djugg.install.dir=${installedRoot.absolutePath}"), defaultOutput)
+
+            val emptyOutput = runLauncher("")
+            assertTrue(emptyOutput.lines().contains("-Djugg.root.dir=${installedRoot.absolutePath}"), emptyOutput)
+            assertTrue(emptyOutput.lines().contains("-Djugg.install.dir=${installedRoot.absolutePath}"), emptyOutput)
+
+            val overrideOutput = runLauncher(overrideRoot.absolutePath)
+            assertTrue(overrideOutput.lines().contains("-Djugg.root.dir=${overrideRoot.absolutePath}"), overrideOutput)
+            assertTrue(overrideOutput.lines().contains("-Djugg.install.dir=${installedRoot.absolutePath}"), overrideOutput)
+        }
+    }
+
+    @Test
     fun `invalid bundle does not replace active manifest`() {
         val root = Files.createTempDirectory("jugg-standalone-invalid").toFile()
         val installer = StandaloneRuntimeInstaller(root.resolve("home"), root.resolve("bin"))

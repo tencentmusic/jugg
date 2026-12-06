@@ -250,6 +250,90 @@ public class StandaloneBootstrapTest {
         );
     }
 
+    @Test
+    public void verifyFallsBackToInstallDirWhenRootDirHasNoManifest() throws Exception {
+        Path temp = Files.createTempDirectory("jugg-bootstrap-install-dir-fallback");
+        Path emptyIsolatedRoot = Files.createDirectories(temp.resolve("isolated-root"));
+        Path installedRoot = Files.createDirectories(temp.resolve("installed-root"));
+        Path hotUpdate = Files.createDirectories(installedRoot.resolve("hot_update"));
+        Path jarsDir = Files.createDirectories(hotUpdate.resolve("jars"));
+        buildShutdownHookRuntimeJar(temp, jarsDir.resolve("runtime.jar"));
+        Files.writeString(hotUpdate.resolve("standalone_load_manifest.json"), manifest("isolated-verify-build"));
+
+        File java = new File(System.getProperty("java.home"), "bin/java");
+        Process process = new ProcessBuilder(
+                java.getPath(),
+                "-Djugg.root.dir=" + emptyIsolatedRoot,
+                "-Djugg.install.dir=" + installedRoot,
+                "-cp",
+                System.getProperty("java.class.path"),
+                "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap",
+                "--verify"
+        ).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue("Bootstrap --verify timed out: " + output, process.waitFor(10, TimeUnit.SECONDS));
+        assertEquals("Bootstrap --verify should fall back to -Djugg.install.dir: " + output, 0, process.exitValue());
+        assertTrue("Expected verified build output, got: " + output,
+                output.contains("Jugg standalone verified: isolated-verify-build"));
+    }
+
+    @Test
+    public void stopAllSparesJuggDaemonWithoutRootPropertyForConfiguredRoot() throws Exception {
+        Path temp = Files.createTempDirectory("jugg-bootstrap-spare-env-daemon");
+        Path isolatedHome = Files.createDirectories(temp.resolve("home"));
+        Path configuredRoot = isolatedHome.resolve(".jugg");
+        Path isolatedRoot = Files.createDirectories(temp.resolve("isolated-root"));
+        Path daemonSrc = temp.resolve("daemon-src/com/sickworm/intellij/jugg/cmdline/standalone/JuggDaemonKt.java");
+        Path daemonClasses = Files.createDirectories(temp.resolve("daemon-classes"));
+        Files.createDirectories(daemonSrc.getParent());
+        Files.writeString(daemonSrc,
+                "package com.sickworm.intellij.jugg.cmdline.standalone;\n" +
+                "public final class JuggDaemonKt {\n" +
+                "    public static void main(String[] args) throws Exception {\n" +
+                "        java.nio.file.Files.writeString(java.nio.file.Path.of(System.getProperty(\"fake.ready\")), \"ready\");\n" +
+                "        Thread.sleep(Long.MAX_VALUE);\n" +
+                "    }\n" +
+                "}\n");
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(
+                null, null, null, "-d", daemonClasses.toString(), daemonSrc.toString()));
+
+        Path readyFile = temp.resolve("env-daemon.ready");
+        File java = new File(System.getProperty("java.home"), "bin/java");
+        ProcessBuilder daemonBuilder = new ProcessBuilder(
+                java.getPath(),
+                "-Dfake.ready=" + readyFile,
+                "-cp",
+                daemonClasses.toString(),
+                "com.sickworm.intellij.jugg.cmdline.standalone.JuggDaemonKt"
+        );
+        daemonBuilder.environment().put("JUGG_ROOT_DIR", isolatedRoot.toString());
+        Process envOnlyDaemon = daemonBuilder.start();
+        try {
+            for (int attempt = 0; attempt < 100 && !readyFile.toFile().isFile(); attempt++) {
+                Thread.sleep(20L);
+            }
+            assertTrue("Fake JuggDaemonKt did not start", readyFile.toFile().isFile());
+
+            Process stopCommand = new ProcessBuilder(
+                    java.getPath(),
+                    "-Duser.home=" + isolatedHome,
+                    "-Djugg.root.dir=" + configuredRoot,
+                    "-cp",
+                    System.getProperty("java.class.path"),
+                    "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap",
+                    "--stop-all"
+            ).redirectErrorStream(true).start();
+            assertTrue("StandaloneBootstrap --stop-all timed out", stopCommand.waitFor(15, TimeUnit.SECONDS));
+            String output = new String(stopCommand.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals("StandaloneBootstrap --stop-all failed: " + output, 0, stopCommand.exitValue());
+            assertFalse("Isolated JuggDaemonKt without -Djugg.root.dir must not be stopped by configured root",
+                    envOnlyDaemon.waitFor(200, TimeUnit.MILLISECONDS));
+        } finally {
+            envOnlyDaemon.destroyForcibly();
+            envOnlyDaemon.waitFor(5, TimeUnit.SECONDS);
+        }
+    }
+
     private Path buildShutdownHookRuntimeJar(Path temp, Path targetJar) throws Exception {
         Path srcDir = temp.resolve("runtime-src");
         Path classesDir = Files.createDirectories(temp.resolve("runtime-classes"));

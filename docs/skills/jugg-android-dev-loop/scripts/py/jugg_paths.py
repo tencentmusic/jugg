@@ -8,7 +8,22 @@ _DARWIN_F_GETPATH = 50
 _DARWIN_MAXPATHLEN = 1024
 
 
+_global_root_override = None
+
+
+def set_global_root_override(root):
+    """Override global_root() in-process (e.g. from CLI --config); pass None to clear."""
+    global _global_root_override
+    _global_root_override = None if root is None else Path(root)
+
+
 def global_root(home=None):
+    if home is None:
+        if _global_root_override is not None:
+            return _global_root_override
+        env_root = os.environ.get("JUGG_ROOT_DIR", "").strip()
+        if env_root:
+            return Path(os.path.expanduser(env_root))
     home = Path.home() if home is None else Path(home)
     try:
         text = (home / ".juggdir").read_text(encoding="utf-8").strip()

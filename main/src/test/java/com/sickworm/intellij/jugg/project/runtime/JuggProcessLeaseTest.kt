@@ -90,6 +90,33 @@ class JuggProcessLeaseTest {
         }
     }
 
+    @Test fun stopStandaloneProcessesSparesJuggDaemonWithoutRootPropertyForConfiguredRoot() {
+        val temp = Files.createTempDirectory("jugg-lease-daemon-no-prop").toFile()
+        val configuredRoot = File(temp, "configured-root").apply { mkdirs() }
+        val isolatedRoot = File(temp, "isolated-root").apply { mkdirs() }
+        JuggGlobalPathManager.writeRootLocation(configuredRoot)
+        val classes = compileFakeJuggDaemon(temp)
+        val envOnlyDaemon = startFakeJuggDaemon(classes, temp.resolve("env-only.ready"), rootProp = null, envRoot = isolatedRoot)
+        val explicitPropDaemon = startFakeJuggDaemon(classes, temp.resolve("explicit.ready"), rootProp = isolatedRoot, envRoot = null)
+        try {
+            val stoppedForConfigured = JuggProcessLease.stopStandaloneProcesses(configuredRoot)
+            assertFalse(envOnlyDaemon.pid() in stoppedForConfigured, "JuggDaemonKt without -Djugg.root.dir must not match configuredRootDir")
+            assertFalse(envOnlyDaemon.waitFor(200, TimeUnit.MILLISECONDS), "Isolated JuggDaemonKt without -Djugg.root.dir must stay alive")
+            assertFalse(explicitPropDaemon.waitFor(200, TimeUnit.MILLISECONDS), "Explicit isolated JuggDaemonKt must stay alive")
+
+            val stoppedForIsolated = JuggProcessLease.stopStandaloneProcesses(isolatedRoot)
+            assertTrue(explicitPropDaemon.pid() in stoppedForIsolated)
+            assertTrue(explicitPropDaemon.waitFor(5, TimeUnit.SECONDS))
+            assertFalse(envOnlyDaemon.waitFor(200, TimeUnit.MILLISECONDS), "Env-only JuggDaemonKt without lease is not killed by fallback scan")
+        } finally {
+            envOnlyDaemon.destroyForcibly()
+            explicitPropDaemon.destroyForcibly()
+            envOnlyDaemon.waitFor(5, TimeUnit.SECONDS)
+            explicitPropDaemon.waitFor(5, TimeUnit.SECONDS)
+            temp.deleteRecursively()
+        }
+    }
+
     @Test fun closeIsIdempotentAndRemovesLease() {
         val home = Files.createTempDirectory("jugg-lease-close").toFile()
         val root = File(home, "root")
@@ -267,6 +294,46 @@ class JuggProcessLeaseTest {
         }
         process.destroyForcibly()
         error("Fake standalone bootstrap did not start")
+    }
+
+    private fun compileFakeJuggDaemon(temp: File): File {
+        val source = temp.resolve("daemon-src/com/sickworm/intellij/jugg/cmdline/standalone/JuggDaemonKt.java")
+        val classes = temp.resolve("daemon-classes").apply { mkdirs() }
+        source.parentFile.mkdirs()
+        source.writeText("""
+            package com.sickworm.intellij.jugg.cmdline.standalone;
+            public final class JuggDaemonKt {
+                public static void main(String[] args) throws Exception {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(System.getProperty("fake.ready")), "ready");
+                    Thread.sleep(Long.MAX_VALUE);
+                }
+            }
+        """.trimIndent())
+        val compiler = checkNotNull(ToolProvider.getSystemJavaCompiler())
+        assertEquals(0, compiler.run(null, null, null, "-d", classes.path, source.path))
+        return classes
+    }
+
+    private fun startFakeJuggDaemon(classes: File, readyFile: File, rootProp: File?, envRoot: File?): Process {
+        val java = File(System.getProperty("java.home"), "bin/java")
+        val command = mutableListOf(
+            java.path,
+            "-Dfake.ready=${readyFile.path}",
+        )
+        if (rootProp != null) {
+            command += "-Djugg.root.dir=${rootProp.path}"
+        }
+        command += listOf("-cp", classes.path, "com.sickworm.intellij.jugg.cmdline.standalone.JuggDaemonKt")
+        val process = ProcessBuilder(command).apply {
+            if (envRoot != null) environment()["JUGG_ROOT_DIR"] = envRoot.path
+            else environment().remove("JUGG_ROOT_DIR")
+        }.start()
+        repeat(100) {
+            if (readyFile.isFile) return process
+            Thread.sleep(20)
+        }
+        process.destroyForcibly()
+        error("Fake JuggDaemonKt did not start")
     }
 
     companion object {

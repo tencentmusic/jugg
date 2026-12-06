@@ -62,6 +62,7 @@ class McpLocalServerTest {
 
     @Before
     fun setUp() {
+        System.clearProperty("jugg.mcp.port.range")
         PlatformApi.impl = IdeaPlatformApi()
         if (McpLocalServer.isRunning()) {
             McpLocalServer.stop()
@@ -70,6 +71,7 @@ class McpLocalServerTest {
 
     @After
     fun tearDown() {
+        System.clearProperty("jugg.mcp.port.range")
         PlatformApi.impl = IdeaPlatformApi()
         if (McpLocalServer.isRunning()) {
             McpLocalServer.stop()
@@ -138,7 +140,7 @@ class McpLocalServerTest {
             Assert.assertTrue(names.contains(McpToolActionRegistry.ToolNames.REINSTALL))
             Assert.assertTrue(names.contains(McpToolActionRegistry.ToolNames.GRADLE_BUILD))
             Assert.assertTrue(names.contains(McpToolActionRegistry.ToolNames.GET_COMPILE_STATUS))
-            Assert.assertTrue(names.contains(McpToolActionRegistry.ToolNames.SSH_INFO))
+            Assert.assertTrue(names.contains(McpToolActionRegistry.ToolNames.REMOTE_COMMAND))
             Assert.assertTrue(names.contains(McpToolActionRegistry.ToolNames.DEVICES))
             Assert.assertTrue(names.contains(McpToolActionRegistry.ToolNames.LAYOUT_DUMP))
             Assert.assertTrue(names.contains(McpToolActionRegistry.ToolNames.ACTIVITY_STACK))
@@ -1005,6 +1007,49 @@ class McpLocalServerTest {
             Assert.fail("Expected connection to ${address.hostAddress}:$port to fail after stop()")
         } catch (_: IOException) {
             // Expected once listener is stopped
+        }
+    }
+
+    @Test
+    fun testCustomPortRangeAndSinglePortBinding() {
+        val freePort = ServerSocket(0, 0, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))).use { it.localPort }
+
+        // Single-port override binds the exact requested port.
+        System.setProperty("jugg.mcp.port.range", freePort.toString())
+        McpLocalServer.start()
+        Assert.assertTrue(McpLocalServer.isRunning())
+        Assert.assertEquals(freePort, McpLocalServer.getPort())
+        McpLocalServer.stop()
+
+        // Inclusive range override binds inside the configured range and serves ping.
+        val rangeEnd = minOf(freePort + 2, 65535)
+        System.setProperty("jugg.mcp.port.range", "$freePort-$rangeEnd")
+        McpLocalServer.start()
+        Assert.assertTrue(McpLocalServer.isRunning())
+        Assert.assertTrue(
+            "Bound port ${McpLocalServer.getPort()} must be inside $freePort..$rangeEnd",
+            McpLocalServer.getPort() in freePort..rangeEnd,
+        )
+        val pingRequest = Request.Builder()
+            .url("http://127.0.0.1:${McpLocalServer.getPort()}/jugg-mcp")
+            .post("""{"jsonrpc":"2.0","id":301,"method":"ping","params":{}}""".toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(pingRequest).execute().use { response ->
+            Assert.assertEquals(200, response.code)
+        }
+    }
+
+    @Test
+    fun testMalformedPortRangeFailsFastWithoutBinding() {
+        val malformedValues = listOf("abc", "0", "65536", "13329-13320", "13320-13325-13329", "-13320", "13320-")
+        for (value in malformedValues) {
+            System.setProperty("jugg.mcp.port.range", value)
+            try {
+                McpLocalServer.start()
+                Assert.fail("Expected IllegalArgumentException for malformed jugg.mcp.port.range='$value'")
+            } catch (_: IllegalArgumentException) {
+                Assert.assertFalse("Server must not start on malformed port range '$value'", McpLocalServer.isRunning())
+            }
         }
     }
 

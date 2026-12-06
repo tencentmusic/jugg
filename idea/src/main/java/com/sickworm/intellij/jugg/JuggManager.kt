@@ -42,6 +42,7 @@ import com.sickworm.intellij.jugg.project.runtime.JuggSettingsProjectEffects
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.ai.skills.JuggCliAutoUpdater
 import com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent
+import com.sickworm.intellij.jugg.ide.e2e.IdeE2eServer
 import com.sickworm.intellij.jugg.ide.logic.*
 import com.sickworm.intellij.jugg.ide.ui.CheckUpdateHandler
 import com.sickworm.intellij.jugg.ide.ui.CheckUpdatesProgressDialog
@@ -244,6 +245,7 @@ class JuggManager @TestOnly constructor(
                 JuggArtifactCleanupManager(pathManager, logger.getInstance("JuggArtifactCleaner")).cleanup()
             }
         })
+        IdeE2eServer.register(project, this, controlPanelController)
     }
 
     private fun initializeRuntime() {
@@ -1067,6 +1069,7 @@ class JuggManager @TestOnly constructor(
 
     override fun dispose() {
         logger.debug("project ${pathManager.projectDir} dispose")
+        IdeE2eServer.unregister(project)
         JuggRunningTask.clearFirstRun(project)
         controlPanelController.clear()
         gradleProjectInfoLocalFetchManager.close()

@@ -4,10 +4,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "py"))
 
-from jugg_paths import global_root, standalone_project_log_dir
+from jugg_paths import global_root, set_global_root_override, standalone_project_log_dir
 
 
 class GlobalRootTest(unittest.TestCase):
@@ -24,6 +25,29 @@ class GlobalRootTest(unittest.TestCase):
             self.assertEqual(target, global_root(home))
             locator.write_bytes(b"\xff")
             self.assertEqual(home / ".jugg", global_root(home))
+
+    def test_global_root_prefers_override_and_env_ahead_of_juggdir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "home"
+            home.mkdir()
+            juggdir_target = Path(directory) / "from-juggdir"
+            env_target = Path(directory) / "from-env"
+            override_target = Path(directory) / "from-override"
+            (home / ".juggdir").write_text(f"juggdir: {juggdir_target}\n", encoding="utf-8")
+
+            try:
+                with patch.object(Path, "home", return_value=home), \
+                     patch.dict(os.environ, {"JUGG_ROOT_DIR": str(env_target)}, clear=False):
+                    self.assertEqual(env_target, global_root())
+                    set_global_root_override(override_target)
+                    self.assertEqual(override_target, global_root())
+                    set_global_root_override(None)
+                    self.assertEqual(env_target, global_root())
+                with patch.object(Path, "home", return_value=home), \
+                     patch.dict(os.environ, {"JUGG_ROOT_DIR": "   "}, clear=False):
+                    self.assertEqual(juggdir_target, global_root())
+            finally:
+                set_global_root_override(None)
 
     def test_standalone_project_log_dir_matches_canonical_project_hash(self):
         with tempfile.TemporaryDirectory() as directory:

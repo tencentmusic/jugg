@@ -100,6 +100,7 @@ def main() -> None:
     device_serial = ""
     runtime_type = ""
     if_compiling = "wait"
+    config_path = ""
     has_project_only_flag = False
     remaining = []
     i = 0
@@ -117,6 +118,20 @@ def main() -> None:
                       file=sys.stderr)
                 sys.exit(1)
             console = val
+        elif a == "--config":
+            if i + 1 >= len(args):
+                print("jugg: --config requires a path", file=sys.stderr)
+                sys.exit(1)
+            config_path = args[i + 1].strip()
+            if not config_path:
+                print("jugg: --config requires a path", file=sys.stderr)
+                sys.exit(1)
+            i += 1
+        elif a.startswith("--config="):
+            config_path = a[len("--config="):].strip()
+            if not config_path:
+                print("jugg: --config requires a path", file=sys.stderr)
+                sys.exit(1)
         elif a == "--project-dir":
             if i + 1 >= len(args):
                 print("jugg: --project-dir requires a path", file=sys.stderr)
@@ -227,6 +242,23 @@ def main() -> None:
     if subcmd == "settings" and has_project_only_flag:
         print("jugg: settings does not accept --serial or --if-compiling", file=sys.stderr)
         sys.exit(2)
+
+    jugglib.reset_config()
+    effective_config_path = config_path or os.environ.get("JUGG_CONFIG", "").strip()
+    if effective_config_path:
+        try:
+            loaded_config = jugglib.load_config(effective_config_path)
+        except (OSError, ValueError) as exc:
+            print(f"jugg: failed to load config '{effective_config_path}': {exc}", file=sys.stderr)
+            sys.exit(1)
+        if not runtime_type and loaded_config.runtime:
+            jugglib.set_runtime_type_override(loaded_config.runtime)
+
+    try:
+        jugglib._port_range_bounds()
+    except ValueError as exc:
+        print(f"jugg: invalid JUGG_MCP_PORT_RANGE: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     module_name, func_name = COMMANDS[subcmd]
 

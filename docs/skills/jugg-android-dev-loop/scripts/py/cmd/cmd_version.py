@@ -8,7 +8,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import jugglib
 
-CLI_VERSION = "1.0.37"
+CLI_VERSION = "1.0.38"
 
 
 def cmd_version(args: list[str]) -> None:

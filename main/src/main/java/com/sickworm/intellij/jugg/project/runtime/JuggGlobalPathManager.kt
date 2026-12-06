@@ -27,8 +27,8 @@ object JuggGlobalPathManager {
     /** Persisted Runtime settings for the active global root. */
     val settingsFile: File = File(rootDir, "settings.json")
 
-    /** Per-process lease directory under the current user's home. */
-    val processLeaseDir: File = File(currentUserHome, ".jugg-instances")
+    /** Per-process lease directory, isolated under `rootDir/instances` when `JUGG_ROOT_DIR` is overridden. */
+    val processLeaseDir: File = resolveProcessLeaseDir(rootDir)
 
     /** Configured Jugg root from the current user's `.juggdir`, or the preferred default. */
     val configuredRootDir: File
@@ -74,9 +74,29 @@ object JuggGlobalPathManager {
         }
     }
 
+    private fun explicitEnvRootDir(): File? =
+        System.getenv("JUGG_ROOT_DIR")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
+
     @JvmStatic
-    fun resolveRootDir(): File = System.getProperty("jugg.root.dir")?.let(::File)
+    fun resolveRootDir(): File = System.getProperty("jugg.root.dir")?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
+        ?: explicitEnvRootDir()
         ?: resolveWritableRoot(readConfiguredRootDir(currentUserHome), fallbackRootDir())
+
+    @JvmStatic
+    fun resolveProcessLeaseDir(resolvedRootDir: File = rootDir): File {
+        val explicit = System.getProperty("jugg.process.lease.dir")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: System.getenv("JUGG_PROCESS_LEASE_DIR")?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicit != null) {
+            return File(explicit)
+        }
+        // Normal standalone launchers always pass -Djugg.root.dir=<installedRoot> and share ~/.jugg-instances with IDEA.
+        // Only isolate the default lease dir automatically when JUGG_ROOT_DIR env override is explicitly set.
+        return if (explicitEnvRootDir() != null) {
+            File(resolvedRootDir, "instances")
+        } else {
+            File(currentUserHome, ".jugg-instances")
+        }
+    }
 
     fun writeRootLocation(root: File) {
         require(root.isAbsolute && !root.path.contains('\n') && !root.path.contains('\r'))

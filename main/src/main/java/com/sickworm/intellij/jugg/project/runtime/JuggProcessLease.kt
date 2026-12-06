@@ -51,6 +51,7 @@ class JuggProcessLease private constructor(
 
     companion object {
         private const val STANDALONE_BOOTSTRAP_MAIN = "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap"
+        private const val STANDALONE_DAEMON_MAIN = "com.sickworm.intellij.jugg.cmdline.standalone.JuggDaemonKt"
         private const val JUGG_ROOT_ARGUMENT = "-Djugg.root.dir="
         private const val STOP_ALL_ARGUMENT = "--stop-all"
         private const val VERIFY_ARGUMENT = "--verify"
@@ -105,7 +106,7 @@ class JuggProcessLease private constructor(
             }
         }
 
-        fun stopStandaloneProcesses(root: File = JuggGlobalPathManager.rootDir) {
+        fun stopStandaloneProcesses(root: File = JuggGlobalPathManager.rootDir): List<Long> {
             val currentPid = ProcessHandle.current().pid()
             val rootKey = pathKey(root)
             val discovered = LinkedHashMap<Long, ProcessHandle>()
@@ -124,7 +125,7 @@ class JuggProcessLease private constructor(
                 }
             }
             val processes = discovered.values.sortedBy { it.pid() }
-            if (processes.isEmpty()) return
+            if (processes.isEmpty()) return emptyList()
 
             val graceful = processes.filter { it.supportsNormalTermination() }
             graceful.forEach { it.destroy() }
@@ -137,6 +138,7 @@ class JuggProcessLease private constructor(
             check(survivors.none { it.isAlive }) {
                 "Failed to stop standalone daemon processes: ${survivors.filter { it.isAlive }.map { it.pid() }}"
             }
+            return processes.map { it.pid() }
         }
 
         fun liveProcesses(type: String, root: File): Set<Long> {
@@ -188,14 +190,18 @@ class JuggProcessLease private constructor(
 
         private fun isStandaloneDaemonInfo(info: ProcessHandle.Info, targetRootKey: String): Boolean {
             val arguments = extractArguments(info)
-            if (STANDALONE_BOOTSTRAP_MAIN !in arguments) return false
+            val isBootstrap = STANDALONE_BOOTSTRAP_MAIN in arguments
+            val isDaemon = STANDALONE_DAEMON_MAIN in arguments
+            if (!isBootstrap && !isDaemon) return false
             if (STOP_ALL_ARGUMENT in arguments || VERIFY_ARGUMENT in arguments) return false
-            val processRoot = arguments.firstOrNull { it.startsWith(JUGG_ROOT_ARGUMENT) }
+            val explicitRoot = arguments.firstOrNull { it.startsWith(JUGG_ROOT_ARGUMENT) }
                 ?.substringAfter('=')
                 ?.trim('"')
                 ?.takeIf { it.isNotBlank() }
                 ?.let(::File)
-                ?: JuggGlobalPathManager.configuredRootDir
+            // Isolated JuggDaemonKt processes configured via JUGG_ROOT_DIR are discovered strictly via JuggProcessLease;
+            // only StandaloneBootstrap may fall back to configuredRootDir when -Djugg.root.dir= is omitted.
+            val processRoot = explicitRoot ?: if (isBootstrap) JuggGlobalPathManager.configuredRootDir else return false
             return pathKey(processRoot) == targetRootKey
         }
 

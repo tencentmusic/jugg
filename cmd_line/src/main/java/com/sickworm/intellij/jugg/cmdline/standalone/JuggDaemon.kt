@@ -15,6 +15,7 @@ import java.util.logging.Level
 
 private const val DEFAULT_IDLE_TIMEOUT_MILLIS = 4 * 60 * 60 * 1000L
 private const val DEFAULT_IDLE_RECHECK_MILLIS = 60 * 1000L
+private const val STOP_ALL_ARGUMENT = "--stop-all"
 
 /** Hosts standalone project runtimes and the shared MCP HTTP server. */
 class JuggDaemon(
@@ -87,6 +88,15 @@ fun main(args: Array<String>) {
 }
 
 internal fun runStandaloneDaemon(args: Array<String>) {
+    if (isStopAll(args)) {
+        val stoppedPids = JuggProcessLease.stopStandaloneProcesses()
+        if (stoppedPids.isEmpty()) {
+            println("No Jugg standalone Runtime is running.")
+        } else {
+            println("Stopped all Jugg standalone Runtimes (PID: ${stoppedPids.joinToString(", ")}).")
+        }
+        return
+    }
     val projectDirs = parseProjectDirs(args)
     val originalOut = System.out
     val originalErr = System.err
@@ -156,6 +166,14 @@ internal fun runStandaloneDaemon(args: Array<String>) {
         }
         disposeStartupLogger()
     }
+}
+
+private fun isStopAll(args: Array<String>): Boolean {
+    if (args.size == 1 && args[0] == STOP_ALL_ARGUMENT) return true
+    if (args.any { it == STOP_ALL_ARGUMENT }) {
+        throw IllegalArgumentException("$STOP_ALL_ARGUMENT does not accept other arguments")
+    }
+    return false
 }
 
 private fun parseProjectDirs(args: Array<String>): List<File> {

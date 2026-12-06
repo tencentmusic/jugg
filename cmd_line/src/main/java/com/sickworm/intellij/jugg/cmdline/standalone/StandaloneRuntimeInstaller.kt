@@ -163,7 +163,12 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
               echo "jugg-standalone: Java was not found. Set JAVA_HOME or add java to PATH." >&2
               exit 127
             fi
-            exec "${'$'}JAVA_CMD" "-Djugg.root.dir=${shellPath(juggRootDir)}" -cp "${shellPath(bootstrapDir)}/*" $javaMain "${'$'}@"
+            if [ -n "${'$'}{JUGG_ROOT_DIR:-}" ]; then
+              JUGG_EFFECTIVE_ROOT="${'$'}JUGG_ROOT_DIR"
+            else
+              JUGG_EFFECTIVE_ROOT="${shellPath(juggRootDir)}"
+            fi
+            exec "${'$'}JAVA_CMD" "-Djugg.root.dir=${'$'}JUGG_EFFECTIVE_ROOT" "-Djugg.install.dir=${shellPath(juggRootDir)}" -cp "${shellPath(bootstrapDir)}/*" $javaMain "${'$'}@"
         """.trimIndent() + "\n"
         val windows = """
             @echo off
@@ -179,7 +184,9 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
             )
             set "JAVA_EXE=java"
             :run
-            "%JAVA_EXE%" "-Djugg.root.dir=${juggRootDir.absolutePath.replace("%", "%%")}" -cp "${bootstrapDir.absolutePath.replace("%", "%%")}\*" $javaMain %*
+            set "JUGG_EFFECTIVE_ROOT=${juggRootDir.absolutePath.replace("%", "%%")}"
+            if defined JUGG_ROOT_DIR if not "%JUGG_ROOT_DIR%"=="" set "JUGG_EFFECTIVE_ROOT=%JUGG_ROOT_DIR%"
+            "%JAVA_EXE%" "-Djugg.root.dir=%JUGG_EFFECTIVE_ROOT%" "-Djugg.install.dir=${juggRootDir.absolutePath.replace("%", "%%")}" -cp "${bootstrapDir.absolutePath.replace("%", "%%")}\*" $javaMain %*
             exit /b %ERRORLEVEL%
         """.trimIndent().replace("\n", "\r\n") + "\r\n"
         writeTextAtomically(binDir.resolve("jugg-standalone"), posix, executable = true)

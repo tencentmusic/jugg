@@ -6,7 +6,7 @@ Provides: port detection, projectDir resolution, record session management,
 
 from __future__ import annotations
 
-from jugg_paths import global_root, standalone_project_log_dir
+from jugg_paths import global_root, set_global_root_override, standalone_project_log_dir
 
 import contextlib
 import hashlib
@@ -27,9 +27,204 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional, Union
 
 
-# ─── cache paths (overridable via env) ───────────────────────────────────────
+# ─── CLI config isolation ────────────────────────────────────────────────────
+
+_DEFAULT_PORT_START = 12320
+_DEFAULT_PORT_END = 12329
+_ALLOWED_CONFIG_KEYS = frozenset({
+    "juggRootDir",
+    "portRange",
+    "cacheDir",
+    "launcher",
+    "runtime",
+    "processLeaseDir",
+})
+
+
+@dataclass(frozen=True)
+class CliConfig:
+    """Optional isolated runtime/CLI configuration loaded via --config or JUGG_CONFIG."""
+    jugg_root_dir: Optional[Path] = None
+    port_range: Optional[tuple[int, int]] = None
+    cache_dir: Optional[Path] = None
+    launcher: Optional[Path] = None
+    runtime: Optional[str] = None
+    process_lease_dir: Optional[Path] = None
+
+
+_cli_config: Optional[CliConfig] = None
+
+
+def _is_ascii_digits(text: str) -> bool:
+    return bool(text) and all("0" <= ch <= "9" for ch in text)
+
+
+def _parse_port_range_str(raw: str) -> tuple[int, int]:
+    trimmed = raw.strip()
+    if not trimmed:
+        raise ValueError("portRange must not be empty")
+    if "-" in trimmed:
+        parts = trimmed.split("-")
+        if len(parts) != 2:
+            raise ValueError(f"Invalid portRange '{raw}': expected '<port>' or '<start>-<end>'")
+        start_s, end_s = parts[0].strip(), parts[1].strip()
+        if not _is_ascii_digits(start_s) or not _is_ascii_digits(end_s):
+            raise ValueError(f"Invalid portRange '{raw}': ports must be integers")
+        start, end = int(start_s), int(end_s)
+    else:
+        if not _is_ascii_digits(trimmed):
+            raise ValueError(f"Invalid portRange '{raw}': port must be an integer")
+        start = end = int(trimmed)
+    if start < 1 or end > 65535 or start > end:
+        raise ValueError(f"Invalid portRange '{raw}': must satisfy 1 <= start <= end <= 65535")
+    return (start, end)
+
+
+def _parse_port_range(value: Any) -> tuple[int, int]:
+    if isinstance(value, bool):
+        raise ValueError("Invalid 'portRange': boolean is not a valid port")
+    if isinstance(value, int):
+        if value < 1 or value > 65535:
+            raise ValueError(f"Invalid 'portRange': port {value} must be in 1..65535")
+        return (value, value)
+    if isinstance(value, list):
+        if len(value) != 2 or any(isinstance(item, bool) or not isinstance(item, int) for item in value):
+            raise ValueError("Invalid 'portRange': list must contain exactly two integers [start, end]")
+        start, end = value[0], value[1]
+        if start < 1 or end > 65535 or start > end:
+            raise ValueError("Invalid 'portRange': must satisfy 1 <= start <= end <= 65535")
+        return (start, end)
+    if isinstance(value, str):
+        return _parse_port_range_str(value)
+    raise ValueError("Invalid 'portRange': expected [start, end], int, or 'start-end' string")
+
+
+def _parse_config_path(value: Any, field: str, config_dir: Path) -> Path:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Invalid '{field}': must be a non-empty string path")
+    expanded = Path(os.path.expanduser(value.strip()))
+    if not expanded.is_absolute():
+        return (config_dir / expanded).resolve()
+    return expanded
+
+
+def load_config(path: Union[str, Path]) -> CliConfig:
+    """Load and validate an isolated CLI config JSON file and apply it to jugglib."""
+    global _cli_config
+    config_path = Path(os.path.expanduser(str(path)))
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Config file not found: {config_path}")
+    raw_text = config_path.read_text(encoding="utf-8")
+    try:
+        data = json.loads(raw_text)
+    except ValueError as exc:
+        raise ValueError(f"Invalid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("Config file root must be a JSON object")
+    unknown_keys = sorted(key for key in data if key not in _ALLOWED_CONFIG_KEYS)
+    if unknown_keys:
+        raise ValueError(f"Unknown config key(s): {', '.join(unknown_keys)}")
+
+    config_dir = config_path.resolve().parent
+    jugg_root_dir: Optional[Path] = None
+    if data.get("juggRootDir") is not None:
+        jugg_root_dir = _parse_config_path(data["juggRootDir"], "juggRootDir", config_dir)
+
+    port_range: Optional[tuple[int, int]] = None
+    if data.get("portRange") is not None:
+        port_range = _parse_port_range(data["portRange"])
+
+    cache_dir: Optional[Path] = None
+    if data.get("cacheDir") is not None:
+        cache_dir = _parse_config_path(data["cacheDir"], "cacheDir", config_dir)
+    elif jugg_root_dir is not None:
+        cache_dir = jugg_root_dir / "cache"
+
+    launcher: Optional[Path] = None
+    if data.get("launcher") is not None:
+        launcher = _parse_config_path(data["launcher"], "launcher", config_dir)
+
+    runtime: Optional[str] = None
+    if data.get("runtime") is not None:
+        raw_runtime = data["runtime"]
+        if not isinstance(raw_runtime, str) or raw_runtime not in ("idea", "standalone"):
+            raise ValueError("Invalid 'runtime': expected 'idea' or 'standalone'")
+        runtime = raw_runtime
+
+    process_lease_dir: Optional[Path] = None
+    if data.get("processLeaseDir") is not None:
+        process_lease_dir = _parse_config_path(data["processLeaseDir"], "processLeaseDir", config_dir)
+    elif jugg_root_dir is not None:
+        process_lease_dir = jugg_root_dir / "instances"
+
+    config = CliConfig(
+        jugg_root_dir=jugg_root_dir,
+        port_range=port_range,
+        cache_dir=cache_dir,
+        launcher=launcher,
+        runtime=runtime,
+        process_lease_dir=process_lease_dir,
+    )
+    _cli_config = config
+    set_global_root_override(config.jugg_root_dir)
+    return config
+
+
+def reset_config() -> None:
+    """Clear any loaded CLI config and restore default path/port resolution."""
+    global _cli_config
+    _cli_config = None
+    set_global_root_override(None)
+
+
+def get_config() -> Optional[CliConfig]:
+    """Return the active loaded CLI config, or None when using default settings."""
+    return _cli_config
+
+
+def _port_range_bounds() -> tuple[int, int]:
+    if _cli_config is not None and _cli_config.port_range is not None:
+        return _cli_config.port_range
+    env_range = os.environ.get("JUGG_MCP_PORT_RANGE", "").strip()
+    if env_range:
+        return _parse_port_range_str(env_range)
+    return (_DEFAULT_PORT_START, _DEFAULT_PORT_END)
+
+
+def _port_range() -> range:
+    start, end = _port_range_bounds()
+    return range(start, end + 1)
+
+
+def _port_range_label() -> str:
+    start, end = _port_range_bounds()
+    return str(start) if start == end else f"{start}-{end}"
+
+
+def _standalone_subprocess_env() -> Optional[dict[str, str]]:
+    """Build subprocess env overrides from loaded CLI config without mutating os.environ."""
+    if _cli_config is None:
+        return None
+    overrides: dict[str, str] = {}
+    if _cli_config.jugg_root_dir is not None:
+        overrides["JUGG_ROOT_DIR"] = str(_cli_config.jugg_root_dir)
+    if _cli_config.port_range is not None:
+        start, end = _cli_config.port_range
+        overrides["JUGG_MCP_PORT_RANGE"] = f"{start}-{end}"
+    if _cli_config.process_lease_dir is not None:
+        overrides["JUGG_PROCESS_LEASE_DIR"] = str(_cli_config.process_lease_dir)
+    if not overrides:
+        return None
+    env = os.environ.copy()
+    env.update(overrides)
+    return env
+
+
+# ─── cache paths (overridable via config/env) ────────────────────────────────
 
 def _cache_dir() -> Path:
+    if _cli_config is not None and _cli_config.cache_dir is not None:
+        return _cli_config.cache_dir
     d = os.environ.get("JUGG_CACHE_DIR")
     if d:
         return Path(d)
@@ -41,6 +236,8 @@ def _cache_dir() -> Path:
 
 
 def _port_cache_path() -> Path:
+    if _cli_config is not None and _cli_config.cache_dir is not None:
+        return _cli_config.cache_dir / "port"
     p = os.environ.get("JUGG_PORT_CACHE")
     return Path(p) if p else _cache_dir() / "port"
 
@@ -206,15 +403,15 @@ def _scan_ports(ports: Iterable[int]) -> dict[int, PortProbeResult]:
     port_list = list(ports)
     if not port_list:
         return {}
-    with ThreadPoolExecutor(max_workers=len(port_list)) as executor:
+    with ThreadPoolExecutor(max_workers=min(len(port_list), 32)) as executor:
         results = executor.map(_probe_port, port_list)
     return dict(zip(port_list, results))
 
 
 def _print_port_probe_failure(results: dict[int, PortProbeResult]) -> None:
-    print("ERROR: No Jugg IDEA or standalone runtime found on ports 12320-12329.", file=sys.stderr)
+    print(f"ERROR: No Jugg IDEA or standalone runtime found on ports {_port_range_label()}.", file=sys.stderr)
     print("Port probe summary:", file=sys.stderr)
-    for port in range(12320, 12330):
+    for port in _port_range():
         result = results.get(port)
         summary = result.summary if result else "not checked"
         print(f"  {port}: {summary}", file=sys.stderr)
@@ -290,7 +487,7 @@ def discover_runtime_endpoints() -> list[RuntimeEndpoint]:
     """Probe all MCP ports and return their runtime/project ownership."""
     results: dict[int, PortProbeResult] = {}
     cached = read_port_cache()
-    scan_results = _scan_ports(range(12320, 12330))
+    scan_results = _scan_ports(_port_range())
     results.update(scan_results)
     retry_ports = [
         port for port, result in results.items()
@@ -537,6 +734,8 @@ def _runtime_owns_project(
 
 
 def _standalone_launcher_path() -> Path:
+    if _cli_config is not None and _cli_config.launcher is not None:
+        return _cli_config.launcher
     configured = os.environ.get("JUGG_STANDALONE_LAUNCHER")
     if configured:
         return Path(configured)
@@ -599,7 +798,10 @@ def launch_standalone(project_dir: str) -> StandaloneLaunch:
         if project_dir else _cache_dir() / "standalone_startup.0.log"
     )
     startup_log.parent.mkdir(parents=True, exist_ok=True)
-    popen_args = {"stdin": subprocess.DEVNULL, "close_fds": True}
+    popen_args: dict[str, Any] = {"stdin": subprocess.DEVNULL, "close_fds": True}
+    subprocess_env = _standalone_subprocess_env()
+    if subprocess_env is not None:
+        popen_args["env"] = subprocess_env
     creation_flags = 0
     if sys.platform == "win32":
         creation_flags = (
@@ -712,6 +914,8 @@ def _standalone_launch_lock(project_dir: str):
 
 def _standalone_launch_lock_path(project_dir: str) -> Path:
     del project_dir
+    if _cli_config is not None and _cli_config.jugg_root_dir is not None:
+        return _cli_config.jugg_root_dir / "locks" / "standalone.launch.lock"
     configured = os.environ.get("JUGG_STANDALONE_LAUNCH_LOCK")
     return Path(configured) if configured else global_root() / "locks" / "standalone.launch.lock"
 
@@ -964,7 +1168,7 @@ def resolve_version_port() -> int:
         if launch is not None:
             _print_standalone_startup_failure(launch, "startup timed out")
         _print_runtime_discovery_failure(endpoints)
-        results = _scan_ports(range(12320, 12330))
+        results = _scan_ports(_port_range())
         _print_port_probe_failure(results)
         sys.exit(1)
 
@@ -1071,7 +1275,7 @@ def resolve_port() -> int:
         if launch is not None:
             _print_standalone_startup_failure(launch, "startup timed out")
         _print_runtime_discovery_failure(endpoints)
-        results = _scan_ports(range(12320, 12330))
+        results = _scan_ports(_port_range())
         _print_port_probe_failure(results)
         sys.exit(1)
 
@@ -1105,7 +1309,7 @@ def http_post(port: int, body: str, timeout: int = 120) -> dict:
         sys.exit(1)
 
 
-def raw_call(port: int, tool: str, params: dict) -> dict:
+def raw_call(port: int, tool: str, params: dict, timeout: Optional[int] = None) -> dict:
     """Assemble JSON-RPC 2.0 tools/call body and POST it."""
     global _selected_project_registered
     request_params = dict(params)
@@ -1123,20 +1327,33 @@ def raw_call(port: int, tool: str, params: dict) -> dict:
         and isinstance(project_dir, str)
         and _project_dir_key(project_dir) == _project_dir_key(_selected_project_dir)
     ):
-        response = _http_post_with_registration_heartbeat(port, body, project_dir)
+        effective_timeout = (
+            max(_STANDALONE_STARTUP_TIMEOUT_SECONDS, timeout)
+            if timeout is not None
+            else _STANDALONE_STARTUP_TIMEOUT_SECONDS
+        )
+        response = _http_post_with_registration_heartbeat(
+            port, body, project_dir, timeout=effective_timeout
+        )
         if extract_structured(response).get("errorCode") not in PROJECT_REGISTRATION_REJECTED_ERRORS:
             _selected_project_registered = True
         return response
-    return http_post(port, body)
+    effective_timeout = max(120, timeout) if timeout is not None else 120
+    return http_post(port, body, timeout=effective_timeout)
 
 
-def _http_post_with_registration_heartbeat(port: int, body: str, project_dir: str) -> dict:
+def _http_post_with_registration_heartbeat(
+    port: int,
+    body: str,
+    project_dir: str,
+    timeout: int = _STANDALONE_STARTUP_TIMEOUT_SECONDS,
+) -> dict:
     result: dict[str, Any] = {}
     completed = threading.Event()
 
     def post() -> None:
         try:
-            result["response"] = http_post(port, body, timeout=_STANDALONE_STARTUP_TIMEOUT_SECONDS)
+            result["response"] = http_post(port, body, timeout=timeout)
         except BaseException as error:
             result["error"] = error
         finally:

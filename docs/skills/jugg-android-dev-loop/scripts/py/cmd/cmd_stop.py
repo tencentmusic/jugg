@@ -26,7 +26,11 @@ def cmd_stop(args: list[str]) -> None:
         sys.exit(1)
 
     command = jugglib._standalone_launcher_command(launcher, ["--stop-all"])
-    result = subprocess.run(command, capture_output=True, text=True)
+    subprocess_env = jugglib._standalone_subprocess_env()
+    run_kwargs = {"capture_output": True, "text": True}
+    if subprocess_env is not None:
+        run_kwargs["env"] = subprocess_env
+    result = subprocess.run(command, **run_kwargs)
     message = _result_message(result)
 
     if jugglib.json_mode:

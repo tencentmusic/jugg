@@ -27,6 +27,7 @@ Help AI complete a task with minimal context:
 | Task type | Minimum required documents | Code entry points (examples) |
 |-----------|----------------------------|------------------------------|
 | **Testing and verification strategy / TDD / new testcase** | `06_testing.md` | `main/src/test/java/com/sickworm/intellij/jugg/deploy/data/DeployDataGeneratorTest.kt`, `idea/src/test/java/com/sickworm/intellij/jugg/manager/TopLevelFlowTest.kt`, `idea/src/test/java/com/sickworm/intellij/jugg/deploy/run/DeployCompatArchitectureTest.kt` |
+| **E2E testing / CLI isolated runtime (`--config`) / IDE E2E (`IdeE2eServer`)** | `06_e2e_testing.md`, `06_testing.md` | `docs/skills/jugg-android-dev-loop/scripts/py/jugglib.py`, `JuggGlobalPathManager.kt`, `McpLocalServer.kt`, `JuggDaemon.kt`, `idea/src/main/java/com/sickworm/intellij/jugg/ide/e2e/IdeE2eServer.kt` |
 | **App or library androidTest support / instrumentation run flow** | `06_android_test.md`, `06_testing.md` | `JuggAndroidTestRunConfiguration.kt`, `JuggAndroidTestLineMarkerContributor.kt`, `LibraryTestApkBackfillHelper.kt`, `InstrumentationSmRunnerBridge.kt`, `TestLauncher.kt` |
 | Overall architecture / module boundaries | `98_code_map.md`, `01_architecture.md` | - |
 | Compilation failure / fallback policy | `98_code_map.md`, `02_compile_core.md`, `02_compile_source.md` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/JuggCompilerHelper.kt`, `main/src/main/java/com/sickworm/intellij/jugg/compiler/JuggCompiler.kt` |
@@ -90,6 +91,7 @@ Help AI complete a task with minimal context:
 | `04_engineering_compat.md` | AS version adapters, Stub verification, Standalone host lifecycle and locks, IDE-free CI commands |
 | `05_utilities.md` | Shared paths, settings/profiles, APK signing, backend, diagnostics, CLI safety, Git, and platform boundaries |
 | `06_testing.md` | Testing and verification strategy: evidence, test-value gate, alternative verification, behavior owner, TDD, L0–L3 layers, and testcases |
+| `06_e2e_testing.md` | Real-process E2E testing architecture and isolation: CLI `--config` / `JUGG_CONFIG` standalone sharding, JVM root/lease/port isolation, and opt-in `IdeE2eServer` (`POST /invoke`) |
 | `06_android_test.md` | App and library androidTest: target/model state, APK identity and ownership, library Test APK backfill, instrumentation results and log attribution; verification policy is in `06_testing.md` |
 | `08_mcp_design.md` | MCP routing, validation, response shapes, Host capability boundary, and change checklist |
 | `08_mcp_layout_verify_design.md` | UI layout verification design: public tool boundary, evidence chain, unit conversion, and unregistered-action risks |

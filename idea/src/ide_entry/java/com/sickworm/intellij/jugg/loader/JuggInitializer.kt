@@ -50,7 +50,11 @@ object JuggInitializer {
         instanceSet[projectDir] = instance
         instance.init()
 
-        McpLocalServer.start()
+        try {
+            McpLocalServer.start()
+        } catch (e: IllegalArgumentException) {
+            logger.warn("Failed to start MCP Local Server due to invalid port configuration", e)
+        }
     }
 
     @Synchronized

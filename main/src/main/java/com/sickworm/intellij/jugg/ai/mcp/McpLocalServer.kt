@@ -25,8 +25,10 @@ import java.util.concurrent.Executors
  * McpLocalServer hosts the local MCP HTTP endpoint, validates protocol headers, and routes JSON-RPC requests to tool handlers.
  */
 object McpLocalServer {
-    private const val PORT_START = 12320
-    private const val PORT_END = 12329
+    private const val DEFAULT_PORT_START = 12320
+    private const val DEFAULT_PORT_END = 12329
+    private const val PORT_RANGE_PROPERTY = "jugg.mcp.port.range"
+    private const val PORT_RANGE_ENV = "JUGG_MCP_PORT_RANGE"
     private const val PORT_PROBE_TIMEOUT_MS = 100
     private const val CONTEXT_PATH = "/jugg-mcp"
 
@@ -42,10 +44,12 @@ object McpLocalServer {
         byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
     )
 
+    @Volatile
     private var server: HttpServer? = null
     private var ipv6Server: HttpServer? = null
     private var executor: ExecutorService? = null
-    private var actualPort: Int = PORT_START
+    @Volatile
+    private var actualPort: Int = 0
     @Volatile
     private var externalActivityListener: () -> Unit = {}
     private val gson = Gson()
@@ -73,15 +77,17 @@ object McpLocalServer {
 
     private val logger = JuggLogger.getGlobalLogger("McpLocalServer")
 
+    @Synchronized
     fun start(onExternalActivity: () -> Unit = {}) {
         if (server != null) {
             logger.debug("start: Server is already running")
             return
         }
+        val portRange = resolvePortRange()
         externalActivityListener = onExternalActivity
 
         var lastException: IOException? = null
-        for (port in PORT_START..PORT_END) {
+        for (port in portRange) {
             // Avoid shadowing an existing wildcard or loopback listener (e.g., an older IDE instance) via SO_REUSEADDR on BSD/macOS,
             // and avoid split-brain localhost routing if another process already owns the same port on IPv6 loopback.
             if (isLoopbackPortInUse(IPV4_LOOPBACK, port) || isLoopbackPortInUse(IPV6_LOOPBACK, port)) {
@@ -128,9 +134,49 @@ object McpLocalServer {
         }
 
         val lastError = lastException?.message ?: "all ports are already in use"
-        logger.debug("start: Failed to start MCP Local Server on any port in range $PORT_START-$PORT_END. Last error: $lastError")
+        val rangeLabel = if (portRange.first == portRange.last) "${portRange.first}" else "${portRange.first}-${portRange.last}"
+        logger.warn("start: Failed to start MCP Local Server on any port in range $rangeLabel. Last error: $lastError")
     }
 
+    internal fun resolvePortRange(): IntRange {
+        val raw = System.getProperty(PORT_RANGE_PROPERTY)?.takeIf { it.isNotBlank() }
+            ?: System.getenv(PORT_RANGE_ENV)?.takeIf { it.isNotBlank() }
+            ?: return DEFAULT_PORT_START..DEFAULT_PORT_END
+        return parsePortRange(raw)
+    }
+
+    internal fun parsePortRange(raw: String): IntRange {
+        val trimmed = raw.trim()
+        if ('-' !in trimmed) {
+            val port = parsePortNumber(trimmed, raw)
+            return port..port
+        }
+        val parts = trimmed.split('-')
+        if (parts.size != 2) {
+            throw IllegalArgumentException("Invalid MCP port range '$raw': expected '<port>' or '<start>-<end>'")
+        }
+        val start = parsePortNumber(parts[0], raw)
+        val end = parsePortNumber(parts[1], raw)
+        if (start > end) {
+            throw IllegalArgumentException("Invalid MCP port range '$raw': start port $start exceeds end port $end")
+        }
+        return start..end
+    }
+
+    private fun parsePortNumber(text: String, raw: String): Int {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || !trimmed.all { it in '0'..'9' }) {
+            throw IllegalArgumentException("Invalid MCP port range '$raw': invalid port '$text'")
+        }
+        val port = trimmed.toIntOrNull()
+            ?: throw IllegalArgumentException("Invalid MCP port range '$raw': port out of range '$text'")
+        if (port !in 1..65535) {
+            throw IllegalArgumentException("Invalid MCP port range '$raw': port $port must be in 1..65535")
+        }
+        return port
+    }
+
+    @Synchronized
     fun stop() {
         ipv6Server?.let { httpServer ->
             runCatching { httpServer.stop(0) }
@@ -142,6 +188,7 @@ object McpLocalServer {
             server = null
             logger.debug("MCP Local Server stopped")
         }
+        actualPort = 0
         executor?.shutdownNow()
         executor = null
         externalActivityListener = {}

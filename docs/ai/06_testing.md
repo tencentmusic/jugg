@@ -42,7 +42,7 @@ The layer locates a test **after** it passes the value gate:
 | L0 | No valuable automation; use the appropriate alternative evidence. |
 | L1 | Deterministic domain rule, parser, serialization, generated artifact, DEX/APK transform, or narrow transport algorithm; prefer `main/src/test` for IDE-independent behavior. |
 | L2 | Multi-class recovery, retry, compatibility, concurrent state, or IDE orchestration; usually `idea/src/test`. Mockito can isolate external dependencies while asserting a business result. |
-| L3 | User-visible main Flow such as Run → compile → deploy or instrumentation; `idea/src/test/.../manager/*FlowTest` or a documented real-device matrix. |
+| L3 | User-visible main Flow such as Run → compile → deploy or instrumentation; `idea/src/test/.../manager/*FlowTest` or a documented real-device matrix. For real-process E2E suites (CLI isolated `--config` standalone sharding and opt-in `IdeE2eServer` for IDE-only paths), see `06_e2e_testing.md`. |
 
 One primary owner should protect each behavior. Extend it for a new state, exception, or compatibility branch; do not create a test for every intermediate class or retest forwarding through factory, carrier, manager, action, and HTTP layers. Keep static architecture guards in `*ArchitectureTest` / `*ContractTest` files separate from behavioral tests. Create a new test file only for independent behavior with no suitable owner.
 

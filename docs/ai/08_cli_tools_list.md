@@ -48,7 +48,9 @@ The public CLI is an MCP client, except `stop`, which invokes the standalone lau
 
 ### 3.1 Dispatch and help
 
-The global options are `--console=plain|rich|json`, `--project-dir PATH`, `--serial SERIAL`, `--runtime idea|standalone`, and `--if-compiling wait|interrupt`. `jugg.py` extracts them before subcommand dispatch. `--projectDir` and `--ifCompiling` are accepted camelCase forms. Direct `python3 jugg.py` defaults to plain output; wrappers choose rich. `json` prints MCP `structuredContent` without progress on stdout. `report` is an exception: it always shows the review list and interactive confirmation, even with `--console=json`. Help (`jugg --help`, `jugg help <command>`, `jugg <command> --help`) reads the local registry without project or MCP discovery.
+The global options are `--console=plain|rich|json`, `--project-dir PATH`, `--serial SERIAL`, `--runtime idea|standalone`, `--if-compiling wait|interrupt`, and internal isolation flag `--config PATH` (or `JUGG_CONFIG` env var; `--config` wins). `jugg.py` extracts them before subcommand dispatch. `--projectDir` and `--ifCompiling` are accepted camelCase forms. Direct `python3 jugg.py` defaults to plain output; wrappers choose rich. `json` prints MCP `structuredContent` without progress on stdout. `report` is an exception: it always shows the review list and interactive confirmation, even with `--console=json`. Help (`jugg --help`, `jugg help <command>`, `jugg <command> --help`) reads the local registry without project or MCP discovery.
+
+When `--config` / `JUGG_CONFIG` loads a JSON config (`juggRootDir`, `portRange`, `cacheDir`, `launcher`, `runtime`, `processLeaseDir`; unknown keys rejected), loaded fields take precedence over ambient `JUGG_*` env vars, derive `<juggRootDir>/cache` and `<juggRootDir>/instances` when omitted, restrict port scanning to `portRange`, and pass `JUGG_ROOT_DIR`, `JUGG_MCP_PORT_RANGE`, and `JUGG_PROCESS_LEASE_DIR` to launched standalone daemons and `jugg stop`. Explicit `--runtime` still overrides `config.runtime`. See [06_e2e_testing.md](06_e2e_testing.md) for full isolation rules.
 
 ### 3.2 Project and Runtime selection
 
@@ -89,6 +91,7 @@ The CLI supports Python 3.7+. `docs/skills/python_compat.json` is the compatibil
 - [08_mcp_tools_list.md](08_mcp_tools_list.md): tool catalog and diagnostic contract; use live `tools/list` for exact parameters.
 - [08_mcp_design.md](08_mcp_design.md): protocol, host capability, and synchronization rules.
 - [06_testing.md](06_testing.md): verification evidence and targeted testing.
+- [06_e2e_testing.md](06_e2e_testing.md): CLI `--config` isolation, JVM root/lease/port overrides, and IDE E2E entry.
 
 ## 8. Layout and terminal result updates
 

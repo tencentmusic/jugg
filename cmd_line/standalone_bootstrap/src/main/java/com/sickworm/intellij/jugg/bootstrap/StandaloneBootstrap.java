@@ -32,9 +32,11 @@ import java.util.stream.Stream;
 public final class StandaloneBootstrap {
     private static final Gson GSON = new Gson();
     private static final String MAIN_CLASS = "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap";
+    private static final String DAEMON_MAIN_CLASS = "com.sickworm.intellij.jugg.cmdline.standalone.JuggDaemonKt";
     private static final String STOP_ALL_ARGUMENT = "--stop-all";
     private static final String VERIFY_ARGUMENT = "--verify";
     private static final String ROOT_ARGUMENT = "-Djugg.root.dir=";
+    private static final String INSTALL_DIR_PROPERTY = "jugg.install.dir";
     private static final String STANDALONE_LEASE_TYPE = "standalone";
     private static final long MAX_LEASE_METADATA_BYTES = 64 * 1024L;
     private static final long STOP_TIMEOUT_MILLIS = 5_000L;
@@ -53,7 +55,7 @@ public final class StandaloneBootstrap {
             }
             return;
         }
-        File hotUpdate = new File(root, "hot_update");
+        File hotUpdate = resolveHotUpdateDir(root);
         Manifest manifest = read(new File(hotUpdate, "standalone_load_manifest.json"), Manifest.class);
         if (manifest == null || manifest.jarFileNames == null || manifest.jarFileNames.isEmpty()) {
             throw new IllegalStateException("Jugg standalone is not installed");
@@ -167,25 +169,42 @@ public final class StandaloneBootstrap {
         return false;
     }
 
+    static File resolveHotUpdateDir(File root) {
+        File hotUpdate = new File(root, "hot_update");
+        if (new File(hotUpdate, "standalone_load_manifest.json").isFile()) {
+            return hotUpdate;
+        }
+        String installDir = System.getProperty(INSTALL_DIR_PROPERTY);
+        if (installDir != null && !installDir.isBlank()) {
+            return new File(installDir.trim(), "hot_update");
+        }
+        return hotUpdate;
+    }
+
     static boolean isStandaloneDaemon(ProcessHandle process, String rootKey) {
         List<String> arguments = extractArguments(process.info());
-        return arguments.contains(MAIN_CLASS)
-                && rootKey.equals(processRootKey(arguments))
-                && !isControlInvocation(arguments);
+        boolean isBootstrap = arguments.contains(MAIN_CLASS);
+        boolean isDaemon = arguments.contains(DAEMON_MAIN_CLASS);
+        if (!isBootstrap && !isDaemon) return false;
+        if (isControlInvocation(arguments)) return false;
+        // Isolated JuggDaemonKt processes configured via JUGG_ROOT_DIR are discovered strictly via JuggProcessLease;
+        // only StandaloneBootstrap may fall back to configuredRootDir when -Djugg.root.dir= is omitted.
+        String processRootKey = processRootKey(arguments, isBootstrap);
+        return processRootKey != null && rootKey.equals(processRootKey);
     }
 
     private static boolean isControlInvocation(List<String> arguments) {
         return arguments.contains(STOP_ALL_ARGUMENT) || arguments.contains(VERIFY_ARGUMENT);
     }
 
-    private static String processRootKey(List<String> arguments) {
+    private static String processRootKey(List<String> arguments, boolean allowConfiguredFallback) {
         for (String argument : arguments) {
             if (argument.startsWith(ROOT_ARGUMENT)) {
                 String value = stripSurroundingQuotes(argument.substring(ROOT_ARGUMENT.length()));
                 if (!value.isBlank()) return pathKey(value);
             }
         }
-        return pathKey(JuggGlobalPathManager.INSTANCE.getConfiguredRootDir());
+        return allowConfiguredFallback ? pathKey(JuggGlobalPathManager.INSTANCE.getConfiguredRootDir()) : null;
     }
 
     private static List<String> extractArguments(ProcessHandle.Info info) {
