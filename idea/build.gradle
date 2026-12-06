@@ -333,8 +333,11 @@ def verifyThirdPartyCompliance = tasks.register('verifyThirdPartyCompliance') {
                         "$thirdPartyCompressedSize bytes")
             }
 
-            def componentsBytes = zip.getInputStream(zip.getEntry('jugg/third_party/components.csv')).bytes
-            def components = new String(componentsBytes, 'UTF-8')
+            // Normalize CRLF to LF before parsing and hashing so Windows autocrlf checkouts match the SPDX namespace.
+            def components = new String(
+                    zip.getInputStream(zip.getEntry('jugg/third_party/components.csv')).withCloseable { it.bytes },
+                    'UTF-8'
+            ).replace('\r\n', '\n')
             def parseComplianceCsv = { String csvText ->
                 def records = []
                 def currentRow = []
@@ -415,13 +418,14 @@ def verifyThirdPartyCompliance = tasks.register('verifyThirdPartyCompliance') {
             def sbom = new JsonSlurper().parseText(zip.getInputStream(
                     zip.getEntry(thirdPartySbomPath))
                     .getText('UTF-8'))
-            def expectedNamespace = "https://tencentmusic.github.io/jugg/?spdx=third-party-components-${sha256Stream(new ByteArrayInputStream(componentsBytes))}"
+            def normalizedComponentsBytes = components.getBytes('UTF-8')
+            def expectedNamespace = "https://tencentmusic.github.io/jugg/?spdx=third-party-components-${sha256Stream(new ByteArrayInputStream(normalizedComponentsBytes))}"
             if (sbom.spdxVersion != 'SPDX-2.3' ||
                     sbom.name != 'Jugg-third-party-components' ||
                     sbom.packages?.size() != componentRows.size() ||
                     sbom.documentDescribes?.size() != componentRows.size() ||
                     sbom.documentNamespace != expectedNamespace) {
-                throw new GradleException("Invalid SPDX SBOM: packages=${sbom.packages?.size()}, expected=${componentRows.size()}, namespace=${sbom.documentNamespace}")
+                throw new GradleException("Invalid SPDX SBOM: packages=${sbom.packages?.size()}, expected=${componentRows.size()}, namespace=${sbom.documentNamespace}, expectedNamespace=${expectedNamespace}")
             }
 
             def modificationsText = zip.getInputStream(zip.getEntry('jugg/third_party/MODIFICATIONS.md'))
@@ -444,7 +448,7 @@ def verifyThirdPartyCompliance = tasks.register('verifyThirdPartyCompliance') {
                     ~/^main-[0-9a-f]+\.jar$/,
                     ~/^aapt2-inclink-[0-9a-f]+\.jar$/,
                     ~/^interface-[0-9a-f]+\.jar$/,
-                    ~/^v_[a-z_]+-[0-9a-f]+\.jar$/,
+                    ~/^v_[a-z0-9_]+-[0-9a-f]+\.jar$/,
                     ~/^cmd_line\.jar$/,
                     ~/^base_api\.jar$/,
                     ~/^standalone-bootstrap\.jar$/,

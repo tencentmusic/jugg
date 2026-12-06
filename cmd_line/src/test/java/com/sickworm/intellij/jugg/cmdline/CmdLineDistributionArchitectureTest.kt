@@ -5,6 +5,7 @@ import com.google.gson.JsonParser
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.jar.JarFile
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
@@ -139,7 +140,9 @@ class CmdLineDistributionArchitectureTest {
             (runtimeJars + bootstrapJars).distinct().sorted()
         }
 
-        val csvRows = parseCsv(findRepoFile("third_party/components.csv").readText())
+        val componentsText = findRepoFile("third_party/components.csv").readText()
+        val normalizedComponentsText = componentsText.replace("\r\n", "\n")
+        val csvRows = parseCsv(normalizedComponentsText)
         assertTrue(csvRows.size >= 108, "Expected at least 108 compliance inventory rows, found ${csvRows.size}")
 
         val thirdPartyJars = declaredJars.filterNot(::isJuggOwnedJar)
@@ -208,6 +211,16 @@ class CmdLineDistributionArchitectureTest {
             sbom.getAsJsonArray("packages").size(),
             "SPDX SBOM package count must match third_party/components.csv row count"
         )
+        val expectedNamespace = "https://tencentmusic.github.io/jugg/?spdx=third-party-components-" +
+            sha256Hex(normalizedComponentsText.toByteArray(Charsets.UTF_8))
+        val crlfNormalizedNamespace = "https://tencentmusic.github.io/jugg/?spdx=third-party-components-" +
+            sha256Hex(normalizedComponentsText.replace("\n", "\r\n").replace("\r\n", "\n").toByteArray(Charsets.UTF_8))
+        assertEquals(
+            expectedNamespace,
+            sbom.get("documentNamespace").asString,
+            "SPDX SBOM documentNamespace must match LF-normalized SHA-256 of third_party/components.csv"
+        )
+        assertEquals(expectedNamespace, crlfNormalizedNamespace)
 
         val integrationDoc = findRepoFile("third_party/INTEGRATION.md").readText()
         assertTrue(
@@ -325,6 +338,10 @@ class CmdLineDistributionArchitectureTest {
                 assertTrue(major <= 55, "Java $major class is not Java 11 compatible: $jarName!/${entry.name}")
             }
         }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
 
     private fun ZipFile.readText(path: String): String {

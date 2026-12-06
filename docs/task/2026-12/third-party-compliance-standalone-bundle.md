@@ -30,6 +30,30 @@ Every new component's license, copyright, POM/license reference, and download UR
   - `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :cmd_line:test --tests 'com.sickworm.intellij.jugg.cmdline.CmdLineDistributionArchitectureTest' :idea:buildPlugin :idea:verifyThirdPartyCompliance --no-daemon` -> `BUILD SUCCESSFUL` (`CmdLineDistributionArchitectureTest` 4/4 passed; `:idea:buildPlugin`, `:idea:verifyThirdPartyCompliance`, and `:idea:verifyEmbeddedStandaloneBundle` all passed; packaged `jugg/third_party/` compressed size 136,048 bytes <= 262,144-byte cap).
   - `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :deploy_compat:standalone_deployer:test --tests 'com.sickworm.intellij.jugg.deploy.run.StandaloneDeployerArchitectureTest' --tests 'com.sickworm.intellij.jugg.deploy.run.StandaloneDeployerResourceTest' :idea:compileKotlin :cmd_line:compileKotlin :cmd_line:compileTestKotlin --no-daemon` -> `BUILD SUCCESSFUL`.
 
+## Pre-merge review follow-up
+
+### Defect
+
+Pre-merge review caught a Windows portability regression in `:idea:verifyThirdPartyCompliance` (`idea/build.gradle`): `expectedNamespace` hashed raw bytes of `jugg/third_party/components.csv` from the packaged plugin ZIP without normalizing `\r\n` to `\n`, `tools/generate_third_party_compliance.rb` hashed `File.read` without explicit CRLF normalization (relying on platform text mode), and `.gitattributes` did not pin `third_party/components.csv` to LF. On Windows with default `core.autocrlf=true`, `components.csv` is checked out and packaged with CRLF (`\r\n`), producing SHA-256 `359d3046...` instead of the SPDX SBOM LF SHA-256 `d6e6d1e5...` and failing `:idea:buildPlugin`. Pre-merge review also noted that `juggOwnedJarPatterns` used `v_[a-z_]+` instead of `v_[a-z0-9_]+`.
+
+### Minimal fix
+
+- `idea/build.gradle`: normalize `\r\n` -> `\n` on packaged `jugg/third_party/components.csv` before CSV parsing and `expectedNamespace` SHA-256 computation, include `expectedNamespace` in mismatch diagnostics, and allow digits in `^v_[a-z0-9_]+-[0-9a-f]+\.jar$`.
+- `tools/generate_third_party_compliance.rb`: read `third_party/components.csv` with `File.binread` and normalize `\r\n` -> `\n` before hashing so macOS, Linux, and Windows always produce the exact same LF SHA-256.
+- `.gitattributes`: pin `third_party/components.csv text eol=lf` for fresh cross-platform checkouts.
+- `tools/test_generate_third_party_compliance.py` & `CmdLineDistributionArchitectureTest.kt`: add automated L1 regression coverage verifying CRLF/LF invariance for `generate_third_party_compliance.rb` and SPDX `documentNamespace` LF-normalized SHA-256 consistency.
+
+### Red -> Green verification
+
+- **RED**:
+  - `python3 -m unittest -v tools.test_generate_third_party_compliance` -> failed 2/2 (`documentNamespace` hash `359d3046...` for CRLF input vs expected LF hash `d6e6d1e5...`).
+  - Rewrote `jugg/third_party/components.csv` inside the built plugin ZIP to CRLF (`131` `\r` bytes) and ran `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :idea:verifyThirdPartyCompliance --no-daemon` -> failed at `idea/build.gradle:424` with `Invalid SPDX SBOM: packages=130, expected=130, namespace=https://tencentmusic.github.io/jugg/?spdx=third-party-components-d6e6d1e55482ac0ff159ef751fcbf466d1148a0ed6bfe9bd3d6eacb4110cbfb5`.
+- **GREEN**:
+  - Re-ran `:idea:verifyThirdPartyCompliance --no-daemon` against the same CRLF-packaged plugin ZIP (`131` `\r` bytes) -> `BUILD SUCCESSFUL`.
+  - `ruby tools/generate_third_party_compliance.rb` -> zero diff on `THIRD_PARTY_NOTICES.md`, `third_party/MODIFICATIONS.md`, and `third_party/sbom/jugg-third-party.spdx.json`.
+  - `python3 -m unittest -v tools.test_generate_third_party_compliance tools.test_generate_release_notes` -> `Ran 21 tests ... OK`, and `git check-attr eol -- third_party/components.csv` -> `eol: lf`.
+  - `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :cmd_line:test --tests 'com.sickworm.intellij.jugg.cmdline.CmdLineDistributionArchitectureTest' :idea:buildPlugin :idea:verifyThirdPartyCompliance :deploy_compat:standalone_deployer:test --tests 'com.sickworm.intellij.jugg.deploy.run.StandaloneDeployerArchitectureTest' --tests 'com.sickworm.intellij.jugg.deploy.run.StandaloneDeployerResourceTest' :idea:compileKotlin :cmd_line:compileKotlin :cmd_line:compileTestKotlin --no-daemon` -> `BUILD SUCCESSFUL` (`CmdLineDistributionArchitectureTest` 4/4 passed).
+
 ## Remaining Work
 
 None.

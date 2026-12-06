@@ -158,7 +158,9 @@ def write_sbom(rows)
       'comment' => row['notes']
     }
   end
-  digest = Digest::SHA256.hexdigest(File.read(COMPONENTS_FILE, encoding: 'utf-8'))
+  # Hash LF-normalized UTF-8 bytes so SBOM documentNamespace is identical across LF and CRLF checkouts.
+  normalized_components = File.binread(COMPONENTS_FILE).gsub("\r\n".b, "\n".b)
+  digest = Digest::SHA256.hexdigest(normalized_components)
   license_refs = LICENSE_REFS.merge(
     'LicenseRef-kXML2-BSD' => File.read(File.join(THIRD_PARTY_DIR, 'licenses', 'kXML2.txt'), encoding: 'utf-8'),
     'LicenseRef-XmlPull-Public-Domain' =>
