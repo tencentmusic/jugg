@@ -66,11 +66,18 @@ class StandaloneDeviceOperationsTest {
         whenever(unreadyBridge.hasInitialDeviceList()).thenReturn(false)
         whenever(readyBridge.hasInitialDeviceList()).thenReturn(true)
 
+        var interruptedDuringTerminate: Boolean? = null
+
         Mockito.mockStatic(AndroidDebugBridge::class.java).use { adbBridge ->
             adbBridge.`when`<AndroidDebugBridge?> { AndroidDebugBridge.createBridge(failingAdb.absolutePath, false) }
                 .thenReturn(unreadyBridge)
             adbBridge.`when`<AndroidDebugBridge?> { AndroidDebugBridge.createBridge(workingAdb.absolutePath, false) }
                 .thenReturn(readyBridge)
+            adbBridge.`when`<Unit> { AndroidDebugBridge.terminate() }.thenAnswer {
+                if (interruptedDuringTerminate == null) {
+                    interruptedDuringTerminate = Thread.currentThread().isInterrupted
+                }
+            }
 
             try {
                 Thread.currentThread().interrupt()
@@ -80,14 +87,16 @@ class StandaloneDeviceOperationsTest {
                 Thread.interrupted()
             }
 
-            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.times(1))
+            assertEquals(false, interruptedDuringTerminate)
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.never())
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge(any(), any()) }, Mockito.never())
             adbBridge.verify({ AndroidDebugBridge.terminate() }, Mockito.times(1))
 
             StandaloneDeviceManager(workingAdb).use { manager ->
                 assertEquals(workingAdb.absolutePath, manager.adbExecutablePath)
             }
 
-            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.times(2))
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.times(1))
             adbBridge.verify({ AndroidDebugBridge.terminate() }, Mockito.times(2))
         }
     }
@@ -110,11 +119,15 @@ class StandaloneDeviceOperationsTest {
             assertFailsWith<IllegalStateException> { StandaloneDeviceManager(failingAdb) }
             assertFalse(Thread.currentThread().isInterrupted)
 
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.never())
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge(any(), any()) }, Mockito.never())
+            adbBridge.verify({ AndroidDebugBridge.terminate() }, Mockito.times(1))
+
             StandaloneDeviceManager(workingAdb).use { manager ->
                 assertEquals(workingAdb.absolutePath, manager.adbExecutablePath)
             }
 
-            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.times(2))
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.times(1))
             adbBridge.verify({ AndroidDebugBridge.terminate() }, Mockito.times(2))
         }
     }

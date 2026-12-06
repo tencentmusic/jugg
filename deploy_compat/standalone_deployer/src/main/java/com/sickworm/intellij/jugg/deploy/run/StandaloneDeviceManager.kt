@@ -123,14 +123,13 @@ class StandaloneDeviceManager(adbFile: File) : AutoCloseable {
                 check(bridge.hasInitialDeviceList()) { "ADB initial device list did not become ready within 10 seconds." }
             } catch (failure: Throwable) {
                 if (createdHere) {
-                    runCatching { AndroidDebugBridge.disconnectBridge() }
-                        .exceptionOrNull()
-                        ?.let(failure::addSuppressed)
+                    // Use terminate() instead of disconnectBridge() to avoid invoking global `adb kill-server`
+                    // without a timeout while still stopping DeviceMonitor/MonitorThread and resetting ddmlib state.
                     runCatching { AndroidDebugBridge.terminate() }
                         .exceptionOrNull()
                         ?.let(failure::addSuppressed)
                 }
-                // Restore interrupt status after cleanup so disconnectBridge() is not aborted by a pending interrupt.
+                // Restore interrupt status after cleanup so terminate() joins ddmlib threads without an early interrupt.
                 if (failure is InterruptedException) {
                     Thread.currentThread().interrupt()
                 }

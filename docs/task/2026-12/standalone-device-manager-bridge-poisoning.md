@@ -70,6 +70,30 @@ Observed result:
 - `StandaloneDeployTargetManagerTest`: 2/2 passed (0 failed, 0 skipped).
 - `:deploy_compat:standalone_deployer:compileKotlin` and `:cmd_line:compileKotlin`: `BUILD SUCCESSFUL`.
 
+## Pre-merge review follow-up
+
+### Caught Defect
+
+In the failure cleanup branch of `StandaloneDeviceManager.Companion.acquireBridge()`, calling 0-arg `AndroidDebugBridge.disconnectBridge()` delegates in `ddmlib:31.3.2` (`javap -c` verified on `ddmlib-31.3.2.jar`) to `disconnectBridge(Long.MAX_VALUE, MILLISECONDS)` -> `stop(...)` -> `stopAdb(Long.MAX_VALUE, MILLISECONDS)`, which runs `<adb> kill-server` and waits unboundedly (`Process.waitFor(Long.MAX_VALUE, MILLISECONDS)`). Under an initial readiness timeout or cancellation/interruption, that can kill an external shared ADB host server (for example Android Studio's active debug/ADB session) or block indefinitely while holding `StandaloneDeviceManager.Companion`'s `@Synchronized` lock if `adb` is hung.
+
+### Minimal Fix
+
+Bytecode verification of `ddmlib:31.3.2` `AndroidDebugBridge.terminate()` confirms that `terminate()` alone stops `mDeviceMonitor` (bounded 5-second `Thread.join` per monitor thread), closes `mIDeviceManager`, quits `MonitorThread`, and clears `sInitialized = false`, `sThis = null`, and `sLastKnownGoodAddress = null` without executing `adb kill-server`. A subsequent `acquireBridge()` call runs `initIfNeeded(false)` -> `init(false)` -> `createBridge(path, false)` cleanly.
+
+- Removed `AndroidDebugBridge.disconnectBridge()` from the `acquireBridge()` failure catch block, retaining `runCatching { AndroidDebugBridge.terminate() }` with cleanup errors suppressed on the original throwable and restoring `Thread.currentThread().interrupt()` afterward so `terminate()` joins ddmlib threads without an early `InterruptedException`.
+- Updated `StandaloneDeviceOperationsTest` to assert that failed/interrupted `acquireBridge()` cleanup never calls `disconnectBridge()` (0-arg or bounded overload), calls `terminate()` once with the interrupt flag cleared during teardown, restores the interrupt flag afterward, and allows the next SDK to connect.
+
+### Follow-up TDD Verification
+
+- **Phase A — RED**:
+  - Command: `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :deploy_compat:standalone_deployer:test --tests 'com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceOperationsTest' --no-daemon`
+  - Result: 2/5 failed (`NeverWantedButInvoked` at `StandaloneDeviceOperationsTest.kt:91` and `:122` because `acquireBridge()` still invoked `AndroidDebugBridge.disconnectBridge()`).
+- **Phase B — GREEN**:
+  - Commands:
+    - `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :deploy_compat:standalone_deployer:test --tests 'com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceOperationsTest' --tests 'com.sickworm.intellij.jugg.deploy.run.StandaloneDeployerArchitectureTest' --no-daemon`
+    - `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :cmd_line:test --tests 'com.sickworm.intellij.jugg.cmdline.standalone.StandaloneDeployTargetManagerTest' :deploy_compat:standalone_deployer:compileKotlin :cmd_line:compileKotlin :idea:compileKotlin --no-daemon`
+  - Result: `StandaloneDeviceOperationsTest` 5/5 passed, `StandaloneDeployerArchitectureTest` 5/5 passed, `StandaloneDeployTargetManagerTest` 2/2 passed, and `:deploy_compat:standalone_deployer:compileKotlin`, `:cmd_line:compileKotlin`, `:idea:compileKotlin` all `BUILD SUCCESSFUL`.
+
 ## Remaining Work
 
 None. No user-facing or durable architecture documentation changes are required.
