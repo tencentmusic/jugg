@@ -64,6 +64,8 @@ android {
 
     sourceSets {
         main {
+            // AGP 8+ makes R fields non-final, so ButterKnife @BindView/@OnClick annotations cannot compile.
+            java.exclude '**/butterknife/**'
             assets.srcDirs = ['src/main/assets', 'src/main/assets2']
             res.srcDirs = ['src/main/res', 'src/main/res2']
         }
@@ -89,6 +91,13 @@ android {
     lint {
         checkReleaseBuilds false
     }
+}
+
+tasks.matching {
+    it.name in ['compileDebugKotlin', 'compileReleaseKotlin', 'kaptGenerateStubsDebugKotlin', 'kaptGenerateStubsReleaseKotlin']
+}.configureEach {
+    // AGP 8+ makes R fields non-final, so ButterKnife annotations in Kotlin sources cannot compile.
+    exclude '**/butterknife/**'
 }
 
 dependencies {
@@ -133,6 +142,7 @@ dependencies {
     implementation project(':library1')
     implementation project(':databindingApt')
     implementation project(':kmpCompose')
+    implementation project(':kmpAnnotation')
 }
 
 // Optional full-build reproduction of compile-only ROM APIs.

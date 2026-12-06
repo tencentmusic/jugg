@@ -25,7 +25,7 @@ class MainActivity : AppCompatActivity() {
         Log.i(BENCHMARK_LOG_TAG, BENCHMARK_LOG_MARKER)
 
         findViewById<View>(R.id.btn_butterknife_demo).setOnClickListener {
-            startActivity(Intent(this, com.sickworm.jugg.demo.testcase.butterknife.ButterKnifeDemoActivity::class.java))
+            startActivity(Intent().setClassName(this, "com.sickworm.jugg.demo.testcase.butterknife.ButterKnifeDemoActivity"))
         }
 
         findViewById<View>(R.id.button).setOnClickListener {

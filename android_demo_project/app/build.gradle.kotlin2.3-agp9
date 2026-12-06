@@ -52,6 +52,8 @@ android {
 
     sourceSets {
         main {
+            // AGP 9 makes R fields non-final, so ButterKnife @BindView/@OnClick annotations cannot compile.
+            java.exclude '**/butterknife/**'
             assets.srcDirs = ['src/main/assets', 'src/main/assets2']
             res.srcDirs = ['src/main/res', 'src/main/res2']
         }
@@ -84,6 +86,13 @@ tasks.matching { it.name in ['compileDebugKotlin', 'compileReleaseKotlin'] }.con
     // Kotlin 2.3 no longer resolves the ROM framework supertype when the public SDK android.jar
     // comes first on the classpath, so the Jugg side fixture is excluded from the Kotlin compile.
     exclude '**/romhiddenapi/**'
+}
+
+tasks.matching {
+    it.name in ['compileDebugKotlin', 'compileReleaseKotlin', 'kaptGenerateStubsDebugKotlin', 'kaptGenerateStubsReleaseKotlin']
+}.configureEach {
+    // AGP 9 makes R fields non-final, so ButterKnife annotations in Kotlin sources cannot compile.
+    exclude '**/butterknife/**'
 }
 
 dependencies {
@@ -125,6 +134,7 @@ dependencies {
     implementation project(':library1')
     implementation project(':databindingApt')
     implementation project(':kmpCompose')
+    implementation project(':kmpAnnotation')
 }
 
 // Optional full-build reproduction of compile-only ROM APIs.

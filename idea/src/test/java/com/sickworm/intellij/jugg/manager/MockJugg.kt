@@ -448,7 +448,7 @@ class MockJugg(
                 project,
                 pathManager,
                 moduleManager = compileModuleManager,
-                logger = logger,
+                logger = JuggLogger.getInstance(project, "IdeaProjectModelSource"),
             )
             compileContextManager = CompileContextManager(
                 pathManager = pathManager,
@@ -456,9 +456,12 @@ class MockJugg(
                 deployFileManager = deployFileManager,
                 deployHistoryManager = deployHistoryManager,
                 customCompilerManager = customCompilerManager,
-                compileEnvironmentSource = CompileEnvironmentSource(context.androidHome, emptyList()),
+                compileEnvironmentSource = CompileEnvironmentSource(
+                    context.androidHome,
+                    buildTestCompileEnv(context.androidHome),
+                ),
                 scene = ICompileContext.Scene.IDE,
-                logger = logger,
+                logger = JuggLogger.getInstance(project, "CompileContextManager"),
             )
         }
 
@@ -487,9 +490,26 @@ class MockJugg(
             ),
         )
 
-        gradleProjectInfoLocalFetchManager = GradleProjectInfoLocalFetchManager(pathManager, compileContextManager, taskRunnerManager, dependencyChangeManager, deployHistoryManager, CompileEnvironmentSource(context.androidHome, emptyList()), logger)
+        gradleProjectInfoLocalFetchManager = GradleProjectInfoLocalFetchManager(
+            pathManager,
+            compileContextManager,
+            taskRunnerManager,
+            dependencyChangeManager,
+            deployHistoryManager,
+            CompileEnvironmentSource(context.androidHome, buildTestCompileEnv(context.androidHome)),
+            logger,
+        )
 
         JuggLogger.listenProjectLog(project, logger)
+    }
+
+    private fun buildTestCompileEnv(androidHome: File): List<String> {
+        val env = LinkedHashMap(System.getenv())
+        if (env["JAVA_HOME"].isNullOrBlank()) {
+            System.getProperty("java.home")?.takeIf { it.isNotBlank() }?.let { env["JAVA_HOME"] = it }
+        }
+        env["ANDROID_HOME"] = androidHome.path
+        return env.map { (key, value) -> "$key=$value" }
     }
 
     private fun renewManager() {
