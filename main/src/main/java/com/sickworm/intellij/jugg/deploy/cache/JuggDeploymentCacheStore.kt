@@ -30,15 +30,9 @@ class JuggDeploymentCacheStore(
         }
     }
 
-    init {
-        taskRunnerManager.runProjectWriteLocked("Load deployment cache") {
-            loadFromFile()
-        }
-    }
-
     fun preInit() {
-        taskRunnerManager.runProjectWriteLocked("Preload deployment cache") {
-            entries.size
+        taskRunnerManager.runProjectWriteLocked("Preload deployment cache", claimRuntimeOwner = false) {
+            loadFromFile()
         }
     }
 
@@ -51,7 +45,7 @@ class JuggDeploymentCacheStore(
     }
 
     fun load(deviceSerial: String, packageName: String): CacheEntry? {
-        return taskRunnerManager.runProjectWriteLocked("Load deployment cache entry") {
+        return taskRunnerManager.runProjectWriteLocked("Load deployment cache entry", claimRuntimeOwner = false) {
             loadFromFile()
             val entry = entries[key(deviceSerial, packageName)] ?: return@runProjectWriteLocked null
             entry.apkPaths.firstOrNull { Files.notExists(File(it).toPath()) }
@@ -61,7 +55,7 @@ class JuggDeploymentCacheStore(
     }
 
     internal fun currentState(): CacheState {
-        return taskRunnerManager.runProjectWriteLocked("Read deployment cache state") {
+        return taskRunnerManager.runProjectWriteLocked("Read deployment cache state", claimRuntimeOwner = false) {
             CacheState(readGeneration())
         }
     }

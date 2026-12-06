@@ -23,6 +23,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.eq
@@ -208,7 +209,7 @@ class GitFileChangesDetectorTest {
         doAnswer {
             it.getArgument<Runnable>(1).run()
             null
-        }.whenever(taskRunner).runTaskSafe(any(), any(), any(), any(), any())
+        }.whenever(taskRunner).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull())
         val detector = GitFileChangesDetector(historyManager, fileManager, taskRunner, mock<Logger>())
         detector.init(rootDir, emptyMap())
         fileManager.addChangedFile(sources.map { changedFile(it) })
