@@ -7,7 +7,6 @@ import java.io.IOException
 import java.nio.file.AccessDeniedException
 import java.nio.file.ClosedWatchServiceException
 import java.nio.file.DirectoryIteratorException
-import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
@@ -35,7 +34,7 @@ class WatchServiceFileChangeMonitor(
 ) : IFileChangeMonitor {
 
     private val rootPath = projectDir.toPath().toAbsolutePath().normalize()
-    private val watchService: WatchService = FileSystems.getDefault().newWatchService()
+    private val watchService: WatchService = rootPath.fileSystem.newWatchService()
     private val watchDirectories = mutableMapOf<WatchKey, Path>()
     private val pendingChangedPaths = linkedSetOf<Path>()
     private val pendingDeletedPaths = linkedSetOf<Path>()
@@ -44,6 +43,8 @@ class WatchServiceFileChangeMonitor(
     }
     private val started = AtomicBoolean()
     private val closed = AtomicBoolean()
+    private val highSensitivityModifier: WatchEvent.Modifier? = loadHighSensitivityModifier()
+    @Volatile private var supportsHighSensitivity = highSensitivityModifier != null
     private var listener: FileChangesListener? = null
     private var flushFuture: ScheduledFuture<*>? = null
     private var watchThread: Thread? = null
@@ -61,6 +62,8 @@ class WatchServiceFileChangeMonitor(
             val mode = if (isNativeRecursiveWatch) "native-recursive" else "directory-tree"
             val watchKeyCount = synchronized(watchDirectories) { watchDirectories.size }
             logger.debug("WatchService monitoring started, mode=$mode, " +
+                    "watchService=${watchService.javaClass.simpleName}, " +
+                    "highSensitivity=$supportsHighSensitivity, " +
                     "watchKeys=$watchKeyCount, root=$rootPath")
             watchThread = Thread(::watchLoop, "jugg-watch-service").apply {
                 isDaemon = true
@@ -125,14 +128,42 @@ class WatchServiceFileChangeMonitor(
     }
 
     private fun registerNativeRecursive(): Boolean {
-        val events = arrayOf<WatchEvent.Kind<*>>(ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE)
+        val highModifier = highSensitivityModifier
+        if (highModifier != null && supportsHighSensitivity) {
+            try {
+                val key = rootPath.register(
+                    watchService,
+                    WATCH_EVENTS,
+                    ExtendedWatchEventModifier.FILE_TREE,
+                    highModifier,
+                )
+                synchronized(watchDirectories) { watchDirectories[key] = rootPath }
+                return true
+            } catch (_: UnsupportedOperationException) {
+                // Retry with FILE_TREE alone below so an unsupported sensitivity modifier does not
+                // force directory-tree mode on platforms that support FILE_TREE.
+            }
+        }
         return try {
-            val key = rootPath.register(watchService, events, ExtendedWatchEventModifier.FILE_TREE)
+            val key = rootPath.register(watchService, WATCH_EVENTS, ExtendedWatchEventModifier.FILE_TREE)
             synchronized(watchDirectories) { watchDirectories[key] = rootPath }
+            supportsHighSensitivity = false
             true
         } catch (_: UnsupportedOperationException) {
             false
         }
+    }
+
+    private fun registerDirectory(dir: Path): WatchKey {
+        val highModifier = highSensitivityModifier
+        if (highModifier != null && supportsHighSensitivity) {
+            try {
+                return dir.register(watchService, WATCH_EVENTS, highModifier)
+            } catch (_: UnsupportedOperationException) {
+                supportsHighSensitivity = false
+            }
+        }
+        return dir.register(watchService, WATCH_EVENTS)
     }
 
     private fun registerTree(start: Path, emitExistingFiles: Boolean = false) {
@@ -157,7 +188,7 @@ class WatchServiceFileChangeMonitor(
             if (!attrs.isDirectory) continue
             // Register before scanning children so files created concurrently are never missed.
             val key = try {
-                dir.register(watchService, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE)
+                registerDirectory(dir)
             } catch (_: ClosedWatchServiceException) {
                 return
             } catch (e: IOException) {
@@ -260,16 +291,26 @@ class WatchServiceFileChangeMonitor(
         }
     }
 
+    /** Flushes any debounced events immediately so callers observe already-delivered changes without waiting. */
+    fun flushPendingChanges() {
+        if (closed.get() || !started.get()) return
+        flushChanges(cancelScheduled = true)
+    }
+
     private fun scheduleFlush() {
         if (closed.get()) return
         flushFuture?.cancel(false)
-        flushFuture = scheduler.schedule(::flushChanges, debounceMs, TimeUnit.MILLISECONDS)
+        flushFuture = scheduler.schedule({ flushChanges() }, debounceMs, TimeUnit.MILLISECONDS)
     }
 
-    private fun flushChanges() {
+    private fun flushChanges(cancelScheduled: Boolean = false) {
         val changedFiles: List<File>
         val deletedFiles: List<File>
         synchronized(this) {
+            if (cancelScheduled) {
+                flushFuture?.cancel(false)
+                flushFuture = null
+            }
             changedFiles = pendingChangedPaths.map(Path::toFile)
             deletedFiles = pendingDeletedPaths.map(Path::toFile)
             pendingChangedPaths.clear()
@@ -287,17 +328,20 @@ class WatchServiceFileChangeMonitor(
             runCatching { watchService.close() }
                 .onFailure { logger.debug("Close WatchService failed", it) }
             watchThread?.takeIf { it !== Thread.currentThread() }?.interrupt()
-            synchronized(this) {
-                flushFuture?.cancel(false)
-                flushFuture = null
-            }
-            flushChanges()
+            flushChanges(cancelScheduled = true)
         } finally {
             scheduler.shutdownNow()
         }
     }
 
     companion object {
+        private val WATCH_EVENTS = arrayOf<WatchEvent.Kind<*>>(ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE)
         private val ignoredDirectoryNames = setOf(".git", ".gradle", ".idea", "build")
+
+        // Load reflectively because SensitivityWatchEventModifier is deprecated for removal in JDK 21+.
+        private fun loadHighSensitivityModifier(): WatchEvent.Modifier? = runCatching {
+            val modifierClass = Class.forName("com.sun.nio.file.SensitivityWatchEventModifier")
+            modifierClass.getField("HIGH").get(null) as? WatchEvent.Modifier
+        }.getOrNull()
     }
 }

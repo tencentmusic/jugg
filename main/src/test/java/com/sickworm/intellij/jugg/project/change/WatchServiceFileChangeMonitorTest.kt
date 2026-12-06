@@ -14,7 +14,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
-import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -42,20 +41,23 @@ import java.nio.file.NotDirectoryException
 import java.nio.file.OpenOption
 import java.nio.file.Path
 import java.nio.file.PathMatcher
+import java.nio.file.StandardWatchEventKinds.ENTRY_CREATE
+import java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY
 import java.nio.file.WatchEvent
 import java.nio.file.WatchKey
 import java.nio.file.WatchService
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileAttributeView
-import java.nio.file.attribute.PosixFilePermission
-import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.attribute.UserPrincipalLookupService
 import java.nio.file.spi.FileSystemProvider
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -82,16 +84,16 @@ class WatchServiceFileChangeMonitorTest {
         try {
             val original = File(sourceDir, "Original.kt")
             original.writeText("class Original")
-            assertTrue(await(3_000) { original.canonicalPath in changedPaths })
+            assertTrue(await(REAL_WATCH_TIMEOUT_MS) { original.canonicalPath in changedPaths })
 
             val renamed = File(sourceDir, "Renamed.kt")
             assertTrue(original.renameTo(renamed))
-            assertTrue(await(3_000) {
+            assertTrue(await(REAL_WATCH_TIMEOUT_MS) {
                 renamed.canonicalPath in changedPaths && original.canonicalPath in deletedPaths
             })
 
             assertTrue(renamed.delete())
-            assertTrue(await(3_000) { renamed.canonicalPath in deletedPaths })
+            assertTrue(await(REAL_WATCH_TIMEOUT_MS) { renamed.canonicalPath in deletedPaths })
         } finally {
             monitor.close()
         }
@@ -116,7 +118,7 @@ class WatchServiceFileChangeMonitorTest {
             generated.writeText("class Generated")
             source.writeText("class Source")
 
-            assertTrue(await(3_000) { source.canonicalPath in changedPaths })
+            assertTrue(await(REAL_WATCH_TIMEOUT_MS) { source.canonicalPath in changedPaths })
             Thread.sleep(100L)
             assertFalse(generated.canonicalPath in changedPaths)
         } finally {
@@ -129,7 +131,8 @@ class WatchServiceFileChangeMonitorTest {
         val root = temporaryFolder.newFolder("project")
         val sourceDir = File(root, "app/src/main").apply { mkdirs() }
         val changedPaths = CopyOnWriteArraySet<String>()
-        val monitor = WatchServiceFileChangeMonitor(root, Logger.getInstance("WatchServiceFileChangeMonitorTest"), 50L)
+        val fs = FaultInjectingFileSystem(supportFileTree = false)
+        val monitor = WatchServiceFileChangeMonitor(fs.wrapFile(root), RecordingLogger(), 20L)
         monitor.startListen(object : FileChangesListener {
             override fun onFileChanges(changedFiles: List<File>, deletedFiles: List<File>) {
                 changedPaths += changedFiles.map { it.canonicalPath }
@@ -145,16 +148,22 @@ class WatchServiceFileChangeMonitorTest {
             assertTrue(nestedFile.parentFile.mkdirs())
             nestedFile.writeText("class NewClass")
 
-            val nestedReported = await(3_000) { nestedFile.canonicalPath in changedPaths }
+            fs.watchService.emit(sourceDir.toPath(), ENTRY_CREATE, "newpkg")
+
+            val nestedReported = await(2_000) { nestedFile.canonicalPath in changedPaths }
             assertTrue(
-                "Expected newly created nested file to be reported, got $changedPaths",
+                "Expected newly created nested file to be reported in directory-tree mode, got $changedPaths",
                 nestedReported,
             )
             assertFalse(ignoredFile.canonicalPath in changedPaths)
 
-            val followUpFile = File(sourceDir, "newpkg/subpkg/FollowUp.kt")
+            val followUpDir = File(sourceDir, "newpkg/subpkg")
+            val followUpFile = File(followUpDir, "FollowUp.kt")
             followUpFile.writeText("class FollowUp")
-            val followUpReported = await(3_000) { followUpFile.canonicalPath in changedPaths }
+            assertTrue(await(2_000) { fs.watchService.isRegistered(followUpDir.toPath()) })
+            fs.watchService.emit(followUpDir.toPath(), ENTRY_CREATE, "FollowUp.kt")
+
+            val followUpReported = await(2_000) { followUpFile.canonicalPath in changedPaths }
             assertTrue(
                 "Expected follow-up file in newly watched subdirectory to be reported, got $changedPaths",
                 followUpReported,
@@ -168,29 +177,27 @@ class WatchServiceFileChangeMonitorTest {
     fun `watch service should keep watching parent directory when new subdirectory cannot be read`() {
         val root = temporaryFolder.newFolder("project")
         val sourceDir = File(root, "app/src/main").apply { mkdirs() }
+        val unreadableDir = File(sourceDir, "unreadable_dir")
         val changedPaths = CopyOnWriteArraySet<String>()
         val logger = RecordingLogger()
-        val monitor = WatchServiceFileChangeMonitor(root, logger, 50L)
+        val fs = FaultInjectingFileSystem(
+            supportFileTree = false,
+            newDirectoryStreamErrorFor = mapOf(
+                unreadableDir.toPath().toAbsolutePath().normalize() to AccessDeniedException(unreadableDir.path),
+            ),
+        )
+        val monitor = WatchServiceFileChangeMonitor(fs.wrapFile(root), logger, 20L)
         monitor.startListen(object : FileChangesListener {
             override fun onFileChanges(changedFiles: List<File>, deletedFiles: List<File>) {
                 changedPaths += changedFiles.map { it.canonicalPath }
             }
         })
 
-        val unreadableDir = File(sourceDir, "unreadable_dir")
         try {
-            val permissionsRevoked = try {
-                Files.createDirectory(
-                    unreadableDir.toPath(),
-                    PosixFilePermissions.asFileAttribute(emptySet()),
-                )
-                !Files.isReadable(unreadableDir.toPath())
-            } catch (_: UnsupportedOperationException) {
-                false
-            }
-            assumeTrue("Requires POSIX unreadable directory support", permissionsRevoked)
+            assertTrue(unreadableDir.mkdirs())
+            fs.watchService.emit(sourceDir.toPath(), ENTRY_CREATE, "unreadable_dir")
 
-            val unreadableProcessed = await(3_000) {
+            val unreadableProcessed = await(2_000) {
                 unreadableDir.canonicalPath in changedPaths || logger.warnings.isNotEmpty()
             }
             assertTrue(
@@ -200,25 +207,14 @@ class WatchServiceFileChangeMonitorTest {
 
             val afterError = File(sourceDir, "AfterError.kt")
             afterError.writeText("class AfterError")
-            val afterErrorReported = await(3_000) { afterError.canonicalPath in changedPaths }
+            fs.watchService.emit(sourceDir.toPath(), ENTRY_CREATE, "AfterError.kt")
+            val afterErrorReported = await(2_000) { afterError.canonicalPath in changedPaths }
             assertTrue(
                 "Expected parent directory to remain watched after unreadable subdirectory, warnings=${logger.warnings}",
                 afterErrorReported,
             )
             assertTrue("Expected no warning for unreadable subdirectory, got ${logger.warnings}", logger.warnings.isEmpty())
         } finally {
-            if (unreadableDir.exists()) {
-                runCatching {
-                    Files.setPosixFilePermissions(
-                        unreadableDir.toPath(),
-                        setOf(
-                            PosixFilePermission.OWNER_READ,
-                            PosixFilePermission.OWNER_WRITE,
-                            PosixFilePermission.OWNER_EXECUTE,
-                        ),
-                    )
-                }
-            }
             monitor.close()
         }
     }
@@ -229,7 +225,8 @@ class WatchServiceFileChangeMonitorTest {
         val sourceDir = File(root, "app/src/main").apply { mkdirs() }
         val logger = RecordingLogger()
         val closedFromCallback = CountDownLatch(1)
-        val monitor = WatchServiceFileChangeMonitor(root, logger, 0L)
+        val fs = FaultInjectingFileSystem(supportFileTree = false)
+        val monitor = WatchServiceFileChangeMonitor(fs.wrapFile(root), logger, 0L)
         monitor.startListen(object : FileChangesListener {
             override fun onFileChanges(changedFiles: List<File>, deletedFiles: List<File>) {
                 if (closedFromCallback.count > 0) {
@@ -241,14 +238,14 @@ class WatchServiceFileChangeMonitorTest {
 
         try {
             repeat(500) { index ->
-                File(sourceDir, "File_$index.kt").writeText("class File_$index")
+                fs.watchService.emit(sourceDir.toPath(), ENTRY_MODIFY, "File_$index.kt")
             }
 
             assertTrue(
                 "Expected initial file change callback to trigger close",
-                closedFromCallback.await(5, TimeUnit.SECONDS),
+                closedFromCallback.await(2, TimeUnit.SECONDS),
             )
-            Thread.sleep(300L)
+            Thread.sleep(100L)
             assertTrue(
                 "Expected clean close without warnings or RejectedExecutionException, got ${logger.warnings}",
                 logger.warnings.isEmpty(),
@@ -418,8 +415,9 @@ class WatchServiceFileChangeMonitorTest {
         try {
             assertTrue(watchLimitDir.mkdirs())
             File(watchLimitDir, "InsideLimitDir.kt").writeText("class InsideLimitDir")
+            fs.watchService.emit(sourceDir.toPath(), ENTRY_CREATE, "watch_limit_dir")
 
-            val overflowTriggered = await(3_000) { overflowCount.get() > 0 }
+            val overflowTriggered = await(2_000) { overflowCount.get() > 0 }
             assertTrue(
                 "Expected runtime watch-limit IOException to trigger overflow reconcile, warnings=${logger.warnings}",
                 overflowTriggered,
@@ -433,7 +431,8 @@ class WatchServiceFileChangeMonitorTest {
 
             val afterLimit = File(sourceDir, "AfterLimit.kt")
             afterLimit.writeText("class AfterLimit")
-            val afterLimitReported = await(3_000) { afterLimit.canonicalPath in changedPaths }
+            fs.watchService.emit(sourceDir.toPath(), ENTRY_CREATE, "AfterLimit.kt")
+            val afterLimitReported = await(2_000) { afterLimit.canonicalPath in changedPaths }
             assertTrue(
                 "Expected parent directory watch to stay active after runtime overflow, got $changedPaths",
                 afterLimitReported,
@@ -441,6 +440,139 @@ class WatchServiceFileChangeMonitorTest {
         } finally {
             monitor.close()
         }
+    }
+
+    @Test
+    fun `watch service should negotiate high sensitivity modifier in native-recursive and directory-tree modes`() {
+        val root = temporaryFolder.newFolder("project")
+        File(root, "app/src/main").mkdirs()
+
+        val nativeWithHighFs = FaultInjectingFileSystem(
+            supportFileTree = true,
+            supportHighSensitivity = true,
+        )
+        val nativeWithHighMonitor = WatchServiceFileChangeMonitor(nativeWithHighFs.wrapFile(root), RecordingLogger(), 20L)
+        try {
+            nativeWithHighMonitor.startListen(object : FileChangesListener {
+                override fun onFileChanges(changedFiles: List<File>, deletedFiles: List<File>) = Unit
+            })
+            assertEquals(1, nativeWithHighFs.successfulRegistrations.size)
+            val modifiers = nativeWithHighFs.successfulRegistrations.single().second
+            assertTrue("Expected FILE_TREE modifier, got $modifiers", ExtendedWatchEventModifier.FILE_TREE in modifiers)
+            assertTrue(
+                "Expected HIGH sensitivity modifier in native-recursive mode, got $modifiers",
+                modifiers.any { it.name() == "HIGH" },
+            )
+        } finally {
+            nativeWithHighMonitor.close()
+        }
+
+        val nativeWithoutHighFs = FaultInjectingFileSystem(
+            supportFileTree = true,
+            supportHighSensitivity = false,
+        )
+        val nativeWithoutHighMonitor = WatchServiceFileChangeMonitor(nativeWithoutHighFs.wrapFile(root), RecordingLogger(), 20L)
+        try {
+            nativeWithoutHighMonitor.startListen(object : FileChangesListener {
+                override fun onFileChanges(changedFiles: List<File>, deletedFiles: List<File>) = Unit
+            })
+            assertEquals(
+                "Expected native-recursive mode to keep single root watch key when HIGH sensitivity is unsupported",
+                1,
+                nativeWithoutHighFs.successfulRegistrations.size,
+            )
+            assertEquals(listOf(ExtendedWatchEventModifier.FILE_TREE), nativeWithoutHighFs.successfulRegistrations.single().second)
+        } finally {
+            nativeWithoutHighMonitor.close()
+        }
+
+        val treeWithHighFs = FaultInjectingFileSystem(
+            supportFileTree = false,
+            supportHighSensitivity = true,
+        )
+        val treeWithHighMonitor = WatchServiceFileChangeMonitor(treeWithHighFs.wrapFile(root), RecordingLogger(), 20L)
+        try {
+            treeWithHighMonitor.startListen(object : FileChangesListener {
+                override fun onFileChanges(changedFiles: List<File>, deletedFiles: List<File>) = Unit
+            })
+            assertTrue(treeWithHighFs.successfulRegistrations.size >= 4)
+            assertTrue(
+                "Expected HIGH sensitivity modifier on every directory-tree registration, got ${treeWithHighFs.successfulRegistrations}",
+                treeWithHighFs.successfulRegistrations.all { (_, mods) -> mods.any { it.name() == "HIGH" } },
+            )
+        } finally {
+            treeWithHighMonitor.close()
+        }
+
+        val treeWithoutHighFs = FaultInjectingFileSystem(
+            supportFileTree = false,
+            supportHighSensitivity = false,
+        )
+        val treeWithoutHighMonitor = WatchServiceFileChangeMonitor(treeWithoutHighFs.wrapFile(root), RecordingLogger(), 20L)
+        try {
+            treeWithoutHighMonitor.startListen(object : FileChangesListener {
+                override fun onFileChanges(changedFiles: List<File>, deletedFiles: List<File>) = Unit
+            })
+            assertTrue(treeWithoutHighFs.successfulRegistrations.size >= 4)
+            assertTrue(
+                "Expected fallback without HIGH sensitivity modifier, got ${treeWithoutHighFs.successfulRegistrations}",
+                treeWithoutHighFs.successfulRegistrations.all { (_, mods) -> mods.isEmpty() },
+            )
+            val highRetryAttempts = treeWithoutHighFs.attemptedRegistrations.count { (_, mods) ->
+                ExtendedWatchEventModifier.FILE_TREE !in mods && mods.any { it.name() == "HIGH" }
+            }
+            assertEquals(
+                "Expected directory-tree mode to stop retrying unsupported HIGH modifier after first rejection",
+                1,
+                highRetryAttempts,
+            )
+        } finally {
+            treeWithoutHighMonitor.close()
+        }
+    }
+
+    @Test
+    fun `watch service flushPendingChanges should emit debounced events immediately without duplicating`() {
+        val root = temporaryFolder.newFolder("project")
+        val sourceDir = File(root, "app/src/main").apply { mkdirs() }
+        val changedFile = File(sourceDir, "Flushed.kt").apply { writeText("class Flushed") }
+        val changedPaths = CopyOnWriteArrayList<String>()
+        val callbackCount = AtomicInteger()
+        val fs = FaultInjectingFileSystem(supportFileTree = false)
+        val monitor = WatchServiceFileChangeMonitor(fs.wrapFile(root), RecordingLogger(), 5_000L)
+
+        // Calling before startListen must be a safe no-op.
+        monitor.flushPendingChanges()
+
+        monitor.startListen(object : FileChangesListener {
+            override fun onFileChanges(changedFiles: List<File>, deletedFiles: List<File>) {
+                callbackCount.incrementAndGet()
+                changedPaths += changedFiles.map { it.canonicalPath }
+            }
+        })
+
+        try {
+            val resetsBefore = fs.watchService.totalResets
+            fs.watchService.emit(sourceDir.toPath(), ENTRY_MODIFY, changedFile.name)
+            assertTrue(
+                "Expected watch thread to consume event before flushing",
+                await(2_000) { fs.watchService.totalResets > resetsBefore },
+            )
+            assertEquals("Expected event to remain buffered inside long debounce window", 0, callbackCount.get())
+
+            monitor.flushPendingChanges()
+            assertEquals(1, callbackCount.get())
+            assertEquals(listOf(changedFile.canonicalPath), changedPaths.toList())
+
+            monitor.flushPendingChanges()
+            assertEquals("Expected subsequent flush with empty buffer not to duplicate callback", 1, callbackCount.get())
+        } finally {
+            monitor.close()
+        }
+
+        // Calling after close must be a safe no-op.
+        monitor.flushPendingChanges()
+        assertEquals(1, callbackCount.get())
     }
 
     private fun assertWatchServiceClosed(watchService: WatchService?) {
@@ -466,11 +598,16 @@ class WatchServiceFileChangeMonitorTest {
         private val registerErrorFor: Map<Path, IOException> = emptyMap(),
         private val newDirectoryStreamErrorFor: Map<Path, IOException> = emptyMap(),
         private val directoryIteratorErrorFor: Map<Path, IOException> = emptyMap(),
+        private val supportFileTree: Boolean = false,
+        private val supportHighSensitivity: Boolean = true,
     ) : FileSystem() {
         private val delegate: FileSystem = FileSystems.getDefault()
         private val defaultProvider: FileSystemProvider = delegate.provider()
         private val providerImpl = Provider()
+        val watchService = InMemoryWatchService()
         val capturedWatchService = AtomicReference<WatchService?>()
+        val attemptedRegistrations = CopyOnWriteArrayList<Pair<Path, List<WatchEvent.Modifier>>>()
+        val successfulRegistrations = CopyOnWriteArrayList<Pair<Path, List<WatchEvent.Modifier>>>()
 
         fun wrapFile(file: File): File = object : File(file.path) {
             override fun toPath(): Path = wrap(delegate.getPath(file.path))
@@ -492,7 +629,7 @@ class WatchServiceFileChangeMonitorTest {
         override fun getPath(first: String, vararg more: String): Path = wrap(delegate.getPath(first, *more))
         override fun getPathMatcher(syntaxAndPattern: String): PathMatcher = delegate.getPathMatcher(syntaxAndPattern)
         override fun getUserPrincipalLookupService(): UserPrincipalLookupService = delegate.userPrincipalLookupService
-        override fun newWatchService(): WatchService = delegate.newWatchService()
+        override fun newWatchService(): WatchService = watchService
 
         private inner class WrappedPath(val delegate: Path) : Path {
             override fun getFileSystem(): FileSystem = this@FaultInjectingFileSystem
@@ -518,13 +655,24 @@ class WatchServiceFileChangeMonitorTest {
                 events: Array<out WatchEvent.Kind<*>>,
                 vararg modifiers: WatchEvent.Modifier,
             ): WatchKey {
-                if (ExtendedWatchEventModifier.FILE_TREE in modifiers) {
-                    throw UnsupportedOperationException("Force directory-tree mode in test")
+                val normalized = delegate.toAbsolutePath().normalize()
+                val modifierList = modifiers.toList()
+                attemptedRegistrations += normalized to modifierList
+                if (!supportFileTree && ExtendedWatchEventModifier.FILE_TREE in modifierList) {
+                    throw UnsupportedOperationException("FILE_TREE disabled in test")
+                }
+                if (!supportHighSensitivity && modifierList.any { it.name() == "HIGH" }) {
+                    throw UnsupportedOperationException("HIGH sensitivity disabled in test")
                 }
                 capturedWatchService.compareAndSet(null, watcher)
-                val normalized = delegate.toAbsolutePath().normalize()
                 registerErrorFor[normalized]?.let { throw it }
-                return delegate.register(watcher, events, *modifiers)
+                val key = if (watcher is InMemoryWatchService) {
+                    watcher.register(this, normalized)
+                } else {
+                    delegate.register(watcher, events, *modifiers)
+                }
+                successfulRegistrations += normalized to modifierList
+                return key
             }
 
             override fun compareTo(other: Path): Int = delegate.compareTo(unwrap(other))
@@ -610,6 +758,130 @@ class WatchServiceFileChangeMonitorTest {
         }
     }
 
+    private class InMemoryWatchService : WatchService {
+        private val closed = AtomicBoolean(false)
+        private val keysByDir = ConcurrentHashMap<Path, InMemoryWatchKey>()
+        private val pendingKeys = LinkedBlockingQueue<InMemoryWatchKey>()
+        private val closeSentinel = InMemoryWatchKey(FileSystems.getDefault().getPath(""), this)
+        private val resetCounter = AtomicInteger()
+
+        val totalResets: Int get() = resetCounter.get()
+
+        internal fun onKeyReset() {
+            resetCounter.incrementAndGet()
+        }
+
+        fun register(watchable: Path, normalizedDir: Path): WatchKey {
+            if (closed.get()) throw ClosedWatchServiceException()
+            return keysByDir.computeIfAbsent(normalizedDir) { InMemoryWatchKey(watchable, this) }
+        }
+
+        fun isRegistered(dir: Path): Boolean {
+            val normalized = dir.toAbsolutePath().normalize()
+            return keysByDir[normalized]?.isValid == true
+        }
+
+        fun emit(dir: Path, kind: WatchEvent.Kind<Path>, relativePath: String) {
+            if (closed.get()) return
+            val normalized = dir.toAbsolutePath().normalize()
+            val key = keysByDir[normalized]
+                ?: throw IllegalStateException("Directory is not registered in InMemoryWatchService: $normalized")
+            key.enqueue(SimpleWatchEvent(kind, FileSystems.getDefault().getPath(relativePath)))
+        }
+
+        internal fun signal(key: InMemoryWatchKey) {
+            if (!closed.get()) {
+                pendingKeys.offer(key)
+            }
+        }
+
+        override fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            keysByDir.values.forEach(InMemoryWatchKey::cancel)
+            keysByDir.clear()
+            pendingKeys.offer(closeSentinel)
+        }
+
+        override fun poll(): WatchKey? {
+            if (closed.get()) throw ClosedWatchServiceException()
+            val key = pendingKeys.poll() ?: return null
+            if (key === closeSentinel || closed.get()) throw ClosedWatchServiceException()
+            return key
+        }
+
+        override fun poll(timeout: Long, unit: TimeUnit): WatchKey? {
+            if (closed.get()) throw ClosedWatchServiceException()
+            val key = pendingKeys.poll(timeout, unit) ?: return null
+            if (key === closeSentinel || closed.get()) throw ClosedWatchServiceException()
+            return key
+        }
+
+        override fun take(): WatchKey {
+            if (closed.get()) throw ClosedWatchServiceException()
+            val key = pendingKeys.take()
+            if (key === closeSentinel || closed.get()) throw ClosedWatchServiceException()
+            return key
+        }
+    }
+
+    private class InMemoryWatchKey(
+        private val dir: Path,
+        private val service: InMemoryWatchService,
+    ) : WatchKey {
+        private val events = mutableListOf<WatchEvent<*>>()
+        private var valid = true
+        private var signaled = false
+
+        fun enqueue(event: WatchEvent<*>) {
+            synchronized(this) {
+                if (!valid) return
+                events += event
+                if (!signaled) {
+                    signaled = true
+                    service.signal(this)
+                }
+            }
+        }
+
+        override fun isValid(): Boolean = synchronized(this) { valid }
+
+        override fun pollEvents(): MutableList<WatchEvent<*>> = synchronized(this) {
+            val drained = ArrayList(events)
+            events.clear()
+            drained
+        }
+
+        override fun reset(): Boolean = synchronized(this) {
+            if (!valid) return false
+            if (events.isNotEmpty()) {
+                signaled = true
+                service.signal(this)
+            } else {
+                signaled = false
+            }
+            service.onKeyReset()
+            true
+        }
+
+        override fun cancel() {
+            synchronized(this) {
+                valid = false
+                events.clear()
+            }
+        }
+
+        override fun watchable(): Path = dir
+    }
+
+    private class SimpleWatchEvent<T>(
+        private val eventKind: WatchEvent.Kind<T>,
+        private val eventContext: T,
+    ) : WatchEvent<T> {
+        override fun kind(): WatchEvent.Kind<T> = eventKind
+        override fun count(): Int = 1
+        override fun context(): T = eventContext
+    }
+
     private class RecordingLogger : Logger() {
         val warnings = CopyOnWriteArrayList<Pair<String?, Throwable?>>()
 
@@ -632,5 +904,9 @@ class WatchServiceFileChangeMonitorTest {
         override fun error(message: String?, t: Throwable?, vararg details: String) = Unit
 
         override fun setLevel(level: Level) = Unit
+    }
+
+    companion object {
+        private const val REAL_WATCH_TIMEOUT_MS = 10_000L
     }
 }

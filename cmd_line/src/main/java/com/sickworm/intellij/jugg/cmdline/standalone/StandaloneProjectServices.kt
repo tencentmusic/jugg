@@ -237,7 +237,13 @@ internal class StandaloneProjectServices(
     }
 
     fun refreshChangedFiles() {
-        if (deployHistoryManager.hasBeenFullCompiled) gitFileChangesDetector.updateChangedFiles()
+        if (deployHistoryManager.hasBeenFullCompiled) {
+            fileMonitor.flushPendingChanges()
+            if (deployStateManager.hasPendingFileProcessing()) {
+                deployStateManager.waitForPendingFileProcessing()
+            }
+            gitFileChangesDetector.updateChangedFiles()
+        }
     }
 
     fun refreshCustomConfig() {
