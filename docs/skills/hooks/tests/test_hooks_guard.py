@@ -629,6 +629,139 @@ class StopHookGuardTest(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn("STOP GATE", result.stderr)
 
+    def test_stop_hook_allows_when_recorded_write_is_outside_project(self):
+        script = Path(__file__).resolve().parent.parent / "stop.py"
+        session_id = "session-stop-outside-project"
+        payload = {"session": {"id": session_id}}
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project_dir:
+            with tempfile.TemporaryDirectory() as outside_dir:
+                outside_file = (Path(outside_dir) / "Outside.kt").resolve()
+                state_file = _state_file(home, project_dir, session_id)
+                state_file.parent.mkdir(parents=True, exist_ok=True)
+                state_file.write_text(
+                    json.dumps(
+                        {
+                            "sessionWriteSeen": True,
+                            "sessionWriteFiles": [str(outside_file)],
+                            "lastWriteTimeMs": 4102444800000,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                _write_fake_jugg_cli(
+                    home,
+                    total=1,
+                    files=["app/src/main/java/com/example/Old.kt"],
+                )
+                result = subprocess.run(
+                    [sys.executable, str(script), "--client", "claude"],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                    cwd=project_dir,
+                    env=_hook_env(home),
+                    check=False,
+                )
+
+        self.assertEqual(0, result.returncode)
+        self.assertEqual("", result.stderr)
+
+    def test_stop_hook_allows_when_in_project_recorded_write_path_is_not_pending(self):
+        script = Path(__file__).resolve().parent.parent / "stop.py"
+        session_id = "session-stop-path-mismatch"
+        payload = {"session": {"id": session_id}}
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project_dir:
+            recorded_file = (Path(project_dir) / "scratch" / "Tmp.kt").resolve()
+            state_file = _state_file(home, project_dir, session_id)
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "sessionWriteSeen": True,
+                        "sessionWriteFiles": [str(recorded_file)],
+                        "lastWriteTimeMs": 4102444800000,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _write_fake_jugg_cli(
+                home,
+                total=1,
+                files=["app/src/main/java/com/example/Old.kt"],
+            )
+            result = subprocess.run(
+                [sys.executable, str(script), "--client", "claude"],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                cwd=project_dir,
+                env=_hook_env(home),
+                check=False,
+            )
+
+        self.assertEqual(0, result.returncode)
+        self.assertEqual("", result.stderr)
+
+    def test_stop_hook_summary_excludes_projects_without_matching_session_writes(self):
+        script = Path(__file__).resolve().parent.parent / "stop.py"
+        session_id = "session-stop-multi-project-filter"
+        payload = {"session": {"id": session_id}}
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as workspace:
+            workspace_path = Path(workspace).resolve()
+            project_a = workspace_path / "app_a"
+            project_b = workspace_path / "app_b"
+            project_a.mkdir()
+            project_b.mkdir()
+            edited_a = project_a / "src" / "EditedA.kt"
+            jugg_bin = Path(home) / ".jugg" / "bin"
+            jugg_bin.mkdir(parents=True, exist_ok=True)
+            jugg_cli = jugg_bin / "jugg.py"
+            jugg_cli.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os\n"
+                f"files = ['src/EditedA.kt'] if os.getcwd() == {str(project_a)!r} else ['src/UnrelatedB.kt']\n"
+                "print(json.dumps({\n"
+                "    'status': 'OK',\n"
+                "    'data': {\n"
+                "        'hasDevice': True,\n"
+                "        'needFallback': False,\n"
+                "        'hasBeenFullCompiled': True,\n"
+                "        'pendingModifiedFiles': {'total': 1},\n"
+                "        'files': files,\n"
+                "        'lastCompileTime': '',\n"
+                "    },\n"
+                "}))\n",
+                encoding="utf-8",
+            )
+            jugg_cli.chmod(0o755)
+            state_file = _state_file(home, str(workspace_path), session_id)
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "sessionWriteSeen": True,
+                        "projectCwds": [str(project_a), str(project_b)],
+                        "sessionWriteFiles": [str(edited_a)],
+                        "lastWriteTimeMs": 4102444800000,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [sys.executable, str(script), "--client", "claude"],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                cwd=str(workspace_path),
+                env=_hook_env(home),
+                check=False,
+            )
+
+        self.assertEqual(2, result.returncode)
+        self.assertIn("STOP GATE", result.stderr)
+        self.assertIn("EditedA.kt", result.stderr)
+        self.assertNotIn("UnrelatedB.kt", result.stderr)
+
 
 
 

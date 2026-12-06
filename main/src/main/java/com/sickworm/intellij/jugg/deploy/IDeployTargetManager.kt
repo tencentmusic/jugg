@@ -21,6 +21,12 @@ interface IDeployTargetManager {
     fun getSelectedDevices(): List<IDevice>
 
     /**
+     * Returns an explicit reason when the host's configured device selection is unavailable
+     * (for example, standalone `ANDROID_SERIAL` pointing to an offline device), or null otherwise.
+     */
+    fun getSelectedDeviceUnavailableReason(): String? = null
+
+    /**
      * @return devices that is online in adb.
      */
     fun getConnectedDevices(): List<IDevice>

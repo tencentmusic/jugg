@@ -7,6 +7,7 @@ import com.android.tools.idea.protobuf.CodedInputStream;
 import com.android.tools.idea.protobuf.CodedOutputStream;
 import com.android.utils.ILogger;
 import com.google.common.base.Charsets;
+import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -29,25 +30,23 @@ class AdbInstallerChannel implements AutoCloseable {
    private void read(ByteBuffer buffer, long timeOutMs) throws IOException {
       long deadline = System.currentTimeMillis() + timeOutMs;
 
-      while(true) {
-         if (buffer.remaining() != 0) {
-            long timeout = Math.max(0L, deadline - System.currentTimeMillis());
-            int read = this.channel.read(buffer, timeout);
-            if (read == 0 || System.currentTimeMillis() >= deadline) {
-               this.close();
-               String template = "InstallerChannel.select: Timeout on read after %dms";
-               String msg = String.format(Locale.US, template, timeOutMs);
-               throw new IOException(msg);
-            }
-
-            if (read != -1) {
-               continue;
-            }
+      while(buffer.remaining() != 0) {
+         long timeout = Math.max(0L, deadline - System.currentTimeMillis());
+         int read = this.channel.read(buffer, timeout);
+         if (read == -1) {
+            this.close();
+            throw new EOFException("Unexpected EOF while reading InstallerChannel");
          }
 
-         buffer.rewind();
-         return;
+         if (read == 0 || System.currentTimeMillis() >= deadline) {
+            this.close();
+            String template = "InstallerChannel.select: Timeout on read after %dms";
+            String msg = String.format(Locale.US, template, timeOutMs);
+            throw new IOException(msg);
+         }
       }
+
+      buffer.rewind();
    }
 
    private void write(ByteBuffer buffer, long timeOutMs) throws IOException, TimeoutException {
@@ -85,6 +84,10 @@ class AdbInstallerChannel implements AutoCloseable {
          this.logger.warning("Error while writing InstallerChannel", new Object[0]);
          this.close();
          return false;
+      } catch (TimeoutException e) {
+         this.logger.warning("Timeout while writing InstallerChannel", new Object[0]);
+         this.close();
+         throw e;
       }
 
       return bytes.remaining() == 0;
