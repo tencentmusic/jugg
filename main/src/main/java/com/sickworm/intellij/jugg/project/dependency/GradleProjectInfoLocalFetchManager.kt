@@ -114,7 +114,7 @@ class GradleProjectInfoLocalFetchManager(
 
             // make sure we have checked the gradle project info data
             // gradleProjectInfoFile will be deleted if data is invalid
-            compileContextManager.ensureInitProjectInfo()
+            compileContextManager.ensureInitProjectInfoIfAvailable()
 
             logger.debug("runUpdateIfNeeded isNeedUpdate $isNeedUpdate, isUpdating $isUpdating, isForce: $isForce")
             if (!isForce && !isNeedUpdate) {
@@ -235,7 +235,7 @@ class GradleProjectInfoLocalFetchManager(
     private fun update(specificCompileCommand: String?, buildTarget: BuildTarget): Boolean {
         try {
             GradleScriptWriter(pathManager, logger).writeInitGradleFile()
-            compileContextManager.ensureInitProjectInfo()
+            compileContextManager.ensureInitProjectInfoIfAvailable()
 
             // cannot use --dry-run only on Gradle 8.x, it cannot get kotlin task
             // use real command to detect build variant correctly
