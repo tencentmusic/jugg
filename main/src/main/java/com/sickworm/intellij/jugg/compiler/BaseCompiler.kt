@@ -324,25 +324,27 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
 
         var filteredCompileTask = compileTask
         var customCompileResult = CompileResult.empty(filteredCompileTask)
-        toExecuteCustomCompilers.forEach {
+        for (customCompiler in toExecuteCustomCompilers) {
             filteredCompileTask = CompileTask(
-                it.consumeFiles(filteredCompileTask.files),
+                customCompiler.consumeFiles(filteredCompileTask.files),
                 compileTask.outputDir,
                 compileTask,
             )
             try {
-                logger.debug("run custom compiler: $it, order: ${it.order}")
-                val subCompileResult = it.compile(filteredCompileTask)
+                logger.debug("run custom compiler: $customCompiler, order: ${customCompiler.order}")
+                val subCompileResult = customCompiler.compile(filteredCompileTask)
                 if (subCompileResult.isAllSuccess) {
                     customCompileResult += subCompileResult
                 } else {
                     customCompileResult = subCompileResult.quickFailedOthers(compileTask)
+                    return filteredCompileTask to customCompileResult.copy(task = compileTask)
                 }
             } catch (e: Throwable) {
-                logger.debug("custom compiler ${it::class.java.name} failed", e)
-                logger.warn("Custom compiler ${it::class.java.name} got unexcepted error: ${e.message}")
+                logger.debug("custom compiler ${customCompiler::class.java.name} failed", e)
+                logger.warn("Custom compiler ${customCompiler::class.java.name} got unexcepted error: ${e.message}")
                 logger.warn("Please report to your project admin.")
                 customCompileResult = customCompileResult.quickFailedOthers(compileTask)
+                return filteredCompileTask to customCompileResult.copy(task = compileTask)
             }
         }
         return filteredCompileTask to customCompileResult.copy(task = compileTask)
@@ -366,21 +368,24 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
             output.toCompileFile(context.tempModule)
         }
         val customCompileTask = CompileTask(files, compileTask.outputDir, compileTask)
+        val failureTargetTask = if (compileTask.files.isNotEmpty()) compileTask else customCompileTask
         var customCompileResult = CompileResult.empty(customCompileTask)
-        toExecuteCustomCompilers.forEach {
+        for (customCompiler in toExecuteCustomCompilers) {
             try {
-                logger.debug("run custom compiler: $it, order: ${it.order}")
-                val subCompileResult = it.compile(customCompileTask)
+                logger.debug("run custom compiler: $customCompiler, order: ${customCompiler.order}")
+                val subCompileResult = customCompiler.compile(customCompileTask)
                 if (subCompileResult.isAllSuccess) {
                     customCompileResult += subCompileResult
                 } else {
-                    customCompileResult = subCompileResult.quickFailedOthers(compileTask)
+                    customCompileResult = subCompileResult.quickFailedOthers(failureTargetTask)
+                    return customCompileResult.copy(task = compileTask)
                 }
             } catch (e: Throwable) {
-                logger.debug("custom compiler ${it::class.java.name} failed", e)
-                logger.warn("Custom compiler ${it::class.java.name} got unexcepted error: ${e.message}")
+                logger.debug("custom compiler ${customCompiler::class.java.name} failed", e)
+                logger.warn("Custom compiler ${customCompiler::class.java.name} got unexcepted error: ${e.message}")
                 logger.warn("Please report to your project admin.")
-                customCompileResult = customCompileResult.quickFailedOthers(compileTask)
+                customCompileResult = customCompileResult.quickFailedOthers(failureTargetTask)
+                return customCompileResult.copy(task = compileTask)
             }
         }
         return customCompileResult.copy(task = compileTask)

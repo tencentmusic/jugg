@@ -31,6 +31,7 @@ class DexMinifyCompiler(
     override val afterCompileOrderRange: IntRange = CompileOrder.afterMinify
 
     private lateinit var obfuscator: DexObfuscator
+    private var obfuscatorCacheKey: String? = null
     private var usageReader: R8UsageReader? = null
     private var usageReaderCacheKey: String? = null
 
@@ -68,10 +69,12 @@ class DexMinifyCompiler(
         }
 
         // Initialize obfuscator if mapping file changed
-        if (!::obfuscator.isInitialized) {
+        val newObfuscatorKey = fileCacheKey(mappingFile)
+        if (!::obfuscator.isInitialized || obfuscatorCacheKey != newObfuscatorKey) {
             TimeLogger.start("load mapping file")
             logger.debug("Loading mapping file: ${mappingFile.absolutePath}")
             obfuscator = DexObfuscator.fromMappingFile(mappingFile)
+            obfuscatorCacheKey = newObfuscatorKey
             val stats = obfuscator.getMappingStats()
             logger.debug("Mapping loaded: ${stats.classCount} classes, ${stats.fieldCount} fields, ${stats.methodCount} methods")
             TimeLogger.end("load mapping file", logger)
@@ -396,7 +399,7 @@ class DexMinifyCompiler(
 
     private fun initUsageReader() {
         val usageFile = context.usageFile
-        val newKey = usageFile?.takeIf { it.exists() }?.let { "${it.absolutePath}_${it.lastModified()}" }
+        val newKey = usageFile?.takeIf { it.exists() }?.let(::fileCacheKey)
         if (newKey == null) {
             usageReader = null
             usageReaderCacheKey = null
@@ -419,6 +422,9 @@ class DexMinifyCompiler(
             logger.warn("Failed to parse usage file: ${usageFile.absolutePath}", e)
         }
     }
+
+    private fun fileCacheKey(file: File): String =
+        "${file.absolutePath}_${file.lastModified()}_${file.length()}"
 
     private fun rewriteDeletedMethodsAsCompatibilityStubs(
         className: String,

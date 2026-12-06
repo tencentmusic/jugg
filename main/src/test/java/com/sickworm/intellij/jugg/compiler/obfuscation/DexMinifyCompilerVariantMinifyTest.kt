@@ -4,6 +4,9 @@ import com.googlecode.d2j.DexConstants
 import com.googlecode.d2j.Method
 import com.googlecode.d2j.Proto
 import com.googlecode.d2j.dex.writer.DexFileWriter
+import com.googlecode.d2j.node.DexFileNode
+import com.googlecode.d2j.node.insn.FieldStmtNode
+import com.googlecode.d2j.node.insn.MethodStmtNode
 import com.googlecode.d2j.reader.DexFileReader
 import com.googlecode.d2j.reader.Op
 import com.googlecode.d2j.visitors.DexClassVisitor
@@ -17,6 +20,9 @@ import com.sickworm.intellij.jugg.compiler.CompileResult
 import com.sickworm.intellij.jugg.compiler.CompileStatusHolder
 import com.sickworm.intellij.jugg.compiler.CompileTask
 import com.sickworm.intellij.jugg.mock.SimpleCompileContext
+import com.sickworm.intellij.jugg.mock.TestGlobal
+import com.sickworm.intellij.jugg.org.objectweb.asm.ClassWriter
+import com.sickworm.intellij.jugg.org.objectweb.asm.Opcodes
 import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import com.sickworm.intellij.jugg.project.info.Variant
@@ -24,7 +30,9 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -122,22 +130,141 @@ class DexMinifyCompilerVariantMinifyTest {
         assertTrue(logger.warnings.isNotEmpty(), "Missing mapping must produce a user visible warning")
     }
 
-    private fun compileDex(module: ModuleInfo, dexFile: File): CompileResult {
-        val task = CompileTask(
-            files = listOf(CompileFile(CompileFile.Type.Dex, dexFile, inputBaseDir, module)),
-            outputDir = outputDir,
-            CompileStatusHolder.DEFAULT,
+    @Test
+    fun `single compiler instance reloads mapping when mapping file changes in place`() {
+        val module = appModule(buildVariant = "release", minifyEnabled = true)
+        val mappingFile = module.buildPathInfo.mappingFile.apply { parentFile.mkdirs() }
+        val fixedMtime = 1_700_000_000_000L
+        mappingFile.writeText(
+            """
+            com.example.MyClass -> a.a:
+                void doSomething() -> c
+            """.trimIndent()
         )
-        return DexMinifyCompiler(contextOf(module), parentDisposable).compile(task)
+        assertTrue(mappingFile.setLastModified(fixedMtime))
+
+        val compiler = DexMinifyCompiler(contextOf(module), parentDisposable)
+        val inputDex = createDexFile("MyClass.dex")
+
+        val result1 = compileDexWith(compiler, module, inputDex, File(projectRootDir, "out1").apply { mkdirs() })
+        assertTrue(result1.isAllSuccess)
+        assertEquals(setOf("La/a;"), result1.dexOutputClassNames())
+
+        // Same lastModified, different file length: proves length() is part of the mapping cache key.
+        mappingFile.writeText(
+            """
+            com.example.MyClass -> b.bb:
+                void doSomething() -> d
+            """.trimIndent()
+        )
+        assertTrue(mappingFile.setLastModified(fixedMtime))
+
+        val result2 = compileDexWith(compiler, module, inputDex, File(projectRootDir, "out2").apply { mkdirs() })
+        assertTrue(result2.isAllSuccess)
+        assertEquals(setOf("Lb/bb;"), result2.dexOutputClassNames())
+
+        // Same file length as v2, newer lastModified: proves lastModified() reload works too.
+        mappingFile.writeText(
+            """
+            com.example.MyClass -> c.cc:
+                void doSomething() -> e
+            """.trimIndent()
+        )
+        assertTrue(mappingFile.setLastModified(fixedMtime + 5_000L))
+
+        val result3 = compileDexWith(compiler, module, inputDex, File(projectRootDir, "out3").apply { mkdirs() })
+        assertTrue(result3.isAllSuccess)
+        assertEquals(setOf("Lc/cc;"), result3.dexOutputClassNames())
     }
 
-    private fun contextOf(module: ModuleInfo): SimpleCompileContext {
+    @Test
+    fun `single compiler instance reloads usage file when length changes with same mtime`() {
+        val module = appModule(buildVariant = "release", minifyEnabled = true)
+        writeMappingFile(module)
+        val usageFile = module.buildPathInfo.usageFile.apply { parentFile.mkdirs() }
+        val fixedMtime = 1_700_000_000_000L
+        usageFile.writeText(
+            """
+            com.example.Other:
+                void other()
+            """.trimIndent()
+        )
+        assertTrue(usageFile.setLastModified(fixedMtime))
+
+        val originalClassFile = createClassFileWithRemovedHelper()
+        val context = contextOf(module, androidJar = TestGlobal.androidJar).apply {
+            setMinifyInfo(
+                MinifyInfo(
+                    inlineEffectedClasses = listOf(
+                        InlineEffectedClass(
+                            className = originalClassName,
+                            effectedByClasses = listOf("Lcom/example/Caller;"),
+                        )
+                    ),
+                    classFiles = mapOf("com.example.MyClass" to originalClassFile),
+                )
+            )
+        }
+        val compiler = DexMinifyCompiler(context, parentDisposable)
+        val inputDex = createDexFile("MyClass.dex")
+
+        val result1 = compileDexWith(compiler, module, inputDex, File(projectRootDir, "usage_out1").apply { mkdirs() })
+        assertTrue(result1.isAllSuccess)
+        val juggFixClass = "La/b${DexObfuscator.SUFFIX};"
+        val fixDex1 = result1.findDexContainingClass(juggFixClass)
+        assertNotNull(fixDex1, "First compile should generate $juggFixClass")
+        assertTrue(
+            hasMethodOrFieldRef(fixDex1, juggFixClass, "removedHelper"),
+            "Before usage.txt marks removedHelper as removed, its body should keep its call instruction",
+        )
+
+        // Update usage.txt with a different length while keeping the exact same lastModified timestamp.
+        usageFile.writeText(
+            """
+            com.example.MyClass:
+                void removedHelper()
+            """.trimIndent()
+        )
+        assertTrue(usageFile.setLastModified(fixedMtime))
+
+        val result2 = compileDexWith(compiler, module, inputDex, File(projectRootDir, "usage_out2").apply { mkdirs() })
+        assertTrue(result2.isAllSuccess)
+        val fixDex2 = result2.findDexContainingClass(juggFixClass)
+        assertNotNull(fixDex2, "Second compile should generate $juggFixClass")
+        assertFalse(
+            hasMethodOrFieldRef(fixDex2, juggFixClass, "removedHelper"),
+            "After usage.txt reloads on length change, removedHelper must be stubbed without call instructions",
+        )
+    }
+
+    private fun compileDex(module: ModuleInfo, dexFile: File): CompileResult {
+        return compileDexWith(DexMinifyCompiler(contextOf(module), parentDisposable), module, dexFile, outputDir)
+    }
+
+    private fun compileDexWith(
+        compiler: DexMinifyCompiler,
+        module: ModuleInfo,
+        dexFile: File,
+        targetOutputDir: File,
+    ): CompileResult {
+        val task = CompileTask(
+            files = listOf(CompileFile(CompileFile.Type.Dex, dexFile, inputBaseDir, module)),
+            outputDir = targetOutputDir,
+            CompileStatusHolder.DEFAULT,
+        )
+        return compiler.compile(task)
+    }
+
+    private fun contextOf(
+        module: ModuleInfo,
+        androidJar: File = File(projectRootDir, "sdk/platforms/android-30/android.jar"),
+    ): SimpleCompileContext {
         return SimpleCompileContext(
             logger = logger,
             tempCompileDir = File(projectRootDir, "compiled"),
             tempModuleDir = File(projectRootDir, "temp_module"),
             androidHome = File(projectRootDir, "sdk"),
-            androidJar = File(projectRootDir, "sdk/platforms/android-30/android.jar"),
+            androidJar = androidJar,
             modules = mapOf(module.name to module),
             apkInfos = listOf(ApkInfo(File(projectRootDir, "app-debug.apk"), "com.example.app")),
             projectDir = projectRootDir,
@@ -219,6 +346,71 @@ class DexMinifyCompilerVariantMinifyTest {
         outputFile.parentFile?.mkdirs()
         outputFile.writeBytes(dexWriter.toByteArray())
         return outputFile
+    }
+
+    /** Creates a minimal class file for com.example.MyClass whose removedHelper() calls doSomething(). */
+    private fun createClassFileWithRemovedHelper(): File {
+        val cw = ClassWriter(ClassWriter.COMPUTE_MAXS)
+        cw.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, "com/example/MyClass", null, "java/lang/Object", null)
+
+        val initMv = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null)
+        initMv.visitCode()
+        initMv.visitVarInsn(Opcodes.ALOAD, 0)
+        initMv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false)
+        initMv.visitInsn(Opcodes.RETURN)
+        initMv.visitMaxs(1, 1)
+        initMv.visitEnd()
+
+        val doSomethingMv = cw.visitMethod(Opcodes.ACC_PUBLIC, "doSomething", "()V", null, null)
+        doSomethingMv.visitCode()
+        doSomethingMv.visitInsn(Opcodes.RETURN)
+        doSomethingMv.visitMaxs(0, 1)
+        doSomethingMv.visitEnd()
+
+        val removedHelperMv = cw.visitMethod(Opcodes.ACC_PUBLIC, "removedHelper", "()V", null, null)
+        removedHelperMv.visitCode()
+        removedHelperMv.visitVarInsn(Opcodes.ALOAD, 0)
+        removedHelperMv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "com/example/MyClass", "doSomething", "()V", false)
+        removedHelperMv.visitInsn(Opcodes.RETURN)
+        removedHelperMv.visitMaxs(1, 1)
+        removedHelperMv.visitEnd()
+
+        cw.visitEnd()
+        val classFile = File(inputBaseDir, "com/example/MyClass.class")
+        classFile.parentFile?.mkdirs()
+        classFile.writeBytes(cw.toByteArray())
+        return classFile
+    }
+
+    private fun CompileResult.findDexContainingClass(targetClassName: String): File? {
+        return outputs.filter { it.type == CompileOutput.Type.Dex }
+            .map { it.file }
+            .firstOrNull { dexFile ->
+                val classNames = mutableSetOf<String>()
+                DexFileReader(dexFile.readBytes()).accept(object : DexFileVisitor() {
+                    override fun visit(
+                        accessFlags: Int,
+                        className: String,
+                        superClass: String?,
+                        interfaceNames: Array<out String>?,
+                    ): DexClassVisitor? {
+                        classNames.add(className)
+                        return null
+                    }
+                }, 0)
+                classNames.contains(targetClassName)
+            }
+    }
+
+    private fun hasMethodOrFieldRef(dexFile: File, targetClassName: String, methodName: String): Boolean {
+        val dexNode = DexFileNode()
+        DexFileReader(dexFile.readBytes()).accept(dexNode)
+        val classNode = dexNode.clzs.firstOrNull { it.className == targetClassName }
+            ?: error("Class $targetClassName not found in ${dexFile.name}")
+        val methodNode = classNode.methods.firstOrNull { it.method.name == methodName }
+            ?: error("Method $methodName not found in $targetClassName")
+        val stmts = methodNode.codeNode?.stmts.orEmpty()
+        return stmts.any { it is MethodStmtNode || it is FieldStmtNode }
     }
 
     private fun CompileResult.dexOutputClassNames(): Set<String> {

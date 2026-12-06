@@ -921,14 +921,14 @@ class DexObfuscator(mappingReader: R8MappingReader) {
          * Create an obfuscator from a mapping file.
          */
         fun fromMappingFile(mappingFile: File): DexObfuscator {
-            val newKey = mappingFile.absolutePath + "_" + mappingFile.lastModified()
+            val newKey = "${mappingFile.absolutePath}_${mappingFile.lastModified()}_${mappingFile.length()}"
             dexObfuscatorCache
                 ?.takeIf { dexObfuscatorCacheKey == newKey }
                 ?.let { return it }
-            dexObfuscatorCacheKey = newKey
             val reader = R8MappingReader.fromFile(mappingFile)
             val result = DexObfuscator(reader)
             dexObfuscatorCache = result
+            dexObfuscatorCacheKey = newKey
             return result
         }
 
