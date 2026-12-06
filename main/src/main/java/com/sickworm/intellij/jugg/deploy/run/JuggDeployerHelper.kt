@@ -545,9 +545,18 @@ class JuggDeployerHelper(
             deployStateRecover.clearInstalledAppData(deployOptions.device, deployOptions.progress)
         }
         val launchResult = runTask(JuggDeployRunTaskRequest.fromDeployOptions(deployOptions, deployData))
-        if (deployOptions.isCleanReinstall && !launchResult.success) {
-            return DeployTaskResult(isSuccess = false, costTime = deployOptions.costTime(),
-                deployType = deployData.deployType, failedReason = launchResult.consoleError)
+        if (!launchResult.success) {
+            if (deployOptions.androidTestRunSpec != null && deployOptions.isLastDevice) {
+                logger.debug("AndroidTest launch failed after embedded install, update info before returning failure.")
+                deployHistoryManager.lastDeployOverlayIds = launchResult.overlayIds
+                updateInfoAfterIncDeploy(launchResult, incDeployData)
+            }
+            return DeployTaskResult(
+                isSuccess = false,
+                costTime = deployOptions.costTime(),
+                deployType = deployData.deployType,
+                failedReason = launchResult.consoleError,
+            )
         }
         if (deployOptions.isLastDevice) {
             logger.debug("Embedded finished, update info after install.")

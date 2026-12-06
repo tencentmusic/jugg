@@ -29,6 +29,7 @@ import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.mock.TestGlobal
 import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
 import com.sickworm.intellij.jugg.JuggException
+import com.sickworm.intellij.jugg.project.info.SigningConfig
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
 import com.sickworm.intellij.jugg.project.dependency.IDependencyChangeManager
 import com.sickworm.intellij.jugg.server.JuggServer
@@ -46,6 +47,10 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.whenever
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Orchestration tests for [JuggDeployerHelper.deploy] early-exit branches.
@@ -730,6 +735,98 @@ class JuggDeployerHelperDeployTest {
     }
 
     @Test
+    fun `embeddedToApk should return failure and commit state when androidTest fails after install`() {
+        val tempDir = Files.createTempDirectory("jugg-embedded-androidtest").toFile()
+        try {
+            val (apkInfo, compileContext) = createEmbeddedApkFixture(tempDir)
+            val device = device(apiLevel = 30)
+            val incDeployData = hotReloadDeployData(apkInfo, "EmbeddedAndroidTestTarget")
+            val overlayIds = mapOf("com.example.app" to "embedded-overlay-id")
+
+            val deployFileManager = Mockito.mock(DeployFileManager::class.java).also {
+                Mockito.`when`(it.getDeployData(Mockito.anyBoolean(), Mockito.anyBoolean())).thenReturn(incDeployData)
+                Mockito.`when`(it.getDeployedFiles()).thenReturn(emptyList())
+                Mockito.`when`(it.getStagingFiles()).thenReturn(emptyList())
+            }
+            val deployHistoryManager = Mockito.mock(IDeployHistoryManager::class.java)
+            val deployRunTaskExecutor = Mockito.mock(IJuggDeployRunTaskExecutor::class.java)
+            Mockito.`when`(deployRunTaskExecutor.execute(any()))
+                .thenReturn(LaunchResult(false, 1, "Instrumentation test run reported failures.", overlayIds))
+
+            val result = createHelper(
+                deployTargetManager = readyTargetManager(apkInfo),
+                deployStateManager = readyStateManager(device),
+                deployFileManager = deployFileManager,
+                deployHistoryManager = deployHistoryManager,
+                deployRunTaskExecutor = deployRunTaskExecutor,
+                compileContext = compileContext,
+            ).deploy(
+                DeployOptions(
+                    device = device,
+                    isLastDevice = true,
+                    isInstall = false,
+                    isCleanReinstall = false,
+                    androidTestRunSpec = AndroidTestRunSpec("com.example.EmbeddedTest", null),
+                ),
+            )
+
+            assertFalse(result.isSuccess)
+            assertEquals("Instrumentation test run reported failures.", result.failedReason)
+            Mockito.verify(deployHistoryManager).updateHistoryOnAfterDeployed(emptyList())
+            Mockito.verify(deployFileManager).commit(incDeployData)
+            Mockito.verify(deployHistoryManager, Mockito.atLeastOnce()).lastDeployOverlayIds = overlayIds
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `embeddedToApk should return failure without committing state when launch fails without androidTest`() {
+        val tempDir = Files.createTempDirectory("jugg-embedded-launch-fail").toFile()
+        try {
+            val (apkInfo, compileContext) = createEmbeddedApkFixture(tempDir)
+            val device = device(apiLevel = 30)
+            val incDeployData = hotReloadDeployData(apkInfo, "EmbeddedLaunchFailTarget")
+            val overlayIds = mapOf("com.example.app" to "embedded-overlay-id")
+
+            val deployFileManager = Mockito.mock(DeployFileManager::class.java).also {
+                Mockito.`when`(it.getDeployData(Mockito.anyBoolean(), Mockito.anyBoolean())).thenReturn(incDeployData)
+                Mockito.`when`(it.getDeployedFiles()).thenReturn(emptyList())
+                Mockito.`when`(it.getStagingFiles()).thenReturn(emptyList())
+            }
+            val deployHistoryManager = Mockito.mock(IDeployHistoryManager::class.java)
+            val deployRunTaskExecutor = Mockito.mock(IJuggDeployRunTaskExecutor::class.java)
+            Mockito.`when`(deployRunTaskExecutor.execute(any()))
+                .thenReturn(LaunchResult(false, 1, "Embedded launch failed.", overlayIds))
+
+            val result = createHelper(
+                deployTargetManager = readyTargetManager(apkInfo),
+                deployStateManager = readyStateManager(device),
+                deployFileManager = deployFileManager,
+                deployHistoryManager = deployHistoryManager,
+                deployRunTaskExecutor = deployRunTaskExecutor,
+                compileContext = compileContext,
+            ).deploy(
+                DeployOptions(
+                    device = device,
+                    isLastDevice = true,
+                    isInstall = false,
+                    isCleanReinstall = false,
+                    androidTestRunSpec = null,
+                ),
+            )
+
+            assertFalse(result.isSuccess)
+            assertEquals("Embedded launch failed.", result.failedReason)
+            Mockito.verify(deployHistoryManager, Mockito.never()).updateHistoryOnAfterDeployed(any())
+            Mockito.verify(deployFileManager, Mockito.never()).commit(any())
+            Mockito.verify(deployHistoryManager, Mockito.never()).lastDeployOverlayIds = any()
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `runRecoverDeployTask should update overlay ids after install recover succeeds`() {
         val device = Mockito.mock(IDevice::class.java)
         val overlayIds = mapOf("com.example.app" to "install-overlay-id")
@@ -936,6 +1033,48 @@ class JuggDeployerHelperDeployTest {
             files = listOf(ApkFileUnit("com.example.app", "", true, File(apkPath))),
             applicationId = "com.example.app",
         )
+    }
+
+    private fun createEmbeddedApkFixture(tempDir: File): Pair<ApkInfo, ICompileContext> {
+        val apkFile = File(tempDir, "app.apk")
+        ZipOutputStream(FileOutputStream(apkFile)).use { zip ->
+            zip.putNextEntry(ZipEntry("AndroidManifest.xml"))
+            zip.write(byteArrayOf(1, 2, 3))
+            zip.closeEntry()
+        }
+        val sdkDir = File(tempDir, "sdk")
+        val buildToolsDir = File(sdkDir, "build-tools/34.0.0").apply { mkdirs() }
+        File(buildToolsDir, "zipalign").apply {
+            writeText("#!/bin/sh\ncp \"$3\" \"$4\"\n")
+            setExecutable(true)
+        }
+        File(buildToolsDir, "apksigner").apply {
+            writeText("#!/bin/sh\nexit 0\n")
+            setExecutable(true)
+        }
+        val keystoreFile = File(tempDir, "debug.keystore").apply { writeBytes(byteArrayOf(0)) }
+        val signingConfig = SigningConfig(
+            configName = "debug",
+            keystore = keystoreFile,
+            storePassword = "android",
+            keyAlias = "androiddebugkey",
+            keyPassword = "android",
+            storeType = "jks",
+            enableV1Signing = true,
+            enableV2Signing = true,
+            enableV3Signing = false,
+            enableV4Signing = false,
+            isSigningReady = true,
+        )
+        val apkInfo = apkInfo(apkFile.path)
+        val compileContext = Mockito.mock(ICompileContext::class.java).also {
+            Mockito.`when`(it.isDebuggable).thenReturn(false)
+            Mockito.`when`(it.projectDir).thenReturn(tempDir)
+            Mockito.`when`(it.androidHome).thenReturn(sdkDir)
+            Mockito.`when`(it.cmdCompileEnv).thenReturn(emptyList())
+            Mockito.`when`(it.getSigningConfig(any())).thenReturn(signingConfig)
+        }
+        return apkInfo to compileContext
     }
 
     private fun device(apiLevel: Int): IDevice {

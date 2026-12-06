@@ -5,6 +5,7 @@ import com.android.ddmlib.ClientData
 import com.android.ddmlib.IDevice as StudioDevice
 import com.android.ddmlib.IShellOutputReceiver
 import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.deploy.IdeaDeviceAdb.Companion.splitIgnoringQuotes
 import com.sickworm.intellij.jugg.deploy.api.IRuntimeDevice
 import com.sickworm.intellij.jugg.deploy.run.utils.AdbTransientOffline
 import org.junit.Test
@@ -174,6 +175,82 @@ class IdeaDeviceAdbTest {
             any<TimeUnit>(),
             anyOrNull<InputStream>(),
         )
+    }
+
+    @Test
+    fun `splitIgnoringQuotes keeps single-quoted script intact after escaped single quote`() {
+        assertEquals(
+            listOf("run-as", "com.example.myapplication", "mkdir abc && ls abc"),
+            """run-as com.example.myapplication "mkdir abc && ls abc"""".splitIgnoringQuotes(),
+        )
+        assertEquals(
+            listOf("sh", "-c", "'echo '\\''hello world'\\'''"),
+            "sh -c 'echo '\\''hello world'\\'''".splitIgnoringQuotes(),
+        )
+    }
+
+    @Test
+    fun `splitIgnoringQuotes resets escape state after non-quote character`() {
+        assertEquals(
+            listOf("cmd", "\\a", "b c"),
+            """cmd \a "b c"""".splitIgnoringQuotes(),
+        )
+    }
+
+    @Test
+    fun `splitIgnoringQuotes handles double backslash and escaped quotes`() {
+        assertEquals(
+            listOf("cmd", "\"\\\\\"", "b c"),
+            """cmd "\\" "b c"""".splitIgnoringQuotes(),
+        )
+        assertEquals(
+            listOf("cmd", """hello \"world\" end"""),
+            """cmd "hello \"world\" end"""".splitIgnoringQuotes(),
+        )
+    }
+
+    @Test
+    fun `execAdbShellCmdStreaming preserves multi-byte utf-8 characters split across chunks`() {
+        val line1 = "中文测试😀第一行"
+        val line2 = "🚀第二行\t内容"
+        val line3 = "最后一行🎉无换行"
+        val fullBytes = "$line1\r\n$line2\r\n$line3".toByteArray(Charsets.UTF_8)
+
+        val rawDevice = mock<StudioDevice>()
+        doAnswer { invocation ->
+            val receiver = invocation.getArgument<IShellOutputReceiver>(1)
+            // Deliver small odd-sized slices with non-zero offsets to split 3-byte CJK, 4-byte emoji, and CRLF across chunks.
+            var pos = 0
+            val chunkSizes = intArrayOf(2, 3, 2, 1, 4, 2, 5, 1, 3, 2)
+            var step = 0
+            while (pos < fullBytes.size) {
+                val len = minOf(chunkSizes[step % chunkSizes.size], fullBytes.size - pos)
+                val padded = ByteArray(len + 4)
+                System.arraycopy(fullBytes, pos, padded, 2, len)
+                receiver.addOutput(padded, 2, len)
+                pos += len
+                step++
+            }
+            receiver.flush()
+            null
+        }.whenever(rawDevice).executeShellCommand(
+            any<String>(),
+            any<IShellOutputReceiver>(),
+            any<Long>(),
+            any<TimeUnit>(),
+        )
+
+        val adb = createIdeaDeviceAdb(rawDevice)
+        val lines = mutableListOf<String>()
+        val exitCode = adb.execAdbShellCmdStreaming(
+            cmd = "echo utf8",
+            lineConsumer = { lines.add(it) },
+            cancelSignal = { false },
+        )
+
+        assertEquals(0, exitCode)
+        assertEquals(listOf(line1, line2, line3), lines)
+        assertTrue(lines.none { it.contains('\uFFFD') })
     }
 
     private fun createIdeaDeviceAdb(rawDevice: StudioDevice): IdeaDeviceAdb {
