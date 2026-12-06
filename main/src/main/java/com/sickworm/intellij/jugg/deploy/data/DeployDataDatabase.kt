@@ -445,6 +445,25 @@ class IncrementalDeployDataDatabase(private val logger: Logger) {
         fieldOwnerRefs.clear()
         val dexDeployItems = deployedItems.filter { it.type == CompileOutput.Type.Dex }
         val parsedDex = ApkParser().parseDex(dexDeployItems)
+        indexParsedDex(parsedDex)
+
+        val overlayDeployItems = deployedItems.filter {
+            it.type == CompileOutput.Type.Res || it.type == CompileOutput.Type.Asset
+        }
+        overlayDeployItems.forEach {
+            deployedOverlays[it.name] = JuggFileInfo(it.name, it.checksum)
+        }
+    }
+
+    fun commitDeployedData(juggDeployData: JuggDeployData) {
+        indexParsedDex(juggDeployData.parsedDex)
+
+        juggDeployData.overlays.forEach {
+            deployedOverlays[it.name] = JuggFileInfo(it.name, it.checksum)
+        }
+    }
+
+    private fun indexParsedDex(parsedDex: ParsedDex) {
         parsedDex.classDeployItems.forEach { classDeployItem ->
             classDeployItem.classNodes.forEach {
                 deployedClasses[it.className] = it
@@ -458,35 +477,8 @@ class IncrementalDeployDataDatabase(private val logger: Logger) {
             fieldRefs.getOrPut(it.key.matchKey) { mutableListOf() }.addAll(it.value)
             fieldOwnerRefs.getOrPut(it.key.owner) { mutableListOf() }.addAll(it.value)
         }
-
-        val overlayDeployItems = deployedItems.filter {
-            it.type == CompileOutput.Type.Res || it.type == CompileOutput.Type.Asset
-        }
-        overlayDeployItems.forEach {
-            deployedOverlays[it.name] = JuggFileInfo(it.name, it.checksum)
-        }
-    }
-
-    fun commitDeployedData(juggDeployData: JuggDeployData) {
-        juggDeployData.parsedDex.classDeployItems.forEach { classDeployItem ->
-            classDeployItem.classNodes.forEach {
-                deployedClasses[it.className] = it
-            }
-        }
-        juggDeployData.parsedDex.methodRefs.forEach {
-            methodRefs.getOrPut(it.key.matchKey) { mutableListOf() }.addAll(it.value)
-            methodOwnerRefs.getOrPut(it.key.owner) { mutableListOf() }.addAll(it.value)
-        }
-        juggDeployData.parsedDex.fieldRefs.forEach {
-            fieldRefs.getOrPut(it.key.matchKey) { mutableListOf() }.addAll(it.value)
-            fieldOwnerRefs.getOrPut(it.key.owner) { mutableListOf() }.addAll(it.value)
-        }
-        juggDeployData.parsedDex.subclassRefs.forEach {
+        parsedDex.subclassRefs.forEach {
             subclassRefs.getOrPut(it.key) { mutableListOf() }.addAll(it.value)
-        }
-
-        juggDeployData.overlays.forEach {
-            deployedOverlays[it.name] = JuggFileInfo(it.name, it.checksum)
         }
     }
 
