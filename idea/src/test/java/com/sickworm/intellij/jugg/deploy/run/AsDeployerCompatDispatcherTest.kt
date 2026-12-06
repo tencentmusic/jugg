@@ -158,6 +158,82 @@ class AsDeployerCompatDispatcherTest {
         assertEquals(1, fallback.callCount)
     }
 
+    @Test
+    fun `dispatcher handles all four linkage compat errors, propagates fallback business error, and rethrows initial error when all fail`() {
+        val compatErrors = listOf<Throwable>(
+            NoSuchMethodError("missing method"),
+            NoSuchFieldError("missing field"),
+            NoClassDefFoundError("missing class"),
+            IncompatibleClassChangeError("changed kind"),
+        )
+        compatErrors.forEach { err ->
+            val priority = FakeCompatImpl("priority", error = err)
+            val fallback = FakeCompatImpl("fallback")
+            val dispatcher = AsDeployerCompatDispatcher(
+                implementations = listOf(priority, fallback),
+                priorityImplementation = priority,
+                nameOf = { it.name },
+                logDebug = {},
+                logWarn = {},
+            )
+            assertEquals("fallback", dispatcher.invoke { it.call() })
+        }
+
+        // Fallback business error propagates immediately without trying later implementations.
+        val priorityErr = NoSuchMethodError("priority missing")
+        val fallbackBizErr = IllegalArgumentException("business failure")
+        val priority1 = FakeCompatImpl("p", error = priorityErr)
+        val fallback1 = FakeCompatImpl("f1", error = fallbackBizErr)
+        val fallback2 = FakeCompatImpl("f2")
+        val bizDispatcher = AsDeployerCompatDispatcher(
+            implementations = listOf(priority1, fallback1, fallback2),
+            priorityImplementation = priority1,
+            nameOf = { it.name },
+            logDebug = {},
+            logWarn = {},
+        )
+        try {
+            bizDispatcher.invoke { it.call() }
+            throw AssertionError("Expected fallback business error")
+        } catch (caught: IllegalArgumentException) {
+            assertSame(fallbackBizErr, caught)
+            assertEquals(0, fallback2.callCount)
+        }
+
+        // All implementations failing with compat errors rethrows the initial priority error.
+        val allFailPriority = FakeCompatImpl("p", error = priorityErr)
+        val allFailFallback = FakeCompatImpl("f", error = NoSuchFieldError("fallback field"))
+        val allFailDispatcher = AsDeployerCompatDispatcher(
+            implementations = listOf(allFailPriority, allFailFallback),
+            priorityImplementation = allFailPriority,
+            nameOf = { it.name },
+            logDebug = {},
+            logWarn = {},
+        )
+        try {
+            allFailDispatcher.invoke { it.call() }
+            throw AssertionError("Expected initial priority error")
+        } catch (caught: NoSuchMethodError) {
+            assertSame(priorityErr, caught)
+        }
+    }
+
+    @Test
+    fun `IdeVersion compares multi-segment numeric versions accurately`() {
+        val narwhal9 = IdeVersion("Narwhal", "AI", "251.9")
+        val narwhal10 = IdeVersion("Narwhal", "AI", "251.10")
+        val quail = IdeVersion("Quail", "AI", "261.23567.138")
+        val stingray = IdeVersion("Stingray", "AI", "263.7307.200")
+        val stingrayShort = IdeVersion("StingrayShort", "AI", "263.7307")
+        val quailDuplicate = IdeVersion("Quail Alias", "IA", "261.23567.138")
+
+        org.junit.Assert.assertTrue(narwhal9 < narwhal10)
+        org.junit.Assert.assertTrue(quail < stingray)
+        org.junit.Assert.assertTrue(stingrayShort < stingray)
+        assertEquals(quail, quailDuplicate)
+        assertEquals(quail.hashCode(), quailDuplicate.hashCode())
+    }
+
     private class FakeCompatImpl(
         val name: String,
         private val error: Throwable? = null,
