@@ -41,13 +41,31 @@ class WorktreeFileRepository(
         }
 
         override fun exactRef(p0: String?): Ref? {
-            return originRefs.exactRef(p0.redirectHeadToWorktreeHead())
+            if (p0 == Constants.HEAD) {
+                return resolveWorktreeHeadRef()
+            }
+            return originRefs.exactRef(p0)
         }
 
         @Suppress("DEPRECATION")
         @Deprecated("Deprecated in Java")
         override fun getRefs(p0: String?): MutableMap<String, Ref> {
-            return originRefs.getRefs(p0.redirectHeadToWorktreeHead())
+            if (p0 == Constants.HEAD) {
+                val headRef = resolveWorktreeHeadRef() ?: return mutableMapOf()
+                return mutableMapOf(Constants.HEAD to headRef)
+            }
+            val refs = originRefs.getRefs(p0)
+            if (p0 == RefDatabase.ALL) {
+                val headRef = resolveWorktreeHeadRef()
+                val updated = refs.toMutableMap()
+                if (headRef != null) {
+                    updated[Constants.HEAD] = headRef
+                } else {
+                    updated.remove(Constants.HEAD)
+                }
+                return updated
+            }
+            return refs
         }
 
         override fun getAdditionalRefs(): MutableList<Ref> {
@@ -59,24 +77,44 @@ class WorktreeFileRepository(
         }
     }
 
+    private fun readWorktreeHead(): String? {
+        val headFile = File(worktreeGitDir, Constants.HEAD)
+        if (!headFile.exists()) {
+            return null
+        }
+        return headFile.readText(Charsets.UTF_8).trim()
+    }
+
+    private fun resolveWorktreeHeadRef(): Ref? {
+        val headContent = readWorktreeHead() ?: return originRefs.exactRef(Constants.HEAD)
+        return when {
+            headContent.startsWith(SYMREF_PREFIX) -> {
+                originRefs.exactRef(headContent.substring(SYMREF_PREFIX.length).trim())
+            }
+            ObjectId.isId(headContent) -> {
+                ObjectIdRef.Unpeeled(Ref.Storage.LOOSE, Constants.HEAD, ObjectId.fromString(headContent))
+            }
+            else -> originRefs.exactRef(headContent)
+        }
+    }
+
     private fun String?.redirectHeadToWorktreeHead(): String? {
-        if (this != "HEAD") {
+        if (this != Constants.HEAD) {
             return this
         }
-
-        val headFile = File(worktreeGitDir, "HEAD")
-        if (headFile.exists()) {
-            val refs =  headFile.readText(Charsets.UTF_8).trim()
-            return if (refs.startsWith("ref: ")) {
-                refs.substring("ref: ".length)
-            } else {
-                refs
-            }
+        val headContent = readWorktreeHead() ?: return Constants.HEAD
+        return if (headContent.startsWith(SYMREF_PREFIX)) {
+            headContent.substring(SYMREF_PREFIX.length).trim()
+        } else {
+            headContent
         }
-        return "HEAD"
     }
 
     override fun getRefDatabase(): RefDatabase {
         return refsWrapper
+    }
+
+    companion object {
+        private const val SYMREF_PREFIX = "ref: "
     }
 }
