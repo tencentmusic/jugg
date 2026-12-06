@@ -127,7 +127,7 @@ class ResolvePortTest(unittest.TestCase):
              patch.object(jugglib.subprocess, "Popen", side_effect=fake_popen):
             launch = jugglib.launch_standalone(project_dir)
 
-        resolved = Path(os.path.realpath(project_dir))
+        resolved = Path(project_dir).resolve()
         digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
         expected_log = fake_root / "log" / f"{resolved.name}_{digest}" / "standlone_cli" / "standalone_startup.0.log"
         self.assertEqual(expected_log, launch.log_path)
@@ -140,7 +140,7 @@ class ResolvePortTest(unittest.TestCase):
         project_dir = os.path.join(self.tmp, "project")
         os.makedirs(project_dir)
         fake_root = Path(self.tmp) / ".jugg"
-        resolved = Path(os.path.realpath(project_dir))
+        resolved = Path(project_dir).resolve()
         digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
         runtime_log = fake_root / "log" / f"{resolved.name}_{digest}" / "standlone_cli" / "compile_latest.log"
         runtime_log.parent.mkdir(parents=True)

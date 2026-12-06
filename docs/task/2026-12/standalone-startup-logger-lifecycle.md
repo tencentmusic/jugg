@@ -64,3 +64,38 @@ Fix P0 lifecycle and path-collision bugs (`M1-03`, `M5-02`, `SEAM-05`) in standa
 ## Remaining Work
 
 - None. `CLI_VERSION` and `SKILL.md` are intentionally left untouched to avoid parallel PR merge conflicts; docs in `docs/ai/` can be updated after integration if needed.
+
+## Pre-merge Review Follow-up
+
+### Caught Defects
+
+1. **Canonical path casing/symlink parity mismatch (`jugg_paths.py`)**:
+   - `standalone_project_log_dir()` used `os.path.realpath(str(project_dir))`.
+   - On macOS case-insensitive APFS, `os.path.realpath` preserves the caller's input casing (for example `/Users/.../ideaprojects/jugg/jugg_f2`), whereas Java `File.canonicalPath` resolves true on-disk casing via Darwin `F_GETPATH` (`/Users/.../IdeaProjects/jugg/jugg_f2`). This produced a different directory name and SHA-256 hash than `JuggPathManager.standaloneCliLogDir`, splitting startup logs across two directories.
+   - On Windows Python 3.7, `os.path.realpath` aliases `os.path.abspath` without resolving symlinks/junctions, 8.3 short names, or true drive/directory casing.
+2. **Windows symlink test portability (`test_jugg_paths.py`)**:
+   - `test_standalone_project_log_dir_matches_canonical_project_hash` called `alias.symlink_to(project)` without catching `OSError` when Windows lacks symlink privileges / Developer Mode.
+
+### Minimal Fix
+
+- `docs/skills/jugg-android-dev-loop/scripts/py/jugg_paths.py`:
+  - Added `_canonical_project_path()` (Python 3.7 compatible) using Darwin `fcntl.fcntl(fd, F_GETPATH=50, ...)` on macOS and Win32 `CreateFileW` + `GetFinalPathNameByHandleW` (stripping `\\?\` / `\\?\UNC\` and uppercasing drive letters, with `Path.resolve()` fallback) on Windows.
+  - Walks up to the longest existing ancestor when leaf segments do not exist yet, then appends remaining normalized segments to match Java `File.canonicalPath`.
+- `docs/skills/jugg-android-dev-loop/scripts/py/test_jugg_paths.py`:
+  - Split symlink testing into `test_standalone_project_log_dir_follows_symlink` with `OSError` -> `skipTest` guard.
+  - Added `test_standalone_project_log_dir_resolves_true_case_on_case_insensitive_fs` covering wrong-cased existing directories, non-existent leaf segments under wrong-cased ancestors, and wrong-cased symlinks.
+- `docs/skills/jugg-android-dev-loop/tests/test_jugglib.py`:
+  - Switched expected canonical path calculation in the two global log-dir tests from `os.path.realpath` to `Path(project_dir).resolve()` for Windows Python 3.7 8.3 temp-path parity.
+
+### Red -> Green Verification
+
+- **RED (before production fix)**:
+  - `python3 -m unittest discover -s docs/skills/jugg-android-dev-loop/scripts/py -p 'test_jugg_paths.py' -v`
+  - Failed (1/4): `test_standalone_project_log_dir_resolves_true_case_on_case_insensitive_fs` failed with `SubProject_5e94e9a4 != subproject_3140870b`.
+- **GREEN (after production fix)**:
+  - `python3 -m unittest discover -s docs/skills/jugg-android-dev-loop/scripts/py -p 'test_jugg_paths.py' -v` -> Passed (4/4).
+  - `python3 -m unittest discover -s docs/skills/jugg-android-dev-loop/scripts/py -p 'test_*.py' -v` -> Passed (38/38).
+  - `python3 -m unittest docs/skills/jugg-android-dev-loop/tests/test_jugglib.py` -> Passed (104/104).
+  - `python3 -m unittest docs/skills/hooks/tests/test_hook_common_logging.py -v` -> Passed (13/13).
+  - `python3 tools/check_python_compat.py --target jugg_cli` -> Passed (static Python 3.7 check clean; runtime skipped because `python3.7` binary is not installed locally).
+  - Cross-verified with `jbr-17.0.12` Java `File.getCanonicalFile()` on macOS: exact `<name>_<sha256_8>` parity across mixed-case existing paths, wrong-cased symlinks, non-existent leaves, NFD/NFC Unicode (`caféapp` -> `CaféApp`), and `/Users/wormchen/ideaprojects/jugg/jugg_f2` vs `/Users/wormchen/IdeaProjects/jugg/jugg_f2` (`jugg_f2_3a8b9cf1`).
