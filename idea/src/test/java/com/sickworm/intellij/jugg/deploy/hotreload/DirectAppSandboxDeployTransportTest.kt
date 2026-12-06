@@ -20,6 +20,7 @@ import com.sickworm.intellij.jugg.deploy.direct.DirectOverlayWriteResult
 import com.sickworm.intellij.jugg.deploy.direct.DirectOverlayWriter
 import com.sickworm.intellij.jugg.deploy.IDeviceAdb
 import com.sickworm.intellij.jugg.deploy.direct.DirectOverlayDeployFailedException
+import com.sickworm.intellij.jugg.deploy.direct.DirectOverlayDirtyException
 import com.sickworm.intellij.jugg.deploy.run.ClassDeployItem
 import com.sickworm.intellij.jugg.deploy.run.DeployItem
 import com.sickworm.intellij.jugg.deploy.run.IAsDeployerCompat
@@ -318,6 +319,233 @@ class DirectAppSandboxDeployTransportTest {
         )
     }
 
+    @Test
+    fun `overlay writer FAILED_DIRTY and SKIPPED map to dirty and failed exceptions`() {
+        val compat = Mockito.mock(IAsDeployerCompat::class.java)
+        whenever(compat.buildOverlayId(any(), any())).thenReturn(JuggOverlayId(Any(), "next", false))
+        val data = classData()
+        val update = overlayUpdate(data)
+
+        Mockito.mockConstruction(JuggJvmtiAgentManager::class.java) { manager, _ ->
+            whenever(manager.pushAgentToApp(any(), any(), any())).thenReturn(true)
+        }.use {
+            Mockito.mockConstruction(DirectOverlayStateChecker::class.java) { checker, _ ->
+                whenever(checker.checkDevice(any(), any())).thenReturn(DirectOverlayStateCheckResult.MATCHED)
+            }.use {
+                Mockito.mockConstruction(DirectOverlayWriter::class.java) { writer, _ ->
+                    whenever(writer.write(any())).thenReturn(DirectOverlayWriteResult.FAILED_DIRTY)
+                }.use {
+                    try {
+                        transport(DirectAdb()).tryDeploy("com.example.app", data, update, compat, listOf(123), Deploy.Arch.ARCH_64_BIT)
+                        org.junit.Assert.fail("Expected DirectOverlayDirtyException")
+                    } catch (expected: DirectOverlayDirtyException) {
+                        assertTrue(expected.message!!.contains("after mutation"))
+                    }
+                }
+                Mockito.mockConstruction(DirectOverlayWriter::class.java) { writer, _ ->
+                    whenever(writer.write(any())).thenReturn(DirectOverlayWriteResult.SKIPPED)
+                }.use {
+                    try {
+                        transport(DirectAdb()).tryDeploy("com.example.app", data, update, compat, listOf(123), Deploy.Arch.ARCH_64_BIT)
+                        org.junit.Assert.fail("Expected DirectOverlayDeployFailedException")
+                    } catch (expected: DirectOverlayDeployFailedException) {
+                        assertTrue(expected.message!!.contains("before commit"))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `state check mismatch or unknown aborts before writer and base install passes empty expected id`() {
+        val compat = Mockito.mock(IAsDeployerCompat::class.java)
+        whenever(compat.buildOverlayId(any(), any())).thenReturn(JuggOverlayId(Any(), "next", false))
+        val data = classData()
+        val baseInstallUpdate = overlayUpdate(data, JuggOverlayId(Any(), "base-sha", isBaseInstall = true))
+
+        listOf(DirectOverlayStateCheckResult.MISMATCHED, DirectOverlayStateCheckResult.UNKNOWN).forEach { stateResult ->
+            var checkedId: String? = null
+            Mockito.mockConstruction(JuggJvmtiAgentManager::class.java) { manager, _ ->
+                whenever(manager.pushAgentToApp(any(), any(), any())).thenReturn(true)
+            }.use {
+                Mockito.mockConstruction(DirectOverlayStateChecker::class.java) { checker, _ ->
+                    whenever(checker.checkDevice(any(), any())).thenAnswer {
+                        checkedId = it.getArgument(1)
+                        stateResult
+                    }
+                }.use {
+                    Mockito.mockConstruction(DirectOverlayWriter::class.java).use { writers ->
+                        try {
+                            transport(DirectAdb()).tryDeploy(
+                                "com.example.app", data, baseInstallUpdate, compat, listOf(123), Deploy.Arch.ARCH_64_BIT,
+                            )
+                            org.junit.Assert.fail("Expected DirectOverlayDeployFailedException for $stateResult")
+                        } catch (expected: DirectOverlayDeployFailedException) {
+                            assertTrue(expected.message!!.contains(stateResult.name))
+                        }
+                        assertEquals("", checkedId)
+                        assertEquals(0, writers.constructed().size)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `prepareStartupAgent failure throws DirectOverlayDeployFailedException before state check`() {
+        val compat = Mockito.mock(IAsDeployerCompat::class.java)
+        val data = classData()
+        val update = overlayUpdate(data)
+
+        Mockito.mockConstruction(JuggJvmtiAgentManager::class.java) { manager, _ ->
+            whenever(manager.pushAgentToApp(any(), any(), any())).thenReturn(false)
+        }.use {
+            try {
+                transport(DirectAdb()).tryDeploy("com.example.app", data, update, compat, listOf(123), Deploy.Arch.ARCH_64_BIT)
+                org.junit.Assert.fail("Expected DirectOverlayDeployFailedException when pushAgentToApp fails")
+            } catch (expected: DirectOverlayDeployFailedException) {
+                assertTrue(expected.message!!.contains("startup agent preparation failed"))
+            }
+        }
+
+        val markerFailAdb = object : DirectAdb() {
+            override fun execAdbShellScript(cmd: String): String {
+                if (cmd.contains("direct_resource_overlay")) {
+                    return "permission denied\n__JUGG_APP_SANDBOX_REPAIR_START__\n__JUGG_APP_SANDBOX_REPAIRED__"
+                }
+                return super.execAdbShellScript(cmd)
+            }
+        }
+        Mockito.mockConstruction(JuggJvmtiAgentManager::class.java) { manager, _ ->
+            whenever(manager.pushAgentToApp(any(), any(), any())).thenReturn(true)
+        }.use {
+            try {
+                transport(markerFailAdb).tryDeploy("com.example.app", data, update, compat, listOf(123), Deploy.Arch.ARCH_64_BIT)
+                org.junit.Assert.fail("Expected DirectOverlayDeployFailedException when resource flag touch fails")
+            } catch (expected: DirectOverlayDeployFailedException) {
+                assertTrue(expected.message!!.contains("resource loader preparation failed"))
+            }
+        }
+    }
+
+    @Test
+    fun `devices below API 26 skip direct deploy and API 29 with resources forces restart`() {
+        val compat = Mockito.mock(IAsDeployerCompat::class.java)
+        whenever(compat.buildOverlayId(any(), any())).thenReturn(JuggOverlayId(Any(), "next", false))
+
+        val api25Adb = object : DirectAdb() {
+            override val api: Int = 25
+        }
+        assertNull(
+            transport(api25Adb).tryDeploy("com.example.app", classData(), overlayUpdate(classData()), compat, listOf(123), Deploy.Arch.ARCH_64_BIT),
+        )
+
+        val api29Adb = object : DirectAdb() {
+            override val api: Int = 29
+        }
+        val resData = resourceData()
+        Mockito.mockConstruction(JuggJvmtiAgentManager::class.java) { manager, _ ->
+            whenever(manager.pushAgentToApp(any(), any(), any())).thenReturn(true)
+        }.use {
+            Mockito.mockConstruction(DirectOverlayStateChecker::class.java) { checker, _ ->
+                whenever(checker.checkDevice(any(), any())).thenReturn(DirectOverlayStateCheckResult.MATCHED)
+            }.use {
+                Mockito.mockConstruction(DirectOverlayWriter::class.java) { writer, _ ->
+                    whenever(writer.write(any())).thenReturn(DirectOverlayWriteResult.SUCCESS)
+                }.use {
+                    Mockito.mockConstruction(DirectHotReloadWriter::class.java).use { reload ->
+                        val result = requireNotNull(
+                            transport(api29Adb).tryDeploy(
+                                "com.example.app", resData, overlayUpdate(resData), compat, listOf(123), Deploy.Arch.ARCH_64_BIT,
+                            ),
+                        )
+                        assertTrue(result.needsRestart)
+                        assertEquals(0, reload.constructed().size)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `missing main process pid restarts on runtime changes and stays online on empty payload`() {
+        val compat = Mockito.mock(IAsDeployerCompat::class.java)
+        whenever(compat.buildOverlayId(any(), any())).thenReturn(JuggOverlayId(Any(), "next", false))
+        val noPidAdb = object : DirectAdb() {
+            override fun execAdbShellCmd(cmd: String): String {
+                return if (cmd.startsWith("pidof ")) "" else super.execAdbShellCmd(cmd)
+            }
+        }
+
+        Mockito.mockConstruction(JuggJvmtiAgentManager::class.java) { manager, _ ->
+            whenever(manager.pushAgentToApp(any(), any(), any())).thenReturn(true)
+        }.use {
+            Mockito.mockConstruction(DirectOverlayStateChecker::class.java) { checker, _ ->
+                whenever(checker.checkDevice(any(), any())).thenReturn(DirectOverlayStateCheckResult.MATCHED)
+            }.use {
+                Mockito.mockConstruction(DirectOverlayWriter::class.java) { writer, _ ->
+                    whenever(writer.write(any())).thenReturn(DirectOverlayWriteResult.SUCCESS)
+                }.use {
+                    val emptyData = JuggDeployData.forDryDeploy(emptyList()).copy(isPushOverlayOnly = false)
+                    val emptyResult = requireNotNull(
+                        transport(noPidAdb).tryDeploy("com.example.app", emptyData, overlayUpdate(emptyData), compat, emptyList(), Deploy.Arch.ARCH_64_BIT),
+                    )
+                    assertEquals(false, emptyResult.needsRestart)
+
+                    val changeData = classData()
+                    val changeResult = requireNotNull(
+                        transport(noPidAdb).tryDeploy("com.example.app", changeData, overlayUpdate(changeData), compat, emptyList(), Deploy.Arch.ARCH_64_BIT),
+                    )
+                    assertTrue(changeResult.needsRestart)
+
+                    // pidof returns 123, which does not match knownPids [999] -> treated as not running.
+                    val unmatchedPidResult = requireNotNull(
+                        transport(DirectAdb()).tryDeploy("com.example.app", changeData, overlayUpdate(changeData), compat, listOf(999), Deploy.Arch.ARCH_64_BIT),
+                    )
+                    assertTrue(unmatchedPidResult.needsRestart)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `multi-class modified dex and restart-only payload types bypass DirectHotReloadWriter`() {
+        val multiClassDexData = JuggDeployData.forDryDeploy(emptyList()).copy(
+            hotReloadModifiedClasses = listOf(
+                ClassDeployItem(
+                    DeployItem("com.example.Multi", CompileOutput.Type.Dex, 1, byteArrayOf(1), DeployItem.FLAG_CLASS),
+                    listOf(
+                        ClassNode("Multi.dex", "Lcom/example/A;", 1, emptyList(), emptyList(), emptyList(), "Ljava/lang/Object;", "A.java"),
+                        ClassNode("Multi.dex", "Lcom/example/B;", 1, emptyList(), emptyList(), emptyList(), "Ljava/lang/Object;", "B.java"),
+                    ),
+                ),
+            ),
+            isPushOverlayOnly = false,
+        )
+        assertDirectDeploy(multiClassDexData, needsRestart = true, expectRuntimeApply = false)
+
+        val nativeLibData = JuggDeployData.forDryDeploy(emptyList()).copy(
+            nativeLibraryOverlays = listOf(DeployItem("lib/arm64-v8a/libfoo.so", CompileOutput.Type.NativeLib, 1, byteArrayOf(1), "base.apk")),
+            isPushOverlayOnly = false,
+        )
+        assertDirectDeploy(nativeLibData, needsRestart = true, expectRuntimeApply = false)
+
+        val hotFixClassData = JuggDeployData.forDryDeploy(emptyList()).copy(
+            hotFixModifiedClasses = classData().hotReloadModifiedClasses,
+            isPushOverlayOnly = false,
+        )
+        assertDirectDeploy(hotFixClassData, needsRestart = true, expectRuntimeApply = false)
+
+        val apkRootOverlayData = JuggDeployData.forDryDeploy(emptyList()).copy(
+            overlays = listOf(DeployItem("META-INF/custom.properties", CompileOutput.Type.Asset, 1, byteArrayOf(1), "base.apk")),
+            isPushOverlayOnly = false,
+        )
+        assertDirectDeploy(apkRootOverlayData, needsRestart = true, expectRuntimeApply = false)
+
+        val composeResData = resourceData().copy(isComposeResourceCompiled = true)
+        assertDirectDeploy(composeResData, needsRestart = true, expectRuntimeApply = false)
+    }
+
     private fun overlayUpdate(
         data: JuggDeployData,
         baseId: JuggOverlayId = JuggOverlayId(Any(), "base", false),
@@ -547,7 +775,7 @@ class DirectAppSandboxDeployTransportTest {
         }
     }
 
-    private class DirectAdb : CompatibleAdb() {
+    private open class DirectAdb : CompatibleAdb() {
         override fun execAdbShellCmd(cmd: String): String {
             return when {
                 cmd.startsWith("pidof ") -> "123"

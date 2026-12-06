@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.deploy
 
 import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.apk.ApkFileUnit
 import com.sickworm.intellij.jugg.apk.ApkInfo
 import com.sickworm.intellij.jugg.deploy.data.ParsedDex
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
@@ -150,6 +151,56 @@ class CompatDeployHelperTest {
         }
     }
 
+    @Test
+    fun `devices below API 30 and HarmonyOS devices automatically enable compat deploy`() {
+        withCleanCompatRecords {
+            val helper = CompatDeployHelper(Mockito.mock(Logger::class.java))
+            val data = deployDataFor("com.example.app")
+
+            assertTrue(helper.isEnableCompatDeploy(FakeDevice("google", api = 29), data))
+            assertFalse(helper.isEnableCompatDeploy(FakeDevice("google", api = 30), data))
+            assertTrue(helper.isEnableCompatDeploy(FakeDevice("huawei", harmonyVersion = "4.0.0"), data))
+            assertFalse(helper.isEnableCompatDeploy(FakeDevice("huawei", harmonyVersion = "   "), data))
+        }
+    }
+
+    @Test
+    fun `application-scoped compat ignores other-targeting test APKs and merges without narrowing force compat`() {
+        withCleanCompatRecords {
+            val helper = CompatDeployHelper(Mockito.mock(Logger::class.java))
+            val device = FakeDevice("xiaomi")
+
+            helper.recordCompatDeviceRecord(device, listOf("com.example.a"))
+            helper.recordCompatDeviceRecord(device, listOf("com.example.a", "com.example.b"))
+
+            assertTrue(helper.isEnableCompatDeploy(device, deployDataFor("com.example.a")))
+            assertTrue(helper.isEnableCompatDeploy(device, deployDataFor("com.example.b")))
+            assertFalse(helper.isEnableCompatDeploy(device, deployDataFor("com.example.c")))
+
+            val otherTargetingTestOnly = deployDataFor("com.example.a", isOtherTargetingTestApk = true)
+            assertFalse(helper.isEnableCompatDeploy(device, otherTargetingTestOnly))
+
+            // Whole-device force compat must not be narrowed when recording an app-scoped entry.
+            helper.recordCompatDeviceRecord(device, null)
+            assertTrue(helper.isForceCompatDevice(device))
+            helper.recordCompatDeviceRecord(device, listOf("com.example.a"))
+            assertTrue(helper.isForceCompatDevice(device))
+            assertTrue(helper.isEnableCompatDeploy(device, deployDataFor("com.example.c")))
+        }
+    }
+
+    @Test
+    fun `malformed persisted compat JSON falls back to empty records without throwing`() {
+        withCleanCompatRecords {
+            JuggSettings.deviceCompatRecordJson = "{not-valid-json"
+            val helper = CompatDeployHelper(Mockito.mock(Logger::class.java))
+            val device = FakeDevice("google")
+
+            assertFalse(helper.isForceCompatDevice(device))
+            assertFalse(helper.isEnableCompatDeploy(device, deployDataFor("com.example.app")))
+        }
+    }
+
     private fun withCleanCompatRecords(block: () -> Unit) {
         val oldRecordJson = JuggSettings.deviceCompatRecordJson
         JuggSettings.deviceCompatRecordJson = "[]"
@@ -160,9 +211,18 @@ class CompatDeployHelperTest {
         }
     }
 
-    private fun deployDataFor(applicationId: String): JuggDeployData {
+    private fun deployDataFor(applicationId: String, isOtherTargetingTestApk: Boolean = false): JuggDeployData {
+        val apkInfo = if (isOtherTargetingTestApk) {
+            ApkInfo(
+                files = listOf(ApkFileUnit(applicationId, "", true, File("$applicationId.apk"))),
+                applicationId = applicationId,
+                instrumentationTargetPackage = "com.example.other.target",
+            )
+        } else {
+            ApkInfo(File("$applicationId.apk"), applicationId)
+        }
         return JuggDeployData(
-            apks = listOf(ApkInfo(File("$applicationId.apk"), applicationId)),
+            apks = listOf(apkInfo),
             newClasses = emptyList(),
             hotFixModifiedClasses = emptyList(),
             hotReloadModifiedClasses = emptyList(),
@@ -177,8 +237,9 @@ class CompatDeployHelperTest {
     private class FakeDevice(
         private val manufacturer: String?,
         override val displayName: String = "fake",
+        override val api: Int = 35,
+        private val harmonyVersion: String? = null,
     ) : IDeviceAdb {
-        override val api: Int = 35
         override val serial: String = "serial"
         override val isOnline: Boolean = true
 
@@ -188,7 +249,11 @@ class CompatDeployHelperTest {
         override fun getDefaultLaunchActivity(apkFile: File): String? = null
         override fun getArch(packageName: String): String = ""
         override fun getProperty(name: String): String? {
-            return if (name == "ro.product.manufacturer") manufacturer else null
+            return when (name) {
+                "ro.product.manufacturer" -> manufacturer
+                "hw_sc.build.platform.version" -> harmonyVersion
+                else -> null
+            }
         }
     }
 }
