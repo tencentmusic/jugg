@@ -752,6 +752,162 @@ class IdeaCliRunConfigurationFlowTest {
     }
 
     @Test
+    fun `copied configuration with duplicate cli id gets a fresh id without overwriting original profile`() {
+        val fixture = fixture("duplicate_cli_id_change")
+        val originalOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val original = juggSettings("app debug", originalOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(original)
+        assertTrue(fixture.manager.ensureConfiguration())
+        val originalId = originalOptions.cliRunConfigurationId!!
+
+        val copyOptions = ideaOptions("./gradlew :app:assembleRelease", "app/build/outputs/apk/release/*.apk").apply {
+            cliRunConfigurationId = originalId
+        }
+        val copy = juggSettings("app debug (1)", copyOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original, copy))
+
+        fixture.manager.onRunConfigurationChanged(copy)
+
+        val copyId = copyOptions.cliRunConfigurationId!!
+        assertEquals(originalId, originalOptions.cliRunConfigurationId)
+        assertNotEquals(originalId, copyId)
+        val storedOriginal = fixture.store.load(originalId)!!
+        assertEquals("app debug", storedOriginal.name)
+        assertEquals("./gradlew :app:assembleDebug", storedOriginal.compileCommand)
+        assertEquals("debug", storedOriginal.variant)
+        val storedCopy = fixture.store.load(copyId)!!
+        assertEquals("app debug (1)", storedCopy.name)
+        assertEquals("./gradlew :app:assembleRelease", storedCopy.compileCommand)
+        assertEquals("release", storedCopy.variant)
+        assertEquals(originalId, fixture.store.loadCurrent()!!.id)
+    }
+
+    @Test
+    fun `active variant reconciliation deduplicates cloned cli id and switches to original generated target`() {
+        val fixture = fixture("duplicate_cli_id_active_variant", appVariant = "release", includePaid = false)
+        val debugOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val debug = juggSettings("app debug", debugOptions)
+        val releaseSuggestion = suggestion("app", "release")
+        val expectedReleaseId = CliRunConfigurationGenerator.generateForModuleIdentity(
+            modulePath = ":app",
+            moduleName = "app",
+            variant = "release",
+            outputApkName = releaseSuggestion.outputApkPath,
+        ).id
+        val releaseOptions = ideaOptions(releaseSuggestion.compileCommand, releaseSuggestion.outputApkPath).apply {
+            cliRunConfigurationId = expectedReleaseId
+        }
+        val release = juggSettings("app release", releaseOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(debug, release))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(debug)
+        assertTrue(fixture.manager.ensureConfiguration())
+
+        val duplicateReleaseOptions = ideaOptions(releaseSuggestion.compileCommand, releaseSuggestion.outputApkPath).apply {
+            cliRunConfigurationId = expectedReleaseId
+            isRemoteCompile = true
+        }
+        val duplicateRelease = juggSettings("app release (1)", duplicateReleaseOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(debug, duplicateRelease, release))
+
+        val configurations = fixture.manager.reconcileActiveBuildVariants(listOf(releaseSuggestion))
+
+        val duplicateId = duplicateReleaseOptions.cliRunConfigurationId!!
+        assertEquals(expectedReleaseId, releaseOptions.cliRunConfigurationId)
+        assertNotEquals(expectedReleaseId, duplicateId)
+        assertEquals(3, configurations.map { it.id }.distinct().size)
+        val storedOriginal = fixture.store.load(expectedReleaseId)!!
+        assertEquals("app release", storedOriginal.name)
+        assertFalse(storedOriginal.isRemoteCompile)
+        val storedDuplicate = fixture.store.load(duplicateId)!!
+        assertEquals("app release (1)", storedDuplicate.name)
+        assertTrue(storedDuplicate.isRemoteCompile)
+        verify(fixture.runManager).selectedConfiguration = release
+        assertEquals(expectedReleaseId, fixture.store.loadCurrent()!!.id)
+    }
+
+    @Test
+    fun `copied custom configuration with duplicate cli id does not inherit original stored identity`() {
+        val fixture = fixture("duplicate_cli_id_custom", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+        val originalOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val original = juggSettings("app debug", originalOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(original)
+        assertTrue(fixture.manager.ensureConfiguration())
+        val originalId = originalOptions.cliRunConfigurationId!!
+
+        val customCopyOptions = ideaOptions("./gradlew customTask", "artifacts/custom.apk").apply {
+            cliRunConfigurationId = originalId
+        }
+        val customCopy = juggSettings("custom copy", customCopyOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original, customCopy))
+
+        fixture.manager.onRunConfigurationChanged(customCopy)
+
+        val customCopyId = customCopyOptions.cliRunConfigurationId!!
+        assertEquals(originalId, originalOptions.cliRunConfigurationId)
+        assertNotEquals(originalId, customCopyId)
+        assertEquals("./gradlew :app:assembleDebug", fixture.store.load(originalId)!!.compileCommand)
+        assertNull(fixture.store.load(customCopyId))
+    }
+
+    @Test
+    fun `copied jugg run configuration clears cli id on copy callback while clone preserves snapshot state`() {
+        val project = com.intellij.mock.MockProject(null, {})
+        val factory = com.sickworm.intellij.jugg.ide.JuggConfigurationType().configurationFactories[0]
+        val template = factory.createTemplateConfiguration(project)
+        val original = factory.createConfiguration("jugg:app", template) as JuggRunConfiguration
+        val originalId = java.util.UUID.randomUUID().toString()
+        original.state!!.cliRunConfigurationId = originalId
+        original.state!!.compileCommand = "./gradlew :app:assembleDebug"
+
+        val snapshot = original.clone() as JuggRunConfiguration
+        assertEquals(originalId, snapshot.state!!.cliRunConfigurationId)
+
+        val copied = original.clone() as JuggRunConfiguration
+        copied.onConfigurationCopied()
+
+        assertNull(copied.state!!.cliRunConfigurationId)
+        assertEquals("./gradlew :app:assembleDebug", copied.state!!.compileCommand)
+        assertEquals(originalId, original.state!!.cliRunConfigurationId)
+    }
+
+    @Test
+    fun `startup import deduplicates shared cli id and updates selected pointer to duplicate fresh id`() {
+        val fixture = fixture("duplicate_cli_id_startup_import")
+        val originalOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val original = juggSettings("app debug", originalOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(original)
+        assertTrue(fixture.manager.ensureConfiguration())
+        val originalId = originalOptions.cliRunConfigurationId!!
+
+        val copyOptions = ideaOptions("./gradlew :app:assembleRelease", "app/build/outputs/apk/release/*.apk").apply {
+            cliRunConfigurationId = originalId
+        }
+        val copy = juggSettings("app release copy", copyOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(copy, original))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(copy)
+
+        assertTrue(fixture.manager.ensureConfiguration())
+
+        val copyId = copyOptions.cliRunConfigurationId!!
+        assertEquals(originalId, originalOptions.cliRunConfigurationId)
+        assertNotEquals(originalId, copyId)
+        assertEquals("./gradlew :app:assembleDebug", fixture.store.load(originalId)!!.compileCommand)
+        assertEquals("./gradlew :app:assembleRelease", fixture.store.load(copyId)!!.compileCommand)
+        assertEquals(copyId, fixture.store.loadCurrent()!!.id)
+    }
+
+    @Test
     fun `idea import and edit sync custom apk scripts and multiline exclude patterns to shared profile`() {
         val fixture = fixture("custom_scripts_and_multiline_excludes", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
         val options = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk").apply {
@@ -876,6 +1032,7 @@ class IdeaCliRunConfigurationFlowTest {
         )
         assertTrue(fixture.store.loadAll().isEmpty())
     }
+
     private fun remoteTemplate(): RunConfigurationTemplate {
         return RunConfigurationTemplate.default.copy(
             isRemoteCompile = true,

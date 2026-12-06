@@ -15,6 +15,8 @@ import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.ide.logic.setDefaultRemoteOption
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.UUID
 
 /**
@@ -49,7 +51,8 @@ class IdeaCliRunConfigurationManager(
     fun reconcileActiveBuildVariants(suggestions: List<SuggestRunConfiguration>): List<CliRunConfiguration> {
         val projectInfo = compileContextManager.getProjectInfo()
         val settings = runManager.getConfigurationSettingsList(JuggConfigurationType::class.java).toMutableList()
-        val configurations = settings.mapNotNull { toCliConfiguration(it, projectInfo) }.toMutableList()
+        val reassigned = deduplicateConfigurationIds(settings)
+        val configurations = settings.mapNotNull { toCliConfiguration(it, projectInfo, reassigned) }.toMutableList()
         configurations.forEach(::saveConfiguration)
         val factory = (settings.firstOrNull()?.configuration as? JuggRunConfiguration)?.factory ?: defaultFactory()
         createMissingConfigurations(suggestions.mapNotNull(::toSuggestedTarget), settings, factory)
@@ -377,7 +380,8 @@ class IdeaCliRunConfigurationManager(
     /** Imports every configuration whose build identity is confirmed and keeps the shared pointer consistent. */
     private fun importConfigurations(settings: List<RunnerAndConfigurationSettings>) {
         val projectInfo = compileContextManager.getProjectInfo()
-        val configurations = settings.mapNotNull { toCliConfiguration(it, projectInfo) }
+        val reassigned = deduplicateConfigurationIds(settings)
+        val configurations = settings.mapNotNull { toCliConfiguration(it, projectInfo, reassigned) }
         configurations.forEach(::saveConfiguration)
         val selectedId = runManager.selectedConfiguration?.cliRunConfigurationId()
         if (selectedId != null && configurations.any { it.id == selectedId }) {
@@ -402,16 +406,29 @@ class IdeaCliRunConfigurationManager(
     }
 
     /** Resolves the shared profile of an IDEA configuration, or null when no source confirms its identity. */
-    private fun toCliConfiguration(settings: RunnerAndConfigurationSettings, projectInfo: JuggProjectInfo): CliRunConfiguration? {
+    private fun toCliConfiguration(
+        settings: RunnerAndConfigurationSettings,
+        projectInfo: JuggProjectInfo,
+        reassignedOptions: Set<JuggRunConfigurationOptions>? = null,
+    ): CliRunConfiguration? {
         val ideaConfiguration = settings.configuration as? JuggRunConfiguration ?: return null
         val options = ideaConfiguration.state ?: return null
+        val reassigned = reassignedOptions ?: deduplicateConfigurationIds(
+            runManager.getConfigurationSettingsList(JuggConfigurationType::class.java) + settings,
+            preferredNonOwner = settings,
+        )
         val id = options.cliRunConfigurationId?.takeIf(::isUuid) ?: UUID.randomUUID().toString().also {
             options.cliRunConfigurationId = it
+        }
+        val knownIdentity = if (options in reassigned) {
+            null
+        } else {
+            store.load(id)?.let { it.moduleName to it.variant }
         }
         val identity = CliRunConfigurationGenerator.resolveBuildIdentity(
             projectInfo,
             options.compileCommand.orEmpty(),
-            store.load(id)?.let { it.moduleName to it.variant },
+            knownIdentity,
         ) ?: run {
             logger.debug("Skip importing Jugg configuration ${settings.name} because its build identity is unknown")
             return null
@@ -427,6 +444,109 @@ class IdeaCliRunConfigurationManager(
             compileCommand = options.compileCommand.orEmpty(),
             outputApkName = options.outputApkName.orEmpty(),
         ).withRemoteOptions(options)
+    }
+
+    /**
+     * Reassigns fresh ids to duplicate Jugg configurations sharing an existing cliRunConfigurationId.
+     * Returns the options instances whose ids were reassigned so callers do not inherit the original stored identity.
+     */
+    private fun deduplicateConfigurationIds(
+        settings: List<RunnerAndConfigurationSettings>,
+        preferredNonOwner: RunnerAndConfigurationSettings? = null,
+    ): Set<JuggRunConfigurationOptions> {
+        val uniqueSettings = mutableListOf<RunnerAndConfigurationSettings>()
+        settings.forEach { candidate ->
+            if (candidate.configuration is JuggRunConfiguration &&
+                uniqueSettings.none { isSameConfiguration(it, candidate) }
+            ) {
+                uniqueSettings += candidate
+            }
+        }
+        val usedIds = uniqueSettings.mapNotNull { it.cliRunConfigurationId()?.takeIf(::isUuid) }.toMutableSet()
+        val reassigned = Collections.newSetFromMap(IdentityHashMap<JuggRunConfigurationOptions, Boolean>())
+        val groupedById = uniqueSettings
+            .mapNotNull { setting -> setting.cliRunConfigurationId()?.takeIf(::isUuid)?.let { it to setting } }
+            .groupBy({ it.first }, { it.second })
+
+        for ((id, group) in groupedById) {
+            if (group.size <= 1) continue
+            val owner = selectIdOwner(id, group, preferredNonOwner)
+            for (candidate in group) {
+                if (isSameConfiguration(candidate, owner)) continue
+                val options = (candidate.configuration as? JuggRunConfiguration)?.state ?: continue
+                val freshId = nextUnusedUuid(usedIds)
+                options.cliRunConfigurationId = freshId
+                reassigned += options
+                logger.debug("Reassigned duplicate cliRunConfigurationId for ${candidate.name}, " +
+                        "oldId=$id, newId=$freshId")
+            }
+        }
+        return reassigned
+    }
+
+    private fun selectIdOwner(
+        id: String,
+        group: List<RunnerAndConfigurationSettings>,
+        preferredNonOwner: RunnerAndConfigurationSettings?,
+    ): RunnerAndConfigurationSettings {
+        val stored = runCatching { store.load(id) }.getOrNull()
+        return group.maxByOrNull { candidate ->
+            ownerMatchScore(id, candidate, stored, preferredNonOwner)
+        } ?: group.first()
+    }
+
+    private fun ownerMatchScore(
+        id: String,
+        candidate: RunnerAndConfigurationSettings,
+        stored: CliRunConfiguration?,
+        preferredNonOwner: RunnerAndConfigurationSettings?,
+    ): Int {
+        var score = 0
+        val command = candidate.compileCommand().orEmpty().trim()
+        if (expectedStableId(command) == id) {
+            score += 16
+        }
+        if (stored != null) {
+            if (command == stored.compileCommand.trim()) {
+                score += 8
+            }
+            if (candidate.name == stored.name) {
+                score += 4
+            }
+            if (candidate.outputApkName().orEmpty().trim() == stored.outputApkName.trim()) {
+                score += 2
+            }
+        }
+        if (preferredNonOwner != null && !isSameConfiguration(candidate, preferredNonOwner)) {
+            score += 1
+        }
+        return score
+    }
+
+    private fun expectedStableId(compileCommand: String): String? {
+        val command = generatedCommand(compileCommand) ?: return null
+        return CliRunConfigurationGenerator.generateForModuleIdentity(
+            modulePath = command.modulePath,
+            moduleName = command.modulePath.trim(':').replace(':', '.'),
+            variant = command.variant,
+            outputApkName = "",
+        ).id
+    }
+
+    private fun nextUnusedUuid(usedIds: MutableSet<String>): String {
+        while (true) {
+            val candidate = UUID.randomUUID().toString()
+            if (usedIds.add(candidate)) {
+                return candidate
+            }
+        }
+    }
+
+    private fun isSameConfiguration(
+        first: RunnerAndConfigurationSettings,
+        second: RunnerAndConfigurationSettings,
+    ): Boolean {
+        return first === second || first.configuration === second.configuration
     }
 
     /** Copies effective IDEA remote and custom APK script settings without changing the confirmed build identity or provenance. */
