@@ -16,6 +16,8 @@ from hook_common import (
     discover_available_projects,
     mark_session_write_seen,
     project_cwds_for_files,
+    resolve_project_cwd,
+    resolve_workspace_roots,
     session_write_needs_verification,
     state_file_path,
 )
@@ -325,6 +327,163 @@ class HookProjectDiscoveryTest(unittest.TestCase):
                     [str(existing_file.resolve())],
                     state_from_workspace.get("sessionWriteFiles"),
                 )
+
+    def test_workspace_and_project_cwd_resolution_ignore_nonexistent_workspace_roots(self):
+        with tempfile.TemporaryDirectory() as parent_dir, \
+                tempfile.TemporaryDirectory() as real_cwd, \
+                tempfile.TemporaryDirectory() as gradle_dir:
+            parent = Path(parent_dir)
+            (parent / "settings.gradle").write_text("", encoding="utf-8")
+            missing_under_parent = parent / "fake-workspace"
+            missing_under_tmp = Path(tempfile.gettempdir()) / f"jugg-missing-workspace-{os.getpid()}"
+            self.assertFalse(missing_under_parent.exists())
+            self.assertFalse(missing_under_tmp.exists())
+
+            roots = resolve_workspace_roots(
+                {"workspaceRoots": [str(missing_under_tmp)]},
+                {"workspace_roots": [str(missing_under_parent)]},
+                real_cwd,
+            )
+            self.assertEqual([str(Path(real_cwd).resolve())], roots)
+
+            resolved_cwd = resolve_project_cwd(
+                {},
+                {"workspace_roots": [str(missing_under_parent), str(missing_under_tmp)]},
+                real_cwd,
+            )
+            self.assertEqual(str(Path(real_cwd).resolve()), resolved_cwd)
+
+            # A real workspace file (e.g. .code-workspace) still resolves to its parent directory.
+            workspace_file = Path(real_cwd) / "demo.code-workspace"
+            workspace_file.write_text("{}", encoding="utf-8")
+            self.assertEqual(
+                [str(Path(real_cwd).resolve())],
+                resolve_workspace_roots({}, {"workspace": str(workspace_file)}, real_cwd),
+            )
+
+            # A pending new file inside an existing Gradle source dir still resolves its project root.
+            gradle_project = Path(gradle_dir)
+            (gradle_project / "settings.gradle").write_text("", encoding="utf-8")
+            src_dir = gradle_project / "app" / "src" / "main" / "java"
+            src_dir.mkdir(parents=True)
+            pending_file = src_dir / "PendingNewFile.kt"
+            self.assertEqual(
+                str(gradle_project.resolve()),
+                resolve_project_cwd(
+                    {},
+                    {
+                        "workspace_roots": [str(missing_under_tmp)],
+                        "file_path": str(pending_file),
+                    },
+                    real_cwd,
+                ),
+            )
+
+    def test_edit_hook_cursor_ignores_nonexistent_workspace_root_and_preserves_cwd(self):
+        script = Path(__file__).resolve().parents[1] / "edit.py"
+        missing_workspace = Path(tempfile.gettempdir()) / f"jugg-fake-cursor-ws-{os.getpid()}"
+        self.assertFalse(missing_workspace.exists())
+        relative_path = "app/src/main/java/com/example/myapplication/HookEdit.kt"
+
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as cwd:
+            session_id = "s-cursor-missing-ws-relative"
+            payload = {
+                "session_id": session_id,
+                "hook_event_name": "afterFileEdit",
+                "file_path": relative_path,
+                "edits": [{"old_string": "old", "new_string": "new"}],
+                "workspace_roots": [str(missing_workspace)],
+            }
+            env = {**os.environ, "HOME": home, "USERPROFILE": home}
+            result = subprocess.run(
+                [sys.executable, str(script), "--client", "cursor"],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                cwd=cwd,
+                env=env,
+                check=False,
+            )
+            state_path = state_file_path(Path(home), str(Path(cwd).resolve()), session_id)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            expected_cwd = str(Path(cwd).resolve())
+            expected_file = str((Path(cwd) / relative_path).resolve(strict=False))
+
+            self.assertEqual(0, result.returncode)
+            self.assertEqual(expected_cwd, state.get("projectCwd"))
+            self.assertEqual([expected_cwd], state.get("workspaceRoots"))
+            self.assertEqual([expected_file], state.get("sessionWriteFiles"))
+
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project_dir:
+            project = Path(project_dir)
+            _complete_flag(project)
+            source = project / relative_path
+            source.parent.mkdir(parents=True)
+            source.write_text("class HookEdit", encoding="utf-8")
+            session_id = "s-cursor-missing-ws-absolute"
+            payload = {
+                "session_id": session_id,
+                "hook_event_name": "afterFileEdit",
+                "file_path": str(source),
+                "edits": [{"old_string": "old", "new_string": "new"}],
+                "workspace_roots": [str(missing_workspace)],
+            }
+            env = {**os.environ, "HOME": home, "USERPROFILE": home}
+            result = subprocess.run(
+                [sys.executable, str(script), "--client", "cursor"],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                cwd=project_dir,
+                env=env,
+                check=False,
+            )
+            state_path = state_file_path(Path(home), str(project.resolve()), session_id)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+
+            self.assertEqual(0, result.returncode)
+            self.assertEqual([str(project.resolve())], state.get("workspaceRoots"))
+            self.assertEqual([str(project.resolve())], state.get("projectCwds"))
+            self.assertEqual([str(source.resolve())], state.get("sessionWriteFiles"))
+
+    def test_edit_hook_non_cursor_ignores_nonexistent_workspace_root_and_uses_cwd(self):
+        script = Path(__file__).resolve().parents[1] / "edit.py"
+        missing_workspace = Path(tempfile.gettempdir()) / f"jugg-fake-claude-ws-{os.getpid()}"
+        self.assertFalse(missing_workspace.exists())
+        relative_path = "app/src/main/java/HookEdit.kt"
+
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project_dir:
+            project = Path(project_dir)
+            _complete_flag(project)
+            session_id = "s-claude-missing-ws-relative"
+            payload = {
+                "session_id": session_id,
+                "workspace_roots": [str(missing_workspace)],
+                "tool_name": "Edit",
+                "tool_input": {
+                    "file_path": relative_path,
+                    "old_string": "a",
+                    "new_string": "b",
+                },
+            }
+            env = {**os.environ, "HOME": home, "USERPROFILE": home}
+            result = subprocess.run(
+                [sys.executable, str(script), "--client", "claude"],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                cwd=project_dir,
+                env=env,
+                check=False,
+            )
+            state_path = state_file_path(Path(home), str(project.resolve()), session_id)
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            expected_file = str((project / relative_path).resolve(strict=False))
+
+            self.assertEqual(0, result.returncode)
+            self.assertEqual([str(project.resolve())], state.get("workspaceRoots"))
+            self.assertEqual([str(project.resolve())], state.get("projectCwds"))
+            self.assertEqual([expected_file], state.get("sessionWriteFiles"))
 
 
 if __name__ == "__main__":

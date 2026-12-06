@@ -49,6 +49,25 @@ Result:
 - `test_hook_projects.py` + `test_hook_common_logging.py`: `Ran 23 tests in 0.940s — OK` (10/10 in `test_hook_projects.py`, 13/13 in `test_hook_common_logging.py`).
 - Python 3.7 static compatibility check (`tools/check_python_compat.py --target agent_hooks`) and `py_compile`: exit code `0`.
 
+## Pre-merge Review Follow-up
+
+### Caught Defect
+Pre-merge audit (including cross-PR compatibility with PR `#92`'s `test_edit_hook_records_cursor_edit_for_android_source`) caught that `_directory_from_path_value()` in `docs/skills/hooks/hook_common.py` treated any path where `path.is_dir()` is `False`—including nonexistent `workspace_roots` entries like `/tmp/android-demo` or `/tmp/fake-workspace`—as `path.parent` (e.g. `/tmp` / `/private/tmp`). Because `resolve_project_cwd()` also called `_find_project_root_from_path()` directly on `PROJECT_CWD_KEYS`, a nonexistent workspace root climbed to its parent directory (`/tmp` or an ancestor Gradle project), dropped the real `cwd`, recorded the parent directory in `workspaceRoots`, and resolved relative edit paths under that parent directory instead of `cwd`.
+
+### Minimal Fix
+- `docs/skills/hooks/hook_common.py`:
+  - Restrict `_directory_from_path_value()` to existing directories (`path.is_dir()` -> `path.resolve()`) and existing files (`path.is_file()` -> `path.parent.resolve()`, e.g. `.code-workspace`), returning `None` for nonexistent paths or `OSError`.
+  - In `resolve_project_cwd()`, validate `PROJECT_CWD_KEYS` via `_directory_from_path_value()` before calling `_find_project_root_from_path()`, while preserving `FILE_PATH_KEYS` resolution for pending new files whose parent directory already exists.
+- `docs/skills/hooks/tests/test_hook_projects.py`:
+  - Add 3 regression tests covering `resolve_workspace_roots()` / `resolve_project_cwd()`, Cursor `edit.py` (relative and absolute edits with nonexistent `workspace_roots`), and non-Cursor `edit.py` with nonexistent `workspace_roots`.
+
+### Red -> Green Verification
+- **Red (before fix)**: `python3 -m unittest docs/skills/hooks/tests/test_hook_projects.py -v` -> `Ran 13 tests — FAILED (failures=3)`: all 3 new regression tests failed because nonexistent `workspace_roots` climbed to the parent temp directory (`.../T`), overwriting `projectCwd` and prepending the parent dir to `workspaceRoots`.
+- **Green (after fix)**:
+  - `python3 -m unittest docs/skills/hooks/tests/test_hook_projects.py docs/skills/hooks/tests/test_hook_common_logging.py -v` -> `Ran 26 tests — OK` (13/13 in `test_hook_projects.py`, 13/13 in `test_hook_common_logging.py`).
+  - `python3 tools/check_python_compat.py --target agent_hooks` + `python3 -m py_compile docs/skills/hooks/hook_common.py docs/skills/hooks/edit.py docs/skills/hooks/tests/test_hook_projects.py` -> exit code `0`.
+  - Cross-PR verification against `origin/bugfix/hooks-file-verification-filtering` (`#92`): `test_edit_hook_records_cursor_edit_for_android_source` and all 30 edit/cursor/workspace tests in `#92`'s `test_hook_reminders.py` passed (`Ran 30 tests — OK`).
+
 ## Remaining Work
 
 - Coordinate a single `CLI_VERSION` / `SKILL.md` version bump when consolidating the parallel M8 hook/CLI fixes into `develop/4.0` so bundled hook auto-updates roll out cleanly without cross-PR merge conflicts.

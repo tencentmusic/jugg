@@ -297,8 +297,14 @@ def _directory_from_path_value(value: str, base_cwd: str | None = None) -> str |
     path = _path_from_string(value, base_cwd)
     if path is None:
         return None
-    directory = path if path.is_dir() else path.parent
-    return str(directory.resolve()) if directory.exists() else None
+    try:
+        if path.is_dir():
+            return str(path.resolve())
+        if path.is_file():
+            return str(path.parent.resolve())
+    except OSError:
+        return None
+    return None
 
 
 def _find_project_root_from_path(value: str, base_cwd: str | None = None) -> str | None:
@@ -337,7 +343,10 @@ def resolve_project_cwd(state: dict[str, Any], payload: dict[str, Any], fallback
             return resolved_stored
 
     for value in _collect_keyed_strings(payload, PROJECT_CWD_KEYS):
-        project_root = _find_project_root_from_path(value, fallback_cwd)
+        workspace_dir = _directory_from_path_value(value, fallback_cwd)
+        if not workspace_dir:
+            continue
+        project_root = _find_project_root_from_path(workspace_dir)
         if project_root:
             return project_root
 
