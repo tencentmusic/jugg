@@ -2,8 +2,8 @@ package com.sickworm.intellij.jugg.cmdline.standalone
 
 import com.google.gson.Gson
 import com.sickworm.intellij.jugg.ai.skills.PythonRuntimeResolver
+import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
 import java.io.File
-import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import java.io.IOException
 import java.nio.channels.FileChannel
 import java.nio.charset.Charset
@@ -17,7 +17,6 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 import javax.tools.ToolProvider
 
 /** Describes one complete standalone runtime snapshot. */
@@ -247,19 +246,7 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
     }
 
     private fun stopRunningDaemons() {
-        val currentPid = ProcessHandle.current().pid()
-        val rootPath = juggRootDir.canonicalFile.path
-        val daemons = ProcessHandle.allProcesses().use { processes ->
-            processes.iterator().asSequence().filter { process ->
-                process.pid() != currentPid && isStandaloneDaemon(process, rootPath)
-            }.toList()
-        }
-        daemons.forEach(ProcessHandle::destroyForcibly)
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        while (daemons.any(ProcessHandle::isAlive) && System.nanoTime() < deadline) Thread.sleep(20)
-        check(daemons.none(ProcessHandle::isAlive)) {
-            "Failed to stop standalone daemon processes: ${daemons.filter(ProcessHandle::isAlive).map(ProcessHandle::pid)}"
-        }
+        JuggProcessLease.stopStandaloneProcesses(juggRootDir)
     }
 
     /** Deletes the obsolete versioned deployer directory without following symbolic links. */
@@ -281,14 +268,6 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
                 return FileVisitResult.CONTINUE
             }
         })
-    }
-
-    private fun isStandaloneDaemon(process: ProcessHandle, rootPath: String): Boolean {
-        val arguments = process.info().arguments().orElse(emptyArray())
-        if (STANDALONE_BOOTSTRAP_MAIN !in arguments) return false
-        val processRoot = arguments.firstOrNull { it.startsWith(JUGG_ROOT_ARGUMENT) }
-            ?.substringAfter('=') ?: JuggGlobalPathManager.preferredRootDir.path
-        return runCatching { File(processRoot).canonicalPath == rootPath }.getOrDefault(false)
     }
 
     private fun readManifest(file: File): StandaloneRuntimeManifest? {
@@ -401,8 +380,6 @@ class StandaloneRuntimeInstaller(private val juggRootDir: File, private val binD
     }
 
     private companion object {
-        const val STANDALONE_BOOTSTRAP_MAIN = "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap"
-        const val JUGG_ROOT_ARGUMENT = "-Djugg.root.dir="
         val BUILD_ID_PATTERN = Regex("[A-Za-z0-9._-]+")
     }
 }

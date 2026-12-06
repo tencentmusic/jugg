@@ -6,6 +6,7 @@ import com.google.gson.JsonParser
 import com.sickworm.intellij.jugg.ai.skills.agents.InstallAgents
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
+import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
 import com.sickworm.intellij.jugg.project.runtime.isExecutionLockHeld
 import com.sickworm.intellij.jugg.project.runtime.withGlobalResourceLock
 import java.io.File
@@ -13,6 +14,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 /**
@@ -31,6 +33,8 @@ object JuggCliAutoUpdater {
     private val SKILL_VERSION_REGEX = Regex("""^version:\s*([^\s]+)""", RegexOption.MULTILINE)
     private const val STANDALONE_BOOTSTRAP_MAIN = "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap"
     private const val JUGG_ROOT_ARGUMENT = "-Djugg.root.dir="
+    private const val STOP_ALL_ARGUMENT = "--stop-all"
+    private const val VERIFY_ARGUMENT = "--verify"
     private val MCP_PORT_RANGE = 12320..12329
     private const val PROBE_CONNECT_TIMEOUT_MS = 500
     private const val PROBE_READ_TIMEOUT_MS = 1000
@@ -289,21 +293,79 @@ object JuggCliAutoUpdater {
     internal fun findStandaloneDaemons(juggRoot: File): List<ProcessHandle> {
         val currentPid = ProcessHandle.current().pid()
         val targetRoot = juggRoot.canonicalFile
-        return ProcessHandle.allProcesses().use { processes ->
+        val discovered = LinkedHashMap<Long, ProcessHandle>()
+        // Primary cross-platform discovery via active process leases (works on Windows where ProcessHandle arguments are empty).
+        JuggProcessLease.liveProcesses("standalone", targetRoot)
+            .filter { it != currentPid }
+            .forEach { pid ->
+                ProcessHandle.of(pid).orElse(null)?.takeIf { it.isAlive }?.let { discovered[pid] = it }
+            }
+        ProcessHandle.allProcesses().use { processes ->
             processes.iterator().asSequence().filter { process ->
                 process.pid() != currentPid && isStandaloneDaemon(process, targetRoot)
-            }.toList()
+            }.forEach { process ->
+                discovered.putIfAbsent(process.pid(), process)
+            }
         }
+        return discovered.values.sortedBy { it.pid() }
     }
 
     internal fun isStandaloneDaemon(process: ProcessHandle, targetRoot: File): Boolean {
-        val arguments = process.info().arguments().orElse(emptyArray())
+        val arguments = extractProcessArguments(process.info())
         if (STANDALONE_BOOTSTRAP_MAIN !in arguments) return false
+        if (STOP_ALL_ARGUMENT in arguments || VERIFY_ARGUMENT in arguments) return false
         val processRoot = arguments.firstOrNull { it.startsWith(JUGG_ROOT_ARGUMENT) }
             ?.substringAfter('=')
             ?.trim('"')
-            ?: JuggGlobalPathManager.preferredRootDir.path
-        return runCatching { File(processRoot).canonicalFile == targetRoot }.getOrDefault(false)
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+            ?: JuggGlobalPathManager.configuredRootDir
+        return pathKey(processRoot) == pathKey(targetRoot)
+    }
+
+    private fun extractProcessArguments(info: ProcessHandle.Info): List<String> {
+        val rawArguments = info.arguments()?.orElse(null)
+        if (!rawArguments.isNullOrEmpty()) return rawArguments.toList()
+        return tokenizeCommandLine(info.commandLine()?.orElse(null))
+    }
+
+    private fun tokenizeCommandLine(commandLine: String?): List<String> {
+        if (commandLine.isNullOrBlank()) return emptyList()
+        val tokens = mutableListOf<String>()
+        val current = StringBuilder()
+        var inQuotes = false
+        var hasToken = false
+        for (ch in commandLine) {
+            when {
+                ch == '"' -> {
+                    inQuotes = !inQuotes
+                    hasToken = true
+                }
+                ch.isWhitespace() && !inQuotes -> {
+                    if (hasToken) {
+                        tokens += current.toString()
+                        current.setLength(0)
+                        hasToken = false
+                    }
+                }
+                else -> {
+                    current.append(ch)
+                    hasToken = true
+                }
+            }
+        }
+        if (hasToken) tokens += current.toString()
+        return tokens
+    }
+
+    private fun pathKey(file: File): String {
+        val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        val osName = System.getProperty("os.name", "").lowercase(Locale.ROOT)
+        return if (osName.contains("mac") || osName.contains("win")) {
+            canonical.lowercase(Locale.ROOT)
+        } else {
+            canonical
+        }
     }
 
     internal fun isStandalonePort(port: Int): Boolean {

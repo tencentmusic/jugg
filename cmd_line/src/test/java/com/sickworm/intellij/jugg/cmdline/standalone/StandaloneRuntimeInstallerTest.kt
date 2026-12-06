@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.cmdline.standalone
 
 import com.google.gson.Gson
+import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
 import org.junit.Assume.assumeFalse
 import org.junit.Test
 import java.io.File
@@ -113,6 +114,46 @@ class StandaloneRuntimeInstallerTest {
             assertTrue(daemon.waitFor(5, TimeUnit.SECONDS))
         } finally {
             daemon.destroyForcibly()
+        }
+    }
+
+    @Test
+    fun `install stops lease-backed daemon without bootstrap arguments and spares control invocations`() {
+        val temp = Files.createTempDirectory("jugg-standalone-lease-stop").toFile()
+        val isolatedHome = temp.resolve("user-home").apply { mkdirs() }
+        val juggRoot = temp.resolve("jugg-root").apply { mkdirs() }
+        val foreignRoot = temp.resolve("foreign-root").apply { mkdirs() }
+        val bundleDir = temp.resolve("bundle")
+        bundle(bundleDir, "build-1", "runtime")
+        val targetLeaseDaemon = startLeaseHolder(isolatedHome, "standalone", juggRoot)
+        val foreignLeaseDaemon = startLeaseHolder(isolatedHome, "standalone", foreignRoot)
+        val verifyControl = startFakeStandaloneControl(temp.resolve("control"), juggRoot, "--verify")
+        try {
+            val java = File(System.getProperty("java.home"), "bin/java")
+            val installProcess = ProcessBuilder(
+                java.path,
+                "-Duser.home=${isolatedHome.path}",
+                "-cp",
+                System.getProperty("java.class.path"),
+                StandaloneRuntimeInstallerTest::class.java.name,
+                "install",
+                juggRoot.path,
+                temp.resolve("bin").path,
+                bundleDir.path,
+            ).redirectErrorStream(true).start()
+            assertTrue(installProcess.waitFor(20, TimeUnit.SECONDS), "Isolated installer timed out")
+            val output = installProcess.inputStream.bufferedReader().readText()
+            assertEquals(0, installProcess.exitValue(), output)
+
+            assertTrue(targetLeaseDaemon.waitFor(5, TimeUnit.SECONDS), "Lease-backed daemon should be stopped on install")
+            assertFalse(foreignLeaseDaemon.waitFor(200, TimeUnit.MILLISECONDS), "Foreign-root lease daemon must stay alive")
+            assertFalse(verifyControl.waitFor(200, TimeUnit.MILLISECONDS), "Control --verify process must stay alive")
+        } finally {
+            listOf(targetLeaseDaemon, foreignLeaseDaemon, verifyControl).forEach {
+                it.destroyForcibly()
+                it.waitFor(5, TimeUnit.SECONDS)
+            }
+            temp.deleteRecursively()
         }
     }
 
@@ -368,9 +409,76 @@ class StandaloneRuntimeInstallerTest {
         error("Fake standalone daemon did not start")
     }
 
-    private companion object {
-        const val POSIX_PYTHON_LAUNCHER = "#!/bin/sh\nbundle-python-launcher\n"
-        const val WINDOWS_PYTHON_SOURCE = "@echo off\nbundle-python-launcher\n"
-        const val WINDOWS_PYTHON_LAUNCHER = "@echo off\r\nbundle-python-launcher\r\n"
+    private fun startFakeStandaloneControl(dir: File, juggRoot: File, controlArg: String): Process {
+        val source = dir.resolve("src/com/sickworm/intellij/jugg/bootstrap/StandaloneBootstrap.java")
+        val classes = dir.resolve("classes").apply { mkdirs() }
+        val readyFile = dir.resolve("ready")
+        source.parentFile.mkdirs()
+        source.writeText("""
+            package com.sickworm.intellij.jugg.bootstrap;
+            public final class StandaloneBootstrap {
+                public static void main(String[] args) throws Exception {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(System.getProperty("fake.ready")), "ready");
+                    Thread.sleep(Long.MAX_VALUE);
+                }
+            }
+        """.trimIndent())
+        val compiler = checkNotNull(ToolProvider.getSystemJavaCompiler())
+        assertEquals(0, compiler.run(null, null, null, "-d", classes.path, source.path))
+        val java = File(System.getProperty("java.home"), "bin/java")
+        val process = ProcessBuilder(
+            java.path,
+            "-Djugg.root.dir=${juggRoot.path}",
+            "-Dfake.ready=${readyFile.path}",
+            "-cp",
+            classes.path,
+            "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap",
+            controlArg,
+        ).start()
+        repeat(100) {
+            if (readyFile.isFile) return process
+            Thread.sleep(20)
+        }
+        process.destroyForcibly()
+        error("Fake standalone control process did not start")
+    }
+
+    private fun startLeaseHolder(isolatedHome: File, type: String, root: File): Process {
+        val java = File(System.getProperty("java.home"), "bin/java")
+        val process = ProcessBuilder(
+            java.path,
+            "-Duser.home=${isolatedHome.path}",
+            "-cp",
+            System.getProperty("java.class.path"),
+            StandaloneRuntimeInstallerTest::class.java.name,
+            "lease",
+            type,
+            root.path,
+        ).redirectErrorStream(true).start()
+        assertEquals("ready", process.inputStream.bufferedReader().readLine())
+        return process
+    }
+
+    companion object {
+        private const val POSIX_PYTHON_LAUNCHER = "#!/bin/sh\nbundle-python-launcher\n"
+        private const val WINDOWS_PYTHON_SOURCE = "@echo off\nbundle-python-launcher\n"
+        private const val WINDOWS_PYTHON_LAUNCHER = "@echo off\r\nbundle-python-launcher\r\n"
+
+        @JvmStatic
+        fun main(args: Array<String>) {
+            when (args[0]) {
+                "lease" -> {
+                    JuggProcessLease.acquire(args[1], File(args[2])).use {
+                        println("ready")
+                        System.`in`.read()
+                    }
+                }
+                "install" -> {
+                    val installer = StandaloneRuntimeInstaller(File(args[1]), File(args[2]))
+                    installer.installValidated(StandaloneBundle.read(File(args[3])))
+                }
+                else -> error("Unknown mode: ${args[0]}")
+            }
+        }
     }
 }
