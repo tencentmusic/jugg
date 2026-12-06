@@ -1,7 +1,7 @@
 ---
 name: jugg-android-dev-loop
-version: 1.0.50
-date: 2026-12-04
+version: 1.0.51
+date: 2026-12-06
 description: >-
   Use when editing source files (Java/Kotlin/XML/layout/AndroidManifest/Gradle)
   in an Android project, building/deploying/verifying an Android app, or
