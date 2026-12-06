@@ -10,8 +10,10 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.util.zip.CRC32
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.test.assertFailsWith
 
@@ -43,9 +45,14 @@ class ApkFileModifierStreamTest {
             val nativeEntry = zip.getEntry("lib/arm64-v8a/liblarge.so")
             val resourceEntry = zip.getEntry("resources.arsc")
             val assetEntry = zip.getEntry("assets/value.txt")
+            val expectedAssetMethod = if (Runtime.version().version()[0] >= 14) {
+                ZipEntry.STORED
+            } else {
+                ZipEntry.DEFLATED
+            }
             assertEquals(ZipEntry.DEFLATED, nativeEntry.method)
             assertEquals(ZipEntry.STORED, resourceEntry.method)
-            assertEquals(ZipEntry.STORED, assetEntry.method)
+            assertEquals(expectedAssetMethod, assetEntry.method)
             assertArrayEquals(native.readBytes(), zip.getInputStream(nativeEntry).readBytes())
             assertArrayEquals(resources, zip.getInputStream(resourceEntry).readBytes())
             assertArrayEquals(asset, zip.getInputStream(assetEntry).readBytes())
@@ -129,6 +136,82 @@ class ApkFileModifierStreamTest {
         }
     }
 
+    @Test
+    fun `unmodified deflated entry without data descriptor is preserved when recompressed`() {
+        val dir = Files.createTempDirectory("jugg-apk-deflated-csize").toFile()
+        try {
+            val apk = File(dir, "app.apk")
+            val unmodifiedDeflated = "compressible-apk-entry-payload-".repeat(128).toByteArray()
+            val unmodifiedStored = "stored-resources-table".toByteArray()
+            val expectedInputCompressedSize = deflatedSize(unmodifiedDeflated, Deflater.NO_COMPRESSION)
+            val defaultCompressedSize = deflatedSize(unmodifiedDeflated, Deflater.DEFAULT_COMPRESSION)
+            assertTrue(expectedInputCompressedSize != defaultCompressedSize)
+
+            ZipOutputStream(apk.outputStream()).use { output ->
+                // Write a DEFLATED entry with concrete size/csize/crc so no bit-3 data descriptor is used,
+                // matching APKs produced by AGP/aapt2/zipalign whose compression size differs from JDK's default level.
+                output.setLevel(Deflater.NO_COMPRESSION)
+                output.putNextEntry(ZipEntry("assets/unmodified.txt").apply {
+                    method = ZipEntry.DEFLATED
+                    size = unmodifiedDeflated.size.toLong()
+                    compressedSize = expectedInputCompressedSize
+                    crc = crc32(unmodifiedDeflated)
+                })
+                output.write(unmodifiedDeflated)
+                output.closeEntry()
+
+                output.setLevel(Deflater.DEFAULT_COMPRESSION)
+                output.putNextEntry(ZipEntry("resources.arsc").apply {
+                    method = ZipEntry.STORED
+                    size = unmodifiedStored.size.toLong()
+                    compressedSize = unmodifiedStored.size.toLong()
+                    crc = crc32(unmodifiedStored)
+                })
+                output.write(unmodifiedStored)
+                output.closeEntry()
+
+                output.putNextEntry(ZipEntry("lib/arm64-v8a/liblarge.so").apply {
+                    method = ZipEntry.DEFLATED
+                })
+                output.write("old-native".toByteArray())
+                output.closeEntry()
+            }
+
+            // Confirm the local header carries a concrete compressed size (no bit-3 data descriptor).
+            ZipInputStream(apk.inputStream()).use { input ->
+                val localEntry = input.nextEntry
+                assertEquals("assets/unmodified.txt", localEntry.name)
+                assertEquals(ZipEntry.DEFLATED, localEntry.method)
+                assertEquals(expectedInputCompressedSize, localEntry.compressedSize)
+            }
+
+            val native = File(dir, "liblarge.so").apply { writeText("new-native") }
+            val modifier = modifier(apk)
+            modifier.addFile("lib/arm64-v8a/liblarge.so", native, native.length(), crc32(native.readBytes()))
+            modifier.updateDirectly()
+
+            ZipFile(apk).use { zip ->
+                val deflatedEntry = zip.getEntry("assets/unmodified.txt")
+                assertEquals(ZipEntry.DEFLATED, deflatedEntry.method)
+                assertEquals(defaultCompressedSize, deflatedEntry.compressedSize)
+                assertArrayEquals(unmodifiedDeflated, zip.getInputStream(deflatedEntry).readBytes())
+
+                val storedEntry = zip.getEntry("resources.arsc")
+                assertEquals(ZipEntry.STORED, storedEntry.method)
+                assertEquals(unmodifiedStored.size.toLong(), storedEntry.size)
+                assertEquals(unmodifiedStored.size.toLong(), storedEntry.compressedSize)
+                assertEquals(crc32(unmodifiedStored), storedEntry.crc)
+                assertArrayEquals(unmodifiedStored, zip.getInputStream(storedEntry).readBytes())
+
+                val nativeEntry = zip.getEntry("lib/arm64-v8a/liblarge.so")
+                assertEquals(ZipEntry.DEFLATED, nativeEntry.method)
+                assertArrayEquals("new-native".toByteArray(), zip.getInputStream(nativeEntry).readBytes())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun modifier(apk: File): ApkFileModifier {
         return ApkFileModifier(
             apkFile = apk,
@@ -160,6 +243,22 @@ class ApkFileModifierStreamTest {
         return CRC32().run {
             update(bytes)
             value
+        }
+    }
+
+    private fun deflatedSize(bytes: ByteArray, level: Int): Long {
+        val deflater = Deflater(level, true)
+        return try {
+            deflater.setInput(bytes)
+            deflater.finish()
+            val buffer = ByteArray(1024)
+            var total = 0L
+            while (!deflater.finished()) {
+                total += deflater.deflate(buffer).toLong()
+            }
+            total
+        } finally {
+            deflater.end()
         }
     }
 

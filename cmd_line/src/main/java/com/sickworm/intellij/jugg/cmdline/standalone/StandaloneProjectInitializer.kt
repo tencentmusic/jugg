@@ -6,6 +6,7 @@ import com.sickworm.intellij.jugg.compiler.context.ICompileEnvironmentSource
 import com.sickworm.intellij.jugg.gradle.compile.CmdExecutor
 import com.sickworm.intellij.jugg.gradle.compile.CompileProjectCommand
 import com.sickworm.intellij.jugg.gradle.compile.GradleScriptWriter
+import com.sickworm.intellij.jugg.gradle.compile.GradleWrapperRepairer
 import com.sickworm.intellij.jugg.project.info.GradleProjectModelSource
 import com.sickworm.intellij.jugg.project.info.ProjectModelLoadReason
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationGenerator
@@ -46,9 +47,18 @@ class StandaloneProjectInitializer(
 
     private fun fetchProjectInfo(): Boolean {
         GradleScriptWriter(pathManager, logger).writeInitGradleFile()
-        val wrapper = if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) "gradlew.bat" else "./gradlew"
+        val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+        val wrapper = if (isWindows) "gradlew.bat" else "./gradlew"
+        // Use the built-in help task with --no-configure-on-demand so projects with product flavors or
+        // custom build types evaluate every subproject and emit gradle_project_infos.json.
+        val compileCommand = "$wrapper help --dry-run --no-daemon --no-configure-on-demand"
+        GradleWrapperRepairer(logger).repairIfNeeded(
+            pathManager.projectDir,
+            compileCommand,
+            normalizeGradlewLineEndings = !isWindows,
+        )
         val command = CompileProjectCommand(
-            "$wrapper assembleDebug --dry-run --no-daemon",
+            compileCommand,
             pathManager.projectDir.path,
             pathManager.initGradleFilePath.path,
             logger = logger,

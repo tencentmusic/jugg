@@ -103,48 +103,52 @@ class GradleProjectInfoLocalFetchManager(
      * 1. init compile finished after project opened/build finished
      * 2. start remote compile
      */
-    @Synchronized
     fun runUpdateIfNeeded(
         isForce: Boolean = false,
         specificCompileCommand: String? = null,
         buildTarget: BuildTarget = deployHistoryManager.getFullBuildInfo()?.buildTarget ?: BuildTarget.APP,
         shouldWaitForRemoteInit: Boolean = false,
     ) {
-        if (isClosed) return
+        val completion = synchronized(this) {
+            if (isClosed) return
 
-        // make sure we have checked the gradle project info data
-        // gradleProjectInfoFile will be deleted if data is invalid
-        compileContextManager.ensureInitProjectInfoIfAvailable()
+            // make sure we have checked the gradle project info data
+            // gradleProjectInfoFile will be deleted if data is invalid
+            compileContextManager.ensureInitProjectInfoIfAvailable()
 
-        logger.debug("runUpdateIfNeeded isNeedUpdate $isNeedUpdate, isUpdating $isUpdating, isForce: $isForce")
-        if (!isForce && !isNeedUpdate) {
-            logger.debug("no need execute update, exit")
-            return
-        }
-
-        if (isUpdating) {
-            if (isForce) {
-                pendingUpdate = specificCompileCommand to buildTarget
-                if (shouldWaitForRemoteInit) {
-                    isNeedWaitAfterRemoteCompile = true
-                }
+            logger.debug("runUpdateIfNeeded isNeedUpdate $isNeedUpdate, isUpdating $isUpdating, isForce: $isForce")
+            if (!isForce && !isNeedUpdate) {
+                logger.debug("no need execute update, exit")
+                return
             }
-            logger.debug("project info is updating, exit")
-            return
-        }
 
-        isUpdating = true
-        isRebuildingMissingProjectInfo = !isProjectInfoAvailable
-        pendingUpdate = specificCompileCommand to buildTarget
-        if (shouldWaitForRemoteInit) {
-            isNeedWaitAfterRemoteCompile = true
+            if (isUpdating) {
+                if (isForce) {
+                    pendingUpdate = specificCompileCommand to buildTarget
+                    if (shouldWaitForRemoteInit) {
+                        isNeedWaitAfterRemoteCompile = true
+                    }
+                }
+                logger.debug("project info is updating, exit")
+                return
+            }
+
+            isUpdating = true
+            isRebuildingMissingProjectInfo = !isProjectInfoAvailable
+            pendingUpdate = specificCompileCommand to buildTarget
+            if (shouldWaitForRemoteInit) {
+                isNeedWaitAfterRemoteCompile = true
+            }
+            CountDownLatch(1).also { updateCompletion = it }
         }
-        val completion = CountDownLatch(1)
-        updateCompletion = completion
         try {
-            taskRunnerManager.runTaskSafe("Update project info from gradle", {
-                processUpdates(completion)
-            }, isBlockIncrementalCompile = false)
+            // Submit outside the monitor so synchronous host executors do not block close().
+            taskRunnerManager.runTaskSafe(
+                "Update project info from gradle",
+                { processUpdates(completion) },
+                isBlockIncrementalCompile = false,
+                onFinished = Runnable { finishUpdates(completion) },
+            )
         } catch (e: Throwable) {
             finishUpdates(completion)
             throw e
@@ -193,6 +197,13 @@ class GradleProjectInfoLocalFetchManager(
         try {
             while (true) {
                 val request = synchronized(this) {
+                    if (isClosed) {
+                        pendingUpdate = null
+                        isUpdating = false
+                        isRebuildingMissingProjectInfo = false
+                        completion.countDown()
+                        return@synchronized null
+                    }
                     pendingUpdate.also {
                         pendingUpdate = null
                         if (it == null) {
@@ -213,9 +224,11 @@ class GradleProjectInfoLocalFetchManager(
 
     @Synchronized
     private fun finishUpdates(completion: CountDownLatch) {
-        isUpdating = false
-        isRebuildingMissingProjectInfo = false
-        pendingUpdate = null
+        if (updateCompletion === completion) {
+            isUpdating = false
+            isRebuildingMissingProjectInfo = false
+            pendingUpdate = null
+        }
         completion.countDown()
     }
 
@@ -257,10 +270,17 @@ class GradleProjectInfoLocalFetchManager(
                 logger = logger,
                 buildTarget = buildTarget,
             )
+            val compileEnv = compileEnvironmentSource.buildCompileEnv(logger)
+            synchronized(this) {
+                if (isClosed) {
+                    return false
+                }
+                cmdExecutor.prepareForInvoke()
+            }
             logger.debug("runUpdateIfNeeded start")
             TimeLogger.start("localFetch")
             dependencyChangeManager.onStartSyncing(isFromIde = false)
-            val result = cmdExecutor.invoke(localFetchCommand, compileEnvironmentSource.buildCompileEnv(logger))
+            val result = cmdExecutor.invoke(localFetchCommand, compileEnv)
             TimeLogger.end("localFetch", logger)
             logger.debug("runUpdateIfNeeded end, result: $result")
 

@@ -12,6 +12,7 @@ import com.sickworm.intellij.jugg.ide.JuggRunConfigurationOptions
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.ide.bean.SyncMode
+import com.sickworm.intellij.jugg.ide.logic.toCompileOptions
 import com.sickworm.intellij.jugg.ide.logic.toRunConfigurationTemplate
 import com.sickworm.intellij.jugg.mock.TestGlobal
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
@@ -748,6 +749,63 @@ class IdeaCliRunConfigurationFlowTest {
         assertEquals(stored.isRemoteSyncExcludePatternsCustomized, createdOptions.isRemoteSyncExcludePatternsCustomized)
         assertEquals(stored.remoteSyncExcludePatterns, createdOptions.remoteSyncExcludePatterns.orEmpty())
         assertEquals(stored.id, createdOptions.cliRunConfigurationId)
+    }
+
+    @Test
+    fun `idea import and edit sync custom apk scripts and multiline exclude patterns to shared profile`() {
+        val fixture = fixture("custom_scripts_and_multiline_excludes", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+        val options = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk").apply {
+            remoteSyncExcludePatterns = "# comment\nlocal-temp/**\n**/*.keystore, extra/"
+            isRemoteSyncExcludePatternsCustomized = true
+            enableCustomApkInstallScript = true
+            customApkInstallScript = "./scripts/install_system_apk.sh"
+            enableCustomApkSignScript = true
+            customApkSignScript = "./scripts/sign_apk.sh"
+        }
+        val settings = juggSettings("jugg:app:debug", options)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(settings))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(settings)
+
+        assertTrue(fixture.manager.ensureConfiguration())
+
+        val storedCompileOptions = fixture.store.loadCurrent()!!.toCompileOptions(fixture.pathManager)
+        val ideaCompileOptions = options.toCompileOptions(fixture.pathManager)
+        assertEquals(ideaCompileOptions.remoteSyncExcludePatterns, storedCompileOptions.remoteSyncExcludePatterns)
+        assertTrue(storedCompileOptions.enableCustomApkInstallScript)
+        assertEquals("./scripts/install_system_apk.sh", storedCompileOptions.customApkInstallScript)
+        assertTrue(storedCompileOptions.enableCustomApkSignScript)
+        assertEquals("./scripts/sign_apk.sh", storedCompileOptions.customApkSignScript)
+
+        options.enableCustomApkInstallScript = false
+        options.customApkSignScript = "./scripts/sign_release.sh"
+        fixture.manager.onRunConfigurationChanged(settings)
+
+        val updatedCompileOptions = fixture.store.loadCurrent()!!.toCompileOptions(fixture.pathManager)
+        assertFalse(updatedCompileOptions.enableCustomApkInstallScript)
+        assertEquals("./scripts/install_system_apk.sh", updatedCompileOptions.customApkInstallScript)
+        assertTrue(updatedCompileOptions.enableCustomApkSignScript)
+        assertEquals("./scripts/sign_release.sh", updatedCompileOptions.customApkSignScript)
+    }
+
+    @Test
+    fun `created configuration applies custom apk script defaults to idea options`() {
+        val fixture = fixture("apply_custom_scripts_defaults", includePaid = false)
+        val createdOptions = ideaOptions("", "").apply {
+            enableCustomApkInstallScript = true
+            customApkInstallScript = "./scripts/stale_install.sh"
+            enableCustomApkSignScript = true
+            customApkSignScript = "./scripts/stale_sign.sh"
+        }
+        val created = juggSettings("app debug", createdOptions)
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenReturn(created)
+
+        assertTrue(fixture.manager.ensureFallbackConfiguration())
+
+        assertFalse(createdOptions.enableCustomApkInstallScript)
+        assertEquals("", createdOptions.customApkInstallScript.orEmpty())
+        assertFalse(createdOptions.enableCustomApkSignScript)
+        assertEquals("", createdOptions.customApkSignScript.orEmpty())
     }
 
     private fun remoteTemplate(): RunConfigurationTemplate {

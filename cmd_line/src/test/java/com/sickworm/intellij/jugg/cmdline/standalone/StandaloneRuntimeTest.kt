@@ -532,6 +532,25 @@ class StandaloneRuntimeTest {
         assertTrue(environment.isDirectOverlayEnabled)
     }
 
+    @Test
+    fun `standalone deploy environment reports no relaunch activity issues on Android 15 and newer`() {
+        val logger = Logger.getInstance("StandaloneRuntimeTest")
+        val environment = StandaloneDeployEnvironment(
+            org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java),
+            logger,
+            "adb",
+        )
+
+        listOf(34, 35, 36).forEach { apiLevel ->
+            val adb = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.IDeviceAdb::class.java)
+            org.mockito.Mockito.`when`(adb.api).thenReturn(apiLevel)
+            assertFalse(
+                environment.hasRelaunchActivityIssues(adb, logger),
+                "Expected Quail standalone deployer not to report pre-Meerkat relaunch activity issues on API $apiLevel",
+            )
+        }
+    }
+
     private fun call(toolName: String, arguments: Map<String, Any?> = emptyMap()): McpToolCallResult {
         val response = registry!!.invokeMcp(
             McpJsonRpcRequest(
