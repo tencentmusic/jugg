@@ -40,9 +40,12 @@ class CustomCompilerManager(
             updateCustomCompiler(it)
         }
         if (customCompilerJars != updatedJars) {
-            clearLoadedCompilers()
+            try {
+                clearLoadedCompilers()
+            } finally {
+                customCompilerJars = updatedJars
+            }
         }
-        customCompilerJars = updatedJars
         // clear deprecated jars
         customCompilerDir.listFiles()?.forEach { file ->
             if (!customCompilerJars.contains(file)) {
@@ -60,8 +63,13 @@ class CustomCompilerManager(
 
     @Synchronized
     fun setCustomCompilerJars(jars: List<File>) {
-        if (customCompilerJars != jars) clearLoadedCompilers()
-        customCompilerJars = jars
+        if (customCompilerJars != jars) {
+            try {
+                clearLoadedCompilers()
+            } finally {
+                customCompilerJars = jars
+            }
+        }
     }
 
     private fun updateCustomCompiler(customCompilerInfo: CustomCompilerInfo): File? {
@@ -109,8 +117,7 @@ class CustomCompilerManager(
     private fun downloadCompilers(customCompilers: List<CustomCompilerInfo>) {
         var isNeedReset = false
         customCompilers.forEach {
-            if (it.path.startsWith("http")) {
-                downloadCompiler(it)
+            if (it.path.startsWith("http") && downloadCompiler(it)) {
                 isNeedReset = true
             }
         }
@@ -119,26 +126,29 @@ class CustomCompilerManager(
         }
     }
 
-    private fun downloadCompiler(customCompilerInfo: CustomCompilerInfo) {
+    private fun downloadCompiler(customCompilerInfo: CustomCompilerInfo): Boolean {
         val targetFile = customCompilerDir.resolve(customCompilerInfo.jarFileName)
         if (targetFile.exists() && targetFile.length() > 0) {
-            return
+            return false
         }
         try {
             juggServer.downloadFile(customCompilerInfo.path, targetFile)
             val isSuccess = targetFile.exists() && targetFile.length() > 0
             if (!isSuccess) {
                 logger.debug("failed to download $customCompilerInfo")
-                return
+                return false
             }
             logger.debug("success download $customCompilerInfo")
             val md5 = targetFile.md5()
             if (md5 != customCompilerInfo.md5) {
                 logger.debug("custom compiler $customCompilerInfo md5 mismatch, actual: $md5. delete it")
                 targetFile.delete()
+                return false
             }
+            return true
         } catch (e: Exception) {
             logger.warn("error downloading $customCompilerInfo, skip. error: $e")
+            return false
         }
     }
 
@@ -152,8 +162,11 @@ class CustomCompilerManager(
     @Synchronized
     fun init(context: ICompileContext) {
         logger.debug("init")
-        clearLoadedCompilers()
-        this.compileContext = context
+        try {
+            clearLoadedCompilers()
+        } finally {
+            this.compileContext = context
+        }
     }
 
     private fun initCompilers(): List<ICompiler> {
@@ -186,8 +199,16 @@ class CustomCompilerManager(
 
     @Synchronized
     private fun resetCompilerJars() {
-        clearLoadedCompilers()
-        customCompilerJars = customCompilerDir.listFiles()?.filter { it.name.endsWith(".jar") } ?: emptyList()
+        val updatedJars = customCompilerConfigs.mapNotNull {
+            updateCustomCompiler(it)
+        }
+        if (customCompilerJars != updatedJars) {
+            try {
+                clearLoadedCompilers()
+            } finally {
+                customCompilerJars = updatedJars
+            }
+        }
         logger.debug("resetCompilerJars: $customCompilerJars")
     }
 
@@ -199,23 +220,35 @@ class CustomCompilerManager(
 
     @Synchronized
     override fun close() {
-        clearLoadedCompilers()
-        customCompilerJars = emptyList()
-        customCompilerConfigs = emptyList()
-        compileContext = null
+        try {
+            clearLoadedCompilers()
+        } finally {
+            customCompilerJars = emptyList()
+            customCompilerConfigs = emptyList()
+            compileContext = null
+        }
     }
 
     private fun closeClassLoader() {
-        classLoader?.close()
+        val loader = classLoader
         classLoader = null
+        try {
+            loader?.close()
+        } catch (e: Exception) {
+            logger.warn("Failed to close custom compiler classloader.", e)
+        }
     }
 
     private fun clearLoadedCompilers() {
-        compilerScope?.let(Disposer::dispose)
+        val scope = compilerScope
         compilerScope = null
         customCompilers = emptyList()
         compilersInitialized = false
-        closeClassLoader()
+        try {
+            scope?.let(Disposer::dispose)
+        } finally {
+            closeClassLoader()
+        }
     }
 
     private class CompilerDisposableScope : Disposable {

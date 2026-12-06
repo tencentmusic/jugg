@@ -307,6 +307,10 @@ class IdeaDeviceAdb(
         }
     }
 
+    override fun getPids(packageName: String): List<Int> {
+        return adbClient.getPids(packageName)
+    }
+
     override fun getProperty(name: String): String? {
         return device.getProperty(name)
     }

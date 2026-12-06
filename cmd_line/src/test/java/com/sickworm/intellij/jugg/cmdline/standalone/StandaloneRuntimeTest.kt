@@ -8,6 +8,8 @@ import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcRequest
 import com.sickworm.intellij.jugg.ai.mcp.McpProjectInfo
 import com.sickworm.intellij.jugg.ai.mcp.McpToolCallResult
 import com.sickworm.intellij.jugg.ai.mcp.McpToolsListResult
+import com.sickworm.intellij.jugg.compiler.BuildTarget
+import com.sickworm.intellij.jugg.compiler.isWindows
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
@@ -18,6 +20,8 @@ import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import com.sickworm.intellij.jugg.runtime.PluginInfoReader
+import com.sickworm.intellij.jugg.server.protocols.ModuleCustomConfig
+import com.sickworm.intellij.jugg.server.protocols.ProjectCustomConfig
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.ide.bean.SyncMode
 import com.sickworm.intellij.jugg.logger.JuggLogger
@@ -68,7 +72,11 @@ class StandaloneRuntimeTest {
             connection.setRequestProperty("Content-Type", "application/json")
             connection.outputStream.use { it.write("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"settings","arguments":{"action":"list"}}}""".toByteArray()) }
             val response = connection.inputStream.use { com.google.gson.JsonParser.parseReader(it.reader()).asJsonObject }
-            val data = response.getAsJsonObject("result").getAsJsonObject("structuredContent").getAsJsonObject("data")
+            assertTrue(response.has("result"))
+            assertFalse(response.has("error"))
+            val structuredContent = response.getAsJsonObject("result").getAsJsonObject("structuredContent")
+            assertFalse(structuredContent.has("errorCode"))
+            val data = structuredContent.getAsJsonObject("data")
             val server = data.getAsJsonArray("items").first { it.asJsonObject["key"].asString == "serverUrl" }.asJsonObject
             assertTrue(server.has("value"))
             assertTrue(server["value"].isJsonNull)
@@ -180,6 +188,83 @@ class StandaloneRuntimeTest {
         val configuration = CliRunConfigurationStore(pathManager).loadCurrent()
         assertEquals("app", configuration?.moduleName)
         assertEquals("./gradlew :app:assembleDebug", configuration?.compileCommand)
+    }
+
+    @Test
+    fun `standalone full build invokes gradle when run configuration exists without gradle project info`() {
+        val projectDir = temporaryFolder.newFolder("handoff-missing-model")
+        val pathManager = JuggPathManager(projectDir)
+        val marker = projectDir.resolve("gradle_invoked.txt")
+        val wrapper = if (isWindows) {
+            projectDir.resolve("gradlew.bat").writeText(
+                "@echo off\r\necho invoked > \"${marker.absolutePath}\"\r\nexit /b 1\r\n"
+            )
+            "gradlew.bat"
+        } else {
+            projectDir.resolve("gradlew").apply {
+                writeText("#!/bin/sh\nprintf '%s\\n' \"\$*\" > \"${marker.absolutePath}\"\nexit 1\n")
+                setExecutable(true)
+            }
+            "./gradlew"
+        }
+        val configuration = CliRunConfigurationGenerator.generateForModuleIdentity(
+            modulePath = "app",
+            moduleName = "app",
+            variant = "debug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+        ).copy(compileCommand = "$wrapper :app:assembleDebug")
+        CliRunConfigurationStore(pathManager).apply {
+            save(configuration)
+            select(configuration.id)
+        }
+        pathManager.configDir.mkdirs()
+        pathManager.configDir.resolve("custom_config.json").writeText(
+            com.google.gson.Gson().toJson(
+                ProjectCustomConfig(
+                    servers = null,
+                    buildFileList = emptyList(),
+                    buildFileRules = emptyList(),
+                    dontFilterIgnoredFileRules = emptyList(),
+                    moduleCustomConfigs = listOf(
+                        ModuleCustomConfig(
+                            moduleStdPath = "app",
+                            customClasspath = listOf("libs/extra.jar"),
+                            customSyncFilePath = emptyList(),
+                            isDoNotIgnored = false,
+                        ),
+                    ),
+                    customCompilers = emptyList(),
+                    embeddedApksSearchRules = emptyList(),
+                )
+            )
+        )
+        assertFalse(pathManager.gradleProjectInfoFile.exists())
+        registry = StandaloneProjectRegistry(RuntimeInfo("standalone", "4.0", "java-11", "build-1"))
+        val runtime = registry!!.initialize(projectDir)
+
+        val appResult = runtime.juggConfigurationRunner.runFirstConfiguration(
+            isRpcMode = true,
+            isSkipDeploy = true,
+            isAlwaysRestartApp = false,
+        )
+
+        assertTrue(marker.exists(), "Expected APP full build to invoke Gradle instead of crashing with: ${appResult.errorMessage}")
+        assertEquals(true, appResult.runResult?.isGradleCompile)
+        assertFalse(appResult.errorMessage.orEmpty().contains("Project model is unavailable"))
+
+        marker.delete()
+        val androidTestResult = runtime.juggConfigurationRunner.runFirstConfigurationWithSpec(
+            isRpcMode = true,
+            isSkipDeploy = true,
+            isAlwaysRestartApp = false,
+            androidTestRunSpec = null,
+            buildTargetOverride = BuildTarget.ANDROID_TEST,
+            targetDeviceSerial = null,
+        )
+
+        assertTrue(marker.exists(), "Expected ANDROID_TEST full build to invoke Gradle instead of crashing with: ${androidTestResult.errorMessage}")
+        assertEquals(true, androidTestResult.runResult?.isGradleCompile)
+        assertFalse(androidTestResult.errorMessage.orEmpty().contains("Project model is unavailable"))
     }
 
     @Test
@@ -409,9 +494,8 @@ class StandaloneRuntimeTest {
         registry = StandaloneProjectRegistry(RuntimeInfo("standalone", "4.0", "java-11", "build-1")).apply {
             initialize(projectA)
         }
-        val apkInfoFile = File(JuggPathManager(projectB).compileContextDbDir, "apks/apks.json")
-        apkInfoFile.parentFile.mkdirs()
-        apkInfoFile.writeText("{")
+        val runtimeLockFile = JuggPathManager(projectB).runtimeLockFile
+        assertTrue(runtimeLockFile.mkdirs())
 
         val failure = runCatching { registry!!.initialize(projectB) }.exceptionOrNull()
 
@@ -419,7 +503,7 @@ class StandaloneRuntimeTest {
         assertFailsWith<IllegalAccessException> {
             JuggLogger.getInstance(projectB.canonicalPath, "StandaloneRuntimeTest")
         }
-        apkInfoFile.delete()
+        assertTrue(runtimeLockFile.delete())
         assertEquals(projectB.canonicalPath, registry!!.initialize(projectB).projectDir)
     }
 
@@ -452,12 +536,89 @@ class StandaloneRuntimeTest {
     }
 
     @Test
+    fun `standalone deploy environment reports no relaunch activity issues on Android 15 and newer`() {
+        val logger = Logger.getInstance("StandaloneRuntimeTest")
+        val environment = StandaloneDeployEnvironment(
+            org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java),
+            logger,
+            "adb",
+        )
+
+        listOf(34, 35, 36).forEach { apiLevel ->
+            val adb = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.IDeviceAdb::class.java)
+            org.mockito.Mockito.`when`(adb.api).thenReturn(apiLevel)
+            assertFalse(
+                environment.hasRelaunchActivityIssues(adb, logger),
+                "Expected Quail standalone deployer not to report pre-Meerkat relaunch activity issues on API $apiLevel",
+            )
+        }
+    }
+
+    @Test
+    fun `standalone deploy environment tolerates absent package during clearAppData and uninstall`() {
+        val device = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.api.IDevice::class.java)
+        val operations = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager.StandaloneDeviceOperations::class.java)
+        val deviceManager = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java)
+        org.mockito.Mockito.`when`(deviceManager.deviceOperations(device)).thenReturn(operations)
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.missing")).thenReturn("Failed")
+        org.mockito.Mockito.`when`(operations.shell("pm path com.example.missing")).thenReturn("")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.missing")).thenReturn("Failure [DELETE_FAILED_INTERNAL_ERROR]")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.notinstalled")).thenReturn("Failure [not installed for 0]")
+        org.mockito.Mockito.`when`(operations.shell("pm path com.example.notinstalled")).thenReturn("")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.unknown")).thenReturn("Failure [Unknown package: com.example.unknown]")
+        org.mockito.Mockito.`when`(operations.shell("pm path com.example.unknown")).thenReturn("")
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.installed")).thenReturn("Success")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.installed")).thenReturn("Success")
+
+        val testLogger = Logger.getInstance("StandaloneRuntimeTest")
+        val environment = StandaloneDeployEnvironment(deviceManager, testLogger, "adb")
+
+        environment.clearAppData(device, "com.example.missing", testLogger)
+        environment.uninstall(device, "com.example.missing", testLogger)
+        environment.uninstall(device, "com.example.notinstalled", testLogger)
+        environment.uninstall(device, "com.example.unknown", testLogger)
+        environment.clearAppData(device, "com.example.installed", testLogger)
+        environment.uninstall(device, "com.example.installed", testLogger)
+
+        org.mockito.Mockito.verify(operations, org.mockito.Mockito.never()).shell("pm path com.example.installed")
+    }
+
+    @Test
+    fun `standalone deploy environment throws on real errors during clearAppData and uninstall`() {
+        val device = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.api.IDevice::class.java)
+        val operations = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager.StandaloneDeviceOperations::class.java)
+        val deviceManager = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java)
+        org.mockito.Mockito.`when`(deviceManager.deviceOperations(device)).thenReturn(operations)
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.installed")).thenReturn("Failed")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.installed")).thenReturn("Failure [DELETE_FAILED_INTERNAL_ERROR]")
+        org.mockito.Mockito.`when`(operations.shell("pm path com.example.installed")).thenReturn("package:/data/app/com.example.installed/base.apk")
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.denied")).thenReturn("SecurityException: Permission Denial")
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.restricted")).thenReturn("Failure [DELETE_FAILED_USER_RESTRICTED]")
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.empty")).thenReturn("")
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.pmbroken")).thenReturn("Failed")
+        org.mockito.Mockito.`when`(operations.shell("pm path com.example.pmbroken")).thenReturn("Error: Could not access the Package Manager.")
+        org.mockito.Mockito.`when`(operations.shell("pm clear com.example.offline")).thenAnswer { throw java.io.IOException("device offline") }
+        org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.offline")).thenAnswer { throw java.io.IOException("device offline") }
+
+        val testLogger = Logger.getInstance("StandaloneRuntimeTest")
+        val environment = StandaloneDeployEnvironment(deviceManager, testLogger, "adb")
+
+        assertFailsWith<IllegalStateException> { environment.clearAppData(device, "com.example.installed", testLogger) }
+        assertFailsWith<IllegalStateException> { environment.uninstall(device, "com.example.installed", testLogger) }
+        assertFailsWith<IllegalStateException> { environment.clearAppData(device, "com.example.denied", testLogger) }
+        assertFailsWith<IllegalStateException> { environment.uninstall(device, "com.example.restricted", testLogger) }
+        assertFailsWith<IllegalStateException> { environment.clearAppData(device, "com.example.empty", testLogger) }
+        assertFailsWith<IllegalStateException> { environment.clearAppData(device, "com.example.pmbroken", testLogger) }
+        assertFailsWith<java.io.IOException> { environment.clearAppData(device, "com.example.offline", testLogger) }
+        assertFailsWith<java.io.IOException> { environment.uninstall(device, "com.example.offline", testLogger) }
+    }
+
+    @Test
     fun `runStandaloneDaemon logs startup failure restores stdio and releases lease`() {
         val projectDir = temporaryFolder.newFolder("broken-startup-project")
         val canonicalProjectDir = projectDir.canonicalFile
-        val apkInfoFile = File(JuggPathManager(canonicalProjectDir).compileContextDbDir, "apks/apks.json")
-        apkInfoFile.parentFile.mkdirs()
-        apkInfoFile.writeText("{")
+        val runtimeLockFile = JuggPathManager(canonicalProjectDir).runtimeLockFile
+        assertTrue(runtimeLockFile.mkdirs())
 
         val originalOut = System.out
         val originalErr = System.err
@@ -474,7 +635,7 @@ class StandaloneRuntimeTest {
             System.setErr(originalErr)
         }
 
-        assertTrue(failure != null, "Expected standalone daemon startup to fail on corrupt apks.json")
+        assertTrue(failure != null, "Expected standalone daemon startup to fail when runtime.lock is a directory")
         assertTrue(outAfterRun === originalOut, "System.out must be restored after daemon exit")
         assertTrue(errAfterRun === originalErr, "System.err must be restored after daemon exit")
 

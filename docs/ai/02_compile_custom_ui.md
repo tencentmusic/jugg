@@ -1,6 +1,6 @@
 # Compilation System: Custom Compilers and Host Interaction
 
-> Last verified: 2026-10-27
+> Last verified: 2026-12-06
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Purpose
@@ -31,11 +31,11 @@ ProjectCustomConfigManager applies effective configuration
   -> Runtime disposal closes the manager and its loaded resources
 ```
 
-`CustomCompilerInfo` supplies JAR filename, path, and MD5. Configured existing JARs are checked before entering the current list; a newly downloaded JAR is checked after download. The HTTP download reset scans cached `.jar` files, so when diagnosing an unexpected SPI provider, inspect the actual loaded JAR list rather than inferring it only from the config. A missing remote JAR can leave the current compilation without its compiler; it becomes available on a later run after download and reload.
+`CustomCompilerInfo` supplies JAR filename, path, and MD5. Configured existing JARs are checked before entering the current list; a newly downloaded JAR is checked after download. Background HTTP downloads reset loaded compilers only after a new MD5-verified JAR is downloaded and the re-resolved configured JAR list (local and cached remote JARs) actually changes, leaving already-cached live compilers intact. A missing remote JAR can leave the current compilation without its compiler; it becomes available on a later run after download and reload.
 
 `CustomCompilerManager.updateCustomCompilers(null)` itself retains prior state, but the normal `ProjectCustomConfigManager` caller passes `config.customCompilers.orEmpty()`. An absent list in the effective project config therefore clears configured compilers. The separate `BuildIncrementalApkCommand` CI build path supplies explicit `customCompilerJars` directly to the manager; see `04_engineering_compat.md` §5 for that CI entry point.
 
-The loader uses Jugg's classloader as parent, so custom JARs should use the host Jugg API types. `ICompilerCreator` receives a manager-owned `Disposable` for SPI compatibility; the manager disposes that scope before closing the old loader. The IDEA server-update path applies configuration under the project write lock; the background download can invalidate loaded compilers separately.
+The loader uses Jugg's classloader as parent, so custom JARs should use the host Jugg API types. `ICompilerCreator` receives a manager-owned `Disposable` for SPI compatibility; the manager disposes that scope and closes the old loader in a `finally` block so dispose errors do not leak the loader or stale compiler state. The IDEA server-update path applies configuration under the project write lock; a completed background download invalidates loaded compilers only when the resolved JAR list changes.
 
 ## 4. Stage Insertion and Results
 

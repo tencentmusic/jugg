@@ -170,7 +170,7 @@ internal class StandaloneConfigurationRunner(
                     result(RunResult(compiled.isGradleCompile, true, false, handler.isCanceled,
                         isNeedResetHasRun = true), true)
                 } else {
-                    deploy(compiled, handler, request.androidTestRunSpec, request.isCleanReinstall)
+                    deploy(options, compiled, handler, request.androidTestRunSpec, request.isCleanReinstall)
                 }
             }
         } catch (e: Throwable) {
@@ -228,6 +228,7 @@ internal class StandaloneConfigurationRunner(
     }
 
     private fun deploy(
+        options: JuggGradleCompileOptions,
         compileResult: CompileTaskResult, handler: StandaloneCompileUiHandler, androidTestRunSpec: AndroidTestRunSpec?,
         isCleanReinstall: Boolean,
     ): JuggRunInvocationResult {
@@ -235,7 +236,8 @@ internal class StandaloneConfigurationRunner(
         if (devices.isEmpty()) {
             val failedReason = handler.targetDeviceSerial?.let {
                 "Device $it is not connected. Stop deploying."
-            } ?: "No device found. Stop deploying."
+            } ?: services.deployTargetManager.getSelectedDeviceUnavailableReason()
+                ?: "No device found. Stop deploying."
             val runResult = RunResult(
                 compileResult.isGradleCompile, true, false, handler.isCanceled,
                 failedReason = failedReason,
@@ -247,7 +249,14 @@ internal class StandaloneConfigurationRunner(
             services.deployerHelper.deploy(DeployOptions(
                 device = device, isLastDevice = index == devices.lastIndex, isMultipleDevices = devices.size > 1,
                 processHandler = handler.processHandler, progress = DeployProgress(handler::updateIndicatorText),
-                isInstall = compileResult.isGradleCompile, compileUiHandler = handler, androidTestRunSpec = androidTestRunSpec,
+                isInstall = compileResult.isGradleCompile, compileUiHandler = handler,
+                customApkInstallScript = options.customApkInstallScript.takeIf {
+                    options.enableCustomApkInstallScript
+                }.orEmpty(),
+                customApkSignScript = options.customApkSignScript.takeIf {
+                    options.enableCustomApkSignScript
+                }.orEmpty(),
+                androidTestRunSpec = androidTestRunSpec,
                 isCleanReinstall = isCleanReinstall,
             ))
         }

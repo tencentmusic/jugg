@@ -124,22 +124,50 @@ class TaskRunnerManager internal constructor(
         isNeedShowIndicator: Boolean = true,
         isProjectWrite: Boolean = true,
         isBlockIncrementalCompile: Boolean = isProjectWrite,
+        onFinished: Runnable? = null,
     ) {
         require(isProjectWrite || !isBlockIncrementalCompile) {
             "A task cannot block incremental compile without holding the project write lock"
         }
-        if (disposed.get()) return
+        val finishOnce = onFinished?.let { callback ->
+            val invoked = AtomicBoolean(false)
+            Runnable {
+                if (invoked.compareAndSet(false, true)) {
+                    callback.run()
+                }
+            }
+        }
+        if (disposed.get()) {
+            finishOnce?.run()
+            return
+        }
         val title = "Jugg: $jobName"
         val inheritedOwner = runtimeTaskCoordinator.captureOwner()
-        hostTaskExecutor.submit(title, "Jugg: Stopping $jobName...", isNeedShowIndicator) {
-            runtimeTaskCoordinator.withOwnerContext(inheritedOwner) {
-                executeTask(jobName, action, isProjectWrite, isBlockIncrementalCompile)
+        var submitted = false
+        try {
+            hostTaskExecutor.submit(title, "Jugg: Stopping $jobName...", isNeedShowIndicator) {
+                try {
+                    runtimeTaskCoordinator.withOwnerContext(inheritedOwner) {
+                        executeTask(jobName, action, isProjectWrite, isBlockIncrementalCompile)
+                    }
+                } finally {
+                    finishOnce?.run()
+                }
+            }
+            submitted = true
+        } finally {
+            if (!submitted) {
+                finishOnce?.run()
             }
         }
     }
 
-    fun <T> runProjectWriteLocked(jobName: String, action: () -> T): T {
-        return runCoordinatedProjectWriteTransaction(jobName, action = action)
+    fun <T> runProjectWriteLocked(
+        jobName: String,
+        claimRuntimeOwner: Boolean = true,
+        action: () -> T,
+    ): T {
+        return runCoordinatedProjectWriteTransaction(jobName, claimRuntimeOwner, action)
     }
 
     /** Runs a project transaction only when no unrelated local owner or other runtime owns the project. */

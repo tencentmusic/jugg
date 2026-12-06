@@ -3,7 +3,7 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "Jugg-third-party-components",
-  "documentNamespace": "https://tencentmusic.github.io/jugg/?spdx=third-party-components-2916583a9c8d0ed745b1592e9b173b6b72e4c92340ee1f8419e3f28d416238e7",
+  "documentNamespace": "https://tencentmusic.github.io/jugg/?spdx=third-party-components-d6e6d1e55482ac0ff159ef751fcbf466d1148a0ed6bfe9bd3d6eacb4110cbfb5",
   "creationInfo": {
     "created": "2026-08-08T00:00:00Z",
     "creators": [
@@ -118,7 +118,29 @@
     "SPDXRef-Package-105",
     "SPDXRef-Package-106",
     "SPDXRef-Package-107",
-    "SPDXRef-Package-108"
+    "SPDXRef-Package-108",
+    "SPDXRef-Package-109",
+    "SPDXRef-Package-110",
+    "SPDXRef-Package-111",
+    "SPDXRef-Package-112",
+    "SPDXRef-Package-113",
+    "SPDXRef-Package-114",
+    "SPDXRef-Package-115",
+    "SPDXRef-Package-116",
+    "SPDXRef-Package-117",
+    "SPDXRef-Package-118",
+    "SPDXRef-Package-119",
+    "SPDXRef-Package-120",
+    "SPDXRef-Package-121",
+    "SPDXRef-Package-122",
+    "SPDXRef-Package-123",
+    "SPDXRef-Package-124",
+    "SPDXRef-Package-125",
+    "SPDXRef-Package-126",
+    "SPDXRef-Package-127",
+    "SPDXRef-Package-128",
+    "SPDXRef-Package-129",
+    "SPDXRef-Package-130"
   ],
   "packages": [
     {
@@ -251,7 +273,7 @@
       "licenseConcluded": "LicenseRef-kXML2-BSD AND LicenseRef-XmlPull-Public-Domain",
       "licenseDeclared": "LicenseRef-kXML2-BSD AND LicenseRef-XmlPull-Public-Domain",
       "copyrightText": "Copyright © 2002-2004 Stefan Haustein",
-      "comment": "Embedded in R8 8.4.21 as an Android Tools dependency; org.kxml2 code is subject to BSD-style terms, while the org.xmlpull.v1 API is public domain."
+      "comment": "Embedded in R8 8.4.21 as an Android Tools dependency and distributed as a separate JAR in the standalone runtime bundle as a transitive dependency of Android Tools sdklib; org.kxml2 code is subject to BSD-style terms, while the org.xmlpull.v1 API is public domain."
     },
     {
       "SPDXID": "SPDXRef-Package-013",
@@ -361,7 +383,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2005-2013 The Android Open Source Project",
-      "comment": "Distributed in the cmd_line standalone distribution as a transitive dependency of Data Binding 7.4.2; coexists with Android Tools Annotations 31.7.3 in the plugin distribution."
+      "comment": "Distributed with the plugin as a transitive dependency of Data Binding 7.4.2; the standalone runtime resolves Android Tools Annotations 31.3.2."
     },
     {
       "SPDXID": "SPDXRef-Package-023",
@@ -372,7 +394,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2005-2013 The Android Open Source Project",
-      "comment": "Distributed with the plugin as a separate JAR dependency of the Android toolchain."
+      "comment": "Not distributed in the current plugin or standalone release; replaced by 30.4.2 in the plugin and 31.3.2 in the standalone runtime."
     },
     {
       "SPDXID": "SPDXRef-Package-024",
@@ -427,7 +449,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2002-2023 The Apache Software Foundation",
-      "comment": "Distributed with the plugin as a separate JAR direct dependency."
+      "comment": "Not distributed in the current plugin or standalone release; Data Binding 7.4.2 resolves Commons IO 2.4."
     },
     {
       "SPDXID": "SPDXRef-Package-029",
@@ -438,7 +460,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2002-2012 The Apache Software Foundation",
-      "comment": "Distributed in the cmd_line standalone distribution as a transitive dependency of Data Binding 7.4.2; coexists with Commons IO 2.13.0 in the plugin distribution."
+      "comment": "Distributed with the plugin and standalone runtime bundle as a transitive dependency of Data Binding 7.4.2."
     },
     {
       "SPDXID": "SPDXRef-Package-030",
@@ -449,7 +471,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2003-2014 The Apache Software Foundation",
-      "comment": "Embedded in R8 8.4.21 and distributed with the R8 JAR."
+      "comment": "Embedded in R8 8.4.21 and distributed as a separate JAR in the standalone runtime bundle as a transitive dependency of Apache HttpClient."
     },
     {
       "SPDXID": "SPDXRef-Package-031",
@@ -460,7 +482,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 1999-2018 The Apache Software Foundation",
-      "comment": "Embedded in R8 8.4.21 and distributed with the R8 JAR."
+      "comment": "Embedded in R8 8.4.21 and distributed as separate httpclient and httpmime JARs in the standalone runtime bundle as transitive dependencies of Android Tools sdklib."
     },
     {
       "SPDXID": "SPDXRef-Package-032",
@@ -537,7 +559,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2014-2019 The Error Prone Authors",
-      "comment": "Distributed in the cmd_line standalone distribution as a transitive dependency of Guava 30.1-jre; coexists with Error Prone Annotations 2.18.0 embedded in R8."
+      "comment": "Not distributed in the current standalone release; replaced by Error Prone Annotations 2.36.0 with Guava 33.4.8-jre."
     },
     {
       "SPDXID": "SPDXRef-Package-039",
@@ -592,7 +614,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2005-2021 The Guava Authors",
-      "comment": "Distributed in the cmd_line standalone distribution as a transitive dependency of Data Binding 7.4.2; coexists with other Guava versions embedded in R8 and Kotlin compiler."
+      "comment": "Not distributed in the current standalone release; replaced by Guava 33.4.8-jre."
     },
     {
       "SPDXID": "SPDXRef-Package-044",
@@ -658,7 +680,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2012 Google Inc.",
-      "comment": "Distributed in the cmd_line standalone distribution as a transitive dependency of Guava 30.1-jre; coexists with J2ObjC Annotations 2.8 embedded in R8."
+      "comment": "Not distributed in the current standalone release; replaced by J2ObjC Annotations 3.0.0 with Guava 33.4.8-jre."
     },
     {
       "SPDXID": "SPDXRef-Package-050",
@@ -801,7 +823,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2010-2023 JetBrains s.r.o. and respective authors and developers",
-      "comment": "Distributed with the plugin as multiple separate JARs including compiler, daemon, reflect, script runtime, and stdlib-jdk7/jdk8; components embedded in the compiler are listed separately."
+      "comment": "Distributed with the plugin and standalone runtime bundle as multiple separate JARs including compiler, daemon, reflect, script runtime, stdlib (in standalone bootstrap), and stdlib-jdk7/jdk8; components embedded in the compiler are listed separately."
     },
     {
       "SPDXID": "SPDXRef-Package-063",
@@ -812,7 +834,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2010-2024 JetBrains s.r.o. and respective authors and developers",
-      "comment": "Distributed with the plugin as a separate JAR direct dependency."
+      "comment": "Not distributed in the current plugin or standalone release; replaced by Kotlin Metadata JVM 2.4.10."
     },
     {
       "SPDXID": "SPDXRef-Package-064",
@@ -834,7 +856,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2010-2023 JetBrains s.r.o. and Kotlin contributors",
-      "comment": "Embedded in R8 8.4.21 through kotlinx-metadata-jvm; coexists with the plugin's top-level Kotlin Standard Library 2.2.21."
+      "comment": "Embedded in R8 8.4.21 through kotlinx-metadata-jvm; coexists with the plugin's top-level Kotlin Standard Library 2.4.10."
     },
     {
       "SPDXID": "SPDXRef-Package-066",
@@ -845,7 +867,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2010-2024 JetBrains s.r.o. and respective authors and developers",
-      "comment": "Distributed with the plugin as a separate JAR transitive dependency of Kotlin Metadata JVM."
+      "comment": "Not distributed in the current plugin or standalone release; replaced by Kotlin Standard Library 2.4.10."
     },
     {
       "SPDXID": "SPDXRef-Package-067",
@@ -867,7 +889,7 @@
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "Copyright © 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors",
-      "comment": "Distributed with the plugin as a separate JAR direct dependency."
+      "comment": "Not distributed in the current plugin or standalone release; replaced by Kotlin Metadata JVM 2.4.10."
     },
     {
       "SPDXID": "SPDXRef-Package-069",
@@ -1153,7 +1175,7 @@
       "licenseConcluded": "LicenseRef-JDOM",
       "licenseDeclared": "LicenseRef-JDOM",
       "copyrightText": "Copyright © 2000-2012 Jason Hunter, Brett McLaughlin and JDOM contributors",
-      "comment": "Distributed as an unmodified, unrelocated Jetifier Processor dependency alongside the version embedded in Kotlin compiler."
+      "comment": "JDOM 2.0.6 is embedded and relocated in Kotlin compiler 1.9.23 and distributed with the compiler JAR."
     },
     {
       "SPDXID": "SPDXRef-Package-095",
@@ -1186,7 +1208,7 @@
       "licenseConcluded": "MIT",
       "licenseDeclared": "MIT",
       "copyrightText": "Copyright © 2004-present by the Checker Framework developers",
-      "comment": "Distributed in the cmd_line standalone distribution as a transitive dependency of Guava 30.1-jre; coexists with Checker Qual 3.33.0 embedded in R8."
+      "comment": "Not distributed in the current standalone release; Guava 33.4.8-jre replaced Guava 30.1-jre and uses JSpecify instead of Checker Qual."
     },
     {
       "SPDXID": "SPDXRef-Package-098",
@@ -1219,7 +1241,7 @@
       "licenseConcluded": "MIT",
       "licenseDeclared": "MIT",
       "copyrightText": "Copyright © 2004-2017 QOS.ch",
-      "comment": "SLF4J API and NOP binding are distributed as separate JARs in the cmd_line distribution to provide a logging binding that emits no output."
+      "comment": "SLF4J API and NOP binding are distributed as separate JARs in the standalone runtime bundle (including the copy embedded in the plugin ZIP) to provide a logging binding that emits no output."
     },
     {
       "SPDXID": "SPDXRef-Package-101",
@@ -1308,6 +1330,248 @@
       "licenseDeclared": "LicenseRef-JDOM",
       "copyrightText": "Copyright © 2000-2012 Jason Hunter, Brett McLaughlin and JDOM contributors",
       "comment": "Distributed as an unmodified, unrelocated Jetifier Processor dependency alongside the version embedded in Kotlin compiler."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-109",
+      "name": "Android Studio Deployer source (Quail 1)",
+      "versionInfo": "AI-261.23567.138.2611.15503007",
+      "downloadLocation": "https://android.googlesource.com/platform/tools/base/+/refs/heads/studio-main/deploy/deployer/",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2018 The Android Open Source Project",
+      "comment": "Reconstructed from Android Studio Quail 1 (AI-261.23567.138.2611.15503007) sdk-tools.jar, libjava_sites.jar, and libjava_version.jar and compiled into standalone_deployer JAR in the standalone runtime bundle; reduced to the install and Apply Changes closure, replacing adblib with ddmlib and disabling optional Perfetto tracing; modified source and NOTICE.txt remain in deploy_compat/standalone_deployer."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-110",
+      "name": "Android Studio Deployer native installer",
+      "versionInfo": "AI-261.23567.138.2611.15503007",
+      "downloadLocation": "https://android.googlesource.com/platform/tools/base/+/refs/heads/studio-main/deploy/installer/",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2018 The Android Open Source Project",
+      "comment": "Four unmodified prebuilt Android native installer executables (arm64-v8a, armeabi-v7a, x86, x86_64; protocol c52d6b25) from Android Studio Quail 1 (AI-261.23567.138.2611.15503007) packaged inside standalone_deployer JAR in the standalone runtime bundle and extracted to run on connected Android devices as separate processes; statically links AOSP Slicer, Abseil C++, and Protocol Buffers Lite."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-111",
+      "name": "Android Studio Deployer Protocol Definitions (deploy_java_proto)",
+      "versionInfo": "AI-261.23567.138.2611.15503007",
+      "downloadLocation": "https://android.googlesource.com/platform/tools/base/+/refs/heads/studio-main/deploy/proto/",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2018 The Android Open Source Project",
+      "comment": "Distributed as deploy_java_proto.jar in the standalone runtime bundle (including the copy embedded in the plugin ZIP); unmodified Bazel-built deploy protocol JAR (//tools/base/deploy/proto:_deploy_java_proto_internal) from Android Studio Quail 1 (AI-261.23567.138.2611.15503007)."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-112",
+      "name": "Protocol Buffers, Android Studio relocated runtime (studio-proto)",
+      "versionInfo": "AI-261.23567.138.2611.15503007",
+      "downloadLocation": "https://android.googlesource.com/platform/external/protobuf/+archive/refs/heads/master.tar.gz",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "Copyright © 2008 Google Inc. and protobuf contributors",
+      "comment": "Distributed as studio-proto.jar in the standalone runtime bundle (including the copy embedded in the plugin ZIP); unmodified Android Studio Quail 1 (AI-261.23567.138.2611.15503007) JAR packaging Protocol Buffers Java relocated to com.android.tools.idea.protobuf.*."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-113",
+      "name": "Android Tools ddmlib",
+      "versionInfo": "31.3.2",
+      "downloadLocation": "https://dl.google.com/dl/android/maven2/com/android/tools/ddms/ddmlib/31.3.2/ddmlib-31.3.2.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2005-2008 The Android Open Source Project",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a direct dependency of standalone_deployer."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-114",
+      "name": "Android Tools common",
+      "versionInfo": "31.3.2",
+      "downloadLocation": "https://dl.google.com/dl/android/maven2/com/android/tools/common/31.3.2/common-31.3.2.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2005-2013 The Android Open Source Project",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a direct dependency of standalone_deployer."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-115",
+      "name": "Android Tools Annotations",
+      "versionInfo": "31.3.2",
+      "downloadLocation": "https://dl.google.com/dl/android/maven2/com/android/tools/annotations/31.3.2/annotations-31.3.2.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2005-2013 The Android Open Source Project",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools common and ddmlib 31.3.2."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-116",
+      "name": "Android Tools sdklib",
+      "versionInfo": "31.0.2",
+      "downloadLocation": "https://dl.google.com/dl/android/maven2/com/android/tools/sdklib/31.0.2/sdklib-31.0.2.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2005-2008 The Android Open Source Project",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a direct dependency of standalone_deployer."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-117",
+      "name": "Android Tools dvlib",
+      "versionInfo": "31.0.2",
+      "downloadLocation": "https://dl.google.com/dl/android/maven2/com/android/tools/dvlib/31.0.2/dvlib-31.0.2.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2005-2013 The Android Open Source Project",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools sdklib 31.0.2."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-118",
+      "name": "Android Tools layoutlib-api",
+      "versionInfo": "31.0.2",
+      "downloadLocation": "https://dl.google.com/dl/android/maven2/com/android/tools/layoutlib/layoutlib-api/31.0.2/layoutlib-api-31.0.2.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2005-2008 The Android Open Source Project",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools sdklib 31.0.2."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-119",
+      "name": "Guava",
+      "versionInfo": "33.4.8-jre",
+      "downloadLocation": "https://repo1.maven.org/maven2/com/google/guava/guava/33.4.8-jre/guava-33.4.8-jre.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2005-2024 The Guava Authors",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a direct dependency of standalone_deployer; replaces Guava 30.1-jre in standalone."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-120",
+      "name": "Guava FailureAccess",
+      "versionInfo": "1.0.3",
+      "downloadLocation": "https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2018-2024 The Guava Authors",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Guava 33.4.8-jre."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-121",
+      "name": "Guava ListenableFuture (empty compatibility artifact)",
+      "versionInfo": "9999.0-empty-to-avoid-conflict-with-guava",
+      "downloadLocation": "https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2010-2018 The Guava Authors",
+      "comment": "Distributed as an empty compatibility JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Guava 33.4.8-jre."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-122",
+      "name": "Error Prone Annotations",
+      "versionInfo": "2.36.0",
+      "downloadLocation": "https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.36.0/error_prone_annotations-2.36.0.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2014-2023 The Error Prone Authors",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Guava 33.4.8-jre."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-123",
+      "name": "J2ObjC Annotations",
+      "versionInfo": "3.0.0",
+      "downloadLocation": "https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/3.0.0/j2objc-annotations-3.0.0.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2012 Google Inc.",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Guava 33.4.8-jre."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-124",
+      "name": "JSpecify",
+      "versionInfo": "1.0.0",
+      "downloadLocation": "https://repo1.maven.org/maven2/org/jspecify/jspecify/1.0.0/jspecify-1.0.0.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2018-2022 The JSpecify Authors",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Guava 33.4.8-jre."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-125",
+      "name": "Protocol Buffers Java",
+      "versionInfo": "3.22.3",
+      "downloadLocation": "https://repo1.maven.org/maven2/com/google/protobuf/protobuf-java/3.22.3/protobuf-java-3.22.3.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "Copyright © 2008 Google Inc. and protobuf contributors",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools ddmlib 31.3.2."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-126",
+      "name": "JetBrains Java Annotations",
+      "versionInfo": "23.0.0",
+      "downloadLocation": "https://repo1.maven.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2000-2021 JetBrains s.r.o.",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools common 31.3.2."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-127",
+      "name": "Apache Commons Compress",
+      "versionInfo": "1.20",
+      "downloadLocation": "https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.20/commons-compress-1.20.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0 AND LicenseRef-LZMA-SDK-Public-Domain",
+      "licenseDeclared": "Apache-2.0 AND LicenseRef-LZMA-SDK-Public-Domain",
+      "copyrightText": "Copyright © 2002-2020 The Apache Software Foundation",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Android Tools sdklib 31.0.2; some sevenz code originates from the public-domain LZMA SDK."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-128",
+      "name": "Apache HttpCore",
+      "versionInfo": "4.4.15",
+      "downloadLocation": "https://repo1.maven.org/maven2/org/apache/httpcomponents/httpcore/4.4.15/httpcore-4.4.15.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2005-2021 The Apache Software Foundation",
+      "comment": "Distributed as a separate JAR in the standalone runtime bundle (including the copy embedded in the plugin ZIP) as a transitive dependency of Apache HttpClient 4.5.6."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-129",
+      "name": "Kotlin Metadata JVM",
+      "versionInfo": "2.4.10",
+      "downloadLocation": "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-metadata-jvm/2.4.10/kotlin-metadata-jvm-2.4.10.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors",
+      "comment": "Distributed with the plugin and standalone runtime bundle as a separate JAR direct dependency; replaces Kotlin Metadata JVM 2.2.21."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-130",
+      "name": "Kotlin Standard Library",
+      "versionInfo": "2.4.10",
+      "downloadLocation": "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.4.10/kotlin-stdlib-2.4.10.jar",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "copyrightText": "Copyright © 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors",
+      "comment": "Distributed with the plugin and standalone runtime bundle as a separate JAR transitive dependency of Kotlin Metadata JVM 2.4.10; replaces Kotlin Standard Library 2.2.21."
     }
   ],
   "hasExtractedLicensingInfos": [

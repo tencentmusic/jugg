@@ -2,6 +2,7 @@ package com.sickworm.intellij.jugg.bootstrap;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -77,6 +78,101 @@ public class StandaloneBootstrapTest {
             assertFalse(unrelatedProcess.waitFor(200, TimeUnit.MILLISECONDS));
             assertFalse(verifyProcess.waitFor(200, TimeUnit.MILLISECONDS));
             assertFalse(stopProcess.waitFor(200, TimeUnit.MILLISECONDS));
+        } finally {
+            processes.forEach(Process::destroyForcibly);
+        }
+    }
+
+    @Test
+    public void stopAllStopsZeroProjectStandaloneDaemons() throws Exception {
+        Path temp = Files.createTempDirectory("jugg-bootstrap-stop-zero-project");
+        Path root = Files.createDirectories(temp.resolve("root"));
+        Path foreignRoot = Files.createDirectories(temp.resolve("foreign-root"));
+        Path classes = compileFakeStandaloneBootstrap(temp);
+        List<Process> processes = new ArrayList<>();
+        try {
+            Process zeroProjectDaemon = startFakeJavaProcess(
+                    classes,
+                    root,
+                    temp.resolve("zero.ready"),
+                    "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap",
+                    null,
+                    List.of()
+            );
+            Process foreignZeroProjectDaemon = startFakeJavaProcess(
+                    classes,
+                    foreignRoot,
+                    temp.resolve("foreign-zero.ready"),
+                    "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap",
+                    null,
+                    List.of()
+            );
+            Process verifyProcess = startFakeStandaloneControl(classes, root, "--verify", temp.resolve("verify.ready"));
+            Process stopProcess = startFakeStandaloneControl(classes, root, "--stop-all", temp.resolve("stop.ready"));
+            processes.add(zeroProjectDaemon);
+            processes.add(foreignZeroProjectDaemon);
+            processes.add(verifyProcess);
+            processes.add(stopProcess);
+
+            List<Long> stopped = StandaloneBootstrap.stopAllDaemons(root.toFile(), 2_000L);
+
+            assertEquals(List.of(zeroProjectDaemon.pid()), stopped);
+            assertTrue(zeroProjectDaemon.waitFor(2, TimeUnit.SECONDS));
+            assertFalse(foreignZeroProjectDaemon.waitFor(200, TimeUnit.MILLISECONDS));
+            assertFalse(verifyProcess.waitFor(200, TimeUnit.MILLISECONDS));
+            assertFalse(stopProcess.waitFor(200, TimeUnit.MILLISECONDS));
+        } finally {
+            processes.forEach(Process::destroyForcibly);
+        }
+    }
+
+    @Test
+    public void stopAllStopsLeaseBackedDaemonsWithoutBootstrapArguments() throws Exception {
+        Path temp = Files.createTempDirectory("jugg-bootstrap-stop-lease");
+        Path isolatedHome = Files.createDirectories(temp.resolve("home"));
+        Path leaseDir = Files.createDirectories(isolatedHome.resolve(".jugg-instances"));
+        Path root = Files.createDirectories(temp.resolve("root"));
+        Path foreignRoot = Files.createDirectories(temp.resolve("foreign-root"));
+        Path classes = compileFakeLeaseHolder(temp);
+        List<Process> processes = new ArrayList<>();
+        try {
+            Process targetLeaseDaemon = startFakeLeaseProcess(
+                    classes, leaseDir, "standalone", root, temp.resolve("target.ready"));
+            Process foreignLeaseDaemon = startFakeLeaseProcess(
+                    classes, leaseDir, "standalone", foreignRoot, temp.resolve("foreign.ready"));
+            Process ideaLeaseProcess = startFakeLeaseProcess(
+                    classes, leaseDir, "idea", root, temp.resolve("idea.ready"));
+            processes.add(targetLeaseDaemon);
+            processes.add(foreignLeaseDaemon);
+            processes.add(ideaLeaseProcess);
+
+            // An unlocked stale lease file referencing a live process must not be treated as active.
+            Path staleLock = leaseDir.resolve(ideaLeaseProcess.pid() + "-stale.lock");
+            byte[] staleMetadata = ("standalone\n" + ideaLeaseProcess.pid() + "\n" + root.toFile().getCanonicalPath())
+                    .getBytes(StandardCharsets.UTF_8);
+            byte[] staleBytes = new byte[staleMetadata.length + 1];
+            System.arraycopy(staleMetadata, 0, staleBytes, 1, staleMetadata.length);
+            Files.write(staleLock, staleBytes);
+
+            File javaBin = new File(System.getProperty("java.home"), "bin/java");
+            Process stopCommand = new ProcessBuilder(
+                    javaBin.getPath(),
+                    "-Duser.home=" + isolatedHome,
+                    "-Djugg.root.dir=" + root,
+                    "-cp",
+                    System.getProperty("java.class.path"),
+                    "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap",
+                    "--stop-all"
+            ).redirectErrorStream(true).start();
+            assertTrue("StandaloneBootstrap --stop-all timed out", stopCommand.waitFor(15, TimeUnit.SECONDS));
+            String output = new String(stopCommand.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+
+            assertEquals("StandaloneBootstrap --stop-all failed: " + output, 0, stopCommand.exitValue());
+            assertTrue("Expected stopped PID in output, got: " + output,
+                    output.contains("PID: " + targetLeaseDaemon.pid()));
+            assertTrue(targetLeaseDaemon.waitFor(2, TimeUnit.SECONDS));
+            assertFalse(foreignLeaseDaemon.waitFor(200, TimeUnit.MILLISECONDS));
+            assertFalse(ideaLeaseProcess.waitFor(200, TimeUnit.MILLISECONDS));
         } finally {
             processes.forEach(Process::destroyForcibly);
         }
@@ -302,6 +398,69 @@ public class StandaloneBootstrapTest {
             Thread.sleep(20L);
         }
         assertTrue("Fake standalone daemon did not start", readyFile.toFile().isFile());
+        return process;
+    }
+
+    private Path compileFakeLeaseHolder(Path temp) throws Exception {
+        Path source = temp.resolve("lease-src/example/LeaseOnlyDaemon.java");
+        Path classes = Files.createDirectories(temp.resolve("lease-classes"));
+        Files.createDirectories(source.getParent());
+        Files.writeString(source,
+                "package example;\n" +
+                "import java.io.File;\n" +
+                "import java.io.RandomAccessFile;\n" +
+                "import java.nio.charset.StandardCharsets;\n" +
+                "import java.nio.file.Files;\n" +
+                "import java.nio.file.Path;\n" +
+                "import java.util.UUID;\n" +
+                "public final class LeaseOnlyDaemon {\n" +
+                "    public static void main(String[] args) throws Exception {\n" +
+                "        File leaseDir = new File(args[0]);\n" +
+                "        String type = args[1];\n" +
+                "        File root = new File(args[2]);\n" +
+                "        Path readyFile = Path.of(args[3]);\n" +
+                "        long pid = ProcessHandle.current().pid();\n" +
+                "        File lockFile = new File(leaseDir, pid + \"-\" + UUID.randomUUID() + \".lock\");\n" +
+                "        try (RandomAccessFile handle = new RandomAccessFile(lockFile, \"rw\")) {\n" +
+                "            var lock = handle.getChannel().lock(0L, 1L, false);\n" +
+                "            handle.seek(1L);\n" +
+                "            handle.write((type + \"\\n\" + pid + \"\\n\" + root.getCanonicalPath()).getBytes(StandardCharsets.UTF_8));\n" +
+                "            Files.writeString(readyFile, \"ready\");\n" +
+                "            try {\n" +
+                "                Thread.sleep(Long.MAX_VALUE);\n" +
+                "            } finally {\n" +
+                "                lock.release();\n" +
+                "            }\n" +
+                "        }\n" +
+                "    }\n" +
+                "}\n");
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(
+                null, null, null, "-d", classes.toString(), source.toString()));
+        return classes;
+    }
+
+    private Process startFakeLeaseProcess(
+            Path classes,
+            Path leaseDir,
+            String type,
+            Path root,
+            Path readyFile
+    ) throws Exception {
+        File java = new File(System.getProperty("java.home"), "bin/java");
+        Process process = new ProcessBuilder(
+                java.getPath(),
+                "-cp",
+                classes.toString(),
+                "example.LeaseOnlyDaemon",
+                leaseDir.toString(),
+                type,
+                root.toString(),
+                readyFile.toString()
+        ).start();
+        for (int attempt = 0; attempt < 100 && !readyFile.toFile().isFile(); attempt++) {
+            Thread.sleep(20L);
+        }
+        assertTrue("Fake lease process did not start", readyFile.toFile().isFile());
         return process;
     }
 
