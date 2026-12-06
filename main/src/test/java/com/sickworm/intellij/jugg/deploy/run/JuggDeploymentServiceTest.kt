@@ -7,6 +7,7 @@ import com.sickworm.intellij.jugg.deploy.api.ILogger
 import com.sickworm.intellij.jugg.deploy.cache.JuggDeploymentCacheStore
 import com.sickworm.intellij.jugg.project.runtime.IHostTaskExecutor
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.RuntimeOwnerStore
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
 import com.sickworm.intellij.jugg.server.JuggServer
 import kotlinx.coroutines.CoroutineScope
@@ -15,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import java.io.File
 import java.io.FileNotFoundException
 import org.junit.Test
@@ -23,6 +25,8 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class JuggDeploymentServiceTest {
 
@@ -74,11 +78,81 @@ class JuggDeploymentServiceTest {
         assertEquals("current", fixture.service.loadEntry("current-device", "package", fixture.executor, logger)?.overlayId?.sha)
     }
 
+    @Test
+    fun `constructing service does not block on held project write lock or claim runtime owner`() {
+        val pathManager = JuggPathManager(Files.createTempDirectory("jugg-service-lazy-init").toFile())
+        val standaloneTaskRunner = createTaskRunnerManager(pathManager, "standalone")
+        val ideaTaskRunner = createTaskRunnerManager(pathManager, "idea")
+        val ideaExecutor = createExecutor("idea")
+        val lockHeld = CountDownLatch(1)
+        val releaseLock = CountDownLatch(1)
+        val constructed = CountDownLatch(1)
+
+        val lockHolder = Thread {
+            standaloneTaskRunner.runProjectWriteLocked("standalone build") {
+                lockHeld.countDown()
+                releaseLock.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val constructorThread = Thread {
+            val store = JuggDeploymentCacheStore(pathManager.deploymentCacheDbFile, ideaTaskRunner)
+            JuggDeploymentService(pathManager, store, ideaExecutor)
+            constructed.countDown()
+        }
+
+        lockHolder.start()
+        assertTrue(lockHeld.await(5, TimeUnit.SECONDS))
+        assertEquals("standalone", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+
+        constructorThread.start()
+        val completedWithoutBlocking = try {
+            constructed.await(500, TimeUnit.MILLISECONDS)
+        } finally {
+            releaseLock.countDown()
+            lockHolder.join(5_000)
+            constructorThread.join(5_000)
+        }
+
+        assertTrue(
+            "Constructing JuggDeploymentService should not block on project write lock",
+            completedWithoutBlocking,
+        )
+        assertEquals("standalone", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+        assertNull(ideaTaskRunner.consumeRuntimeOwnerChange())
+    }
+
+    @Test
+    fun `read-only service operations preserve existing runtime owner and reload after cross-runtime write`() {
+        val pathManager = JuggPathManager(Files.createTempDirectory("jugg-service-read-owner").toFile())
+        val standalone = createService(pathManager, "standalone")
+        val logger = mock<ILogger>()
+        val firstApk = File(pathManager.projectDir, "first.apk").apply { createNewFile() }
+        val secondApk = File(pathManager.projectDir, "second.apk").apply { createNewFile() }
+
+        standalone.service.storeEntry("device", "package", listOf(apk(firstApk.path)), overlay("first"), standalone.executor, logger)
+        assertEquals("standalone", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+
+        val idea = createService(pathManager, "idea")
+        idea.service.preInit(mock<Logger>())
+        assertEquals("first", idea.service.loadEntry("device", "package", idea.executor, logger)?.overlayId?.sha)
+        assertEquals("first", idea.service.loadCachedOverlayId("device", "package", mock<Logger>())?.sha)
+        assertEquals("standalone", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+        assertNull(idea.taskRunnerManager.consumeRuntimeOwnerChange())
+
+        standalone.service.storeEntry("device", "package", listOf(apk(secondApk.path)), overlay("second"), standalone.executor, logger)
+        assertEquals("second", idea.service.loadEntry("device", "package", idea.executor, logger)?.overlayId?.sha)
+        assertEquals("standalone", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+        assertNull(idea.taskRunnerManager.consumeRuntimeOwnerChange())
+
+        idea.service.storeEntry("device", "package", listOf(apk(secondApk.path)), overlay("third"), idea.executor, logger)
+        assertEquals("idea", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+    }
+
     private fun createService(pathManager: JuggPathManager, runtimeType: String): ServiceFixture {
         val executor = createExecutor(runtimeType)
-        val store = JuggDeploymentCacheStore(pathManager.deploymentCacheDbFile,
-            createTaskRunnerManager(pathManager, runtimeType))
-        return ServiceFixture(JuggDeploymentService(pathManager, store, executor), executor)
+        val taskRunnerManager = createTaskRunnerManager(pathManager, runtimeType)
+        val store = JuggDeploymentCacheStore(pathManager.deploymentCacheDbFile, taskRunnerManager)
+        return ServiceFixture(JuggDeploymentService(pathManager, store, executor), executor, taskRunnerManager)
     }
 
     private fun createExecutor(runtimeType: String): IApplyChangesExecutor {
@@ -125,5 +199,6 @@ class JuggDeploymentServiceTest {
     private data class ServiceFixture(
         val service: JuggDeploymentService,
         val executor: IApplyChangesExecutor,
+        val taskRunnerManager: TaskRunnerManager,
     )
 }

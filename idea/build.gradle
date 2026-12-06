@@ -26,7 +26,7 @@ test {
 
 group 'com.sickworm.intellij'
 
-version pluginVersion
+version rootProject.pluginVersion
 
 def sha256Stream = { InputStream input ->
     def digest = MessageDigest.getInstance('SHA-256')
@@ -595,6 +595,12 @@ def verifyEmbeddedStandaloneBundle = tasks.register('verifyEmbeddedStandaloneBun
             if (bundleEntries.size() != 1) {
                 throw new GradleException("Expected one embedded standalone Bundle, found ${bundleEntries.size()}")
             }
+            def expectedVersion = version.toString()
+            def expectedBundleEntry = "jugg/standalone/jugg-standalone-${expectedVersion}.zip".toString()
+            if (bundleEntries.first().name != expectedBundleEntry) {
+                throw new GradleException("Embedded standalone Bundle entry (${bundleEntries.first().name}) " +
+                        "does not match plugin version ($expectedVersion)")
+            }
             pluginZip.getInputStream(bundleEntries.first()).withCloseable { input ->
                 tempBundle.withOutputStream { input.transferTo(it) }
             }
@@ -606,6 +612,17 @@ def verifyEmbeddedStandaloneBundle = tasks.register('verifyEmbeddedStandaloneBun
                     throw new GradleException('Embedded standalone Bundle manifest is missing')
                 }
                 def manifest = new JsonSlurper().parseText(bundleZip.getInputStream(manifestEntry).getText('UTF-8'))
+                if (manifest.targetVersion?.toString() != expectedVersion) {
+                    throw new GradleException("Embedded standalone Bundle targetVersion (${manifest.targetVersion}) " +
+                            "does not match plugin version ($expectedVersion)")
+                }
+                def expectedReleaseChannel = expectedVersion.contains('SNAPSHOT') ? 'snapshot'
+                        : (expectedVersion.contains('-canary') ? 'canary'
+                        : (expectedVersion.contains('-dev') ? 'dev' : 'stable'))
+                if (manifest.releaseChannel?.toString() != expectedReleaseChannel) {
+                    throw new GradleException("Embedded standalone Bundle releaseChannel (${manifest.releaseChannel}) " +
+                            "does not match expected channel ($expectedReleaseChannel) for version $expectedVersion")
+                }
                 def antJar = (manifest.jarFileNames + manifest.bootstrapFileNames).find {
                     it ==~ /(?i)ant(?:-launcher)?-.+\.jar/
                 }

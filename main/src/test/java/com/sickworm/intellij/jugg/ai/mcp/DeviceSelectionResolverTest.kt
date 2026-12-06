@@ -46,10 +46,69 @@ class DeviceSelectionResolverTest {
         assertTrue(result.messageDetail.contains("--serial"))
     }
 
-    private fun device(serial: String): IDevice {
+    @Test
+    fun testOfflineConnectedDeviceDoesNotCauseMultipleDevices() {
+        val online = device("device-online", isOnline = true)
+        val offline = device("device-offline", isOnline = false)
+        val manager = FakeDeployTargetManager(emptyList(), listOf(online, offline))
+
+        val result = DeviceSelectionResolver().resolve(manager)
+
+        assertTrue("Expected Selected(online), got $result", result is DeviceSelectionResult.Selected)
+        assertEquals(online, (result as DeviceSelectionResult.Selected).device)
+    }
+
+    @Test
+    fun testOfflineSelectedDeviceIsFilteredOutWhenOnlineDeviceExists() {
+        val online = device("device-online", isOnline = true)
+        val offline = device("device-offline", isOnline = false)
+
+        val offlineOnlySelected = FakeDeployTargetManager(listOf(offline), listOf(online, offline))
+        val offlineOnlyResult = DeviceSelectionResolver().resolve(offlineOnlySelected)
+        assertTrue("Expected Selected(online), got $offlineOnlyResult", offlineOnlyResult is DeviceSelectionResult.Selected)
+        assertEquals(online, (offlineOnlyResult as DeviceSelectionResult.Selected).device)
+
+        val mixedSelected = FakeDeployTargetManager(listOf(online, offline), listOf(online, offline))
+        val mixedResult = DeviceSelectionResolver().resolve(mixedSelected)
+        assertTrue("Expected Selected(online), got $mixedResult", mixedResult is DeviceSelectionResult.Selected)
+        assertEquals(online, (mixedResult as DeviceSelectionResult.Selected).device)
+    }
+
+    @Test
+    fun testOnlyOfflineDeviceConnectedReturnsNoDevice() {
+        val offline = device("device-offline", isOnline = false)
+
+        val selectedOffline = FakeDeployTargetManager(listOf(offline), listOf(offline))
+        assertTrue(
+            "Expected NoDevice when only offline device is selected, got ${DeviceSelectionResolver().resolve(selectedOffline)}",
+            DeviceSelectionResolver().resolve(selectedOffline) is DeviceSelectionResult.NoDevice,
+        )
+
+        val unselectedOffline = FakeDeployTargetManager(emptyList(), listOf(offline))
+        assertTrue(
+            "Expected NoDevice when only offline device is connected, got ${DeviceSelectionResolver().resolve(unselectedOffline)}",
+            DeviceSelectionResolver().resolve(unselectedOffline) is DeviceSelectionResult.NoDevice,
+        )
+    }
+
+    @Test
+    fun testResolveReturnsNoDeviceWhenSelectedDevicesThrows() {
+        val online = device("device-2")
+        val manager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(manager.getSelectedDevices())
+            .thenThrow(IllegalStateException("Selected device dev-offline is not online."))
+        Mockito.`when`(manager.getConnectedDevices()).thenReturn(listOf(online))
+
+        val result = DeviceSelectionResolver().resolve(manager)
+
+        assertTrue(result is DeviceSelectionResult.NoDevice)
+        assertTrue((result as DeviceSelectionResult.NoDevice).messageDetail.contains("dev-offline"))
+    }
+
+    private fun device(serial: String, isOnline: Boolean = true): IDevice {
         return Mockito.mock(IDevice::class.java).also {
             Mockito.`when`(it.serialNumber).thenReturn(serial)
-            Mockito.`when`(it.isOnline).thenReturn(true)
+            Mockito.`when`(it.isOnline).thenReturn(isOnline)
         }
     }
 

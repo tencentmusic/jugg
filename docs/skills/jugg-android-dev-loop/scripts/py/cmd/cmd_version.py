@@ -12,7 +12,7 @@ CLI_VERSION = "1.0.36"
 
 
 def cmd_version(args: list[str]) -> None:
-    port = jugglib.resolve_port()
+    port = jugglib.resolve_version_port()
     response = jugglib.raw_call(port, "version", {})
     structured = jugglib.extract_structured(response)
 
