@@ -557,7 +557,7 @@ class JuggHookInstallerMultiAgentTest {
     }
 
     @Test
-    fun relocateManagedPaths_shouldSkipUnrelatedJsoncWithoutParsingOrWarning() {
+    fun relocateManagedPaths_shouldSkipUnrelatedJsoncWithoutWarning() {
         val tempRoot = Files.createTempDirectory("jugg-relocate-skip-unrelated").toFile()
         try {
             val userHome = File(tempRoot, "home").apply { mkdirs() }
@@ -597,6 +597,89 @@ class JuggHookInstallerMultiAgentTest {
             assertFalse(geminiFile.readText().contains(oldHooks))
         } finally {
             tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun relocateManagedPaths_shouldRelocateValidJsonWithEscapedPaths() {
+        val tempRoot = Files.createTempDirectory("jugg-relocate-escaped-json").toFile()
+        try {
+            val userHome = File(tempRoot, "home").apply { mkdirs() }
+            val oldRoot = File(tempRoot, "\u6d4b\u8bd5-o'connor/old-jugg").apply { mkdirs() }
+            val newRoot = File(tempRoot, "\u65b0\u76ee\u5f55/new-jugg").apply { mkdirs() }
+            val oldHooks = File(oldRoot, "skills/hooks").path.replace('\\', '/')
+            val newHooks = File(newRoot.canonicalFile, "skills/hooks").path.replace('\\', '/')
+            val oldBin = File(oldRoot, "bin/jugg").path.replace('\\', '/')
+            val newBin = File(newRoot.canonicalFile, "bin/jugg").path.replace('\\', '/')
+
+            // Simulate Python json.dump(..., ensure_ascii=True) escaping non-ASCII path segments as \uXXXX.
+            val unicodeEscapedCommand = escapeNonAsciiForJson("python3 \"$oldHooks/start.py\" --client claude".asJsonStringValue())
+            val claudeFile = File(userHome, ".claude/settings.json").apply {
+                parentFile.mkdirs()
+                writeText("""{"command": "$unicodeEscapedCommand"}""")
+            }
+            assertTrue(claudeFile.readText().contains("\\u6d4b\\u8bd5"))
+            assertFalse(claudeFile.readText().contains(oldHooks))
+
+            // Simulate default Gson() HTML-escaping apostrophes as \u0027.
+            val codexFile = File(userHome, ".codex/hooks.json").apply {
+                parentFile.mkdirs()
+                writeText(com.google.gson.Gson().toJson(mapOf("command" to "python3 \"$oldHooks/start.py\" --client codex")))
+            }
+            assertTrue(codexFile.readText().contains("\\u0027"))
+            assertFalse(codexFile.readText().contains(oldHooks))
+
+            // Simulate JSON serializers that escape forward slashes as \/.
+            val slashEscapedHooks = oldHooks.replace("/", "\\/")
+            val geminiFile = File(userHome, ".gemini/settings.json").apply {
+                parentFile.mkdirs()
+                writeText("""{"command": "python3 \"$slashEscapedHooks\/start.py\" --client gemini"}""")
+            }
+            assertTrue(geminiFile.readText().contains("\\/skills\\/hooks\\/start.py"))
+            assertFalse(geminiFile.readText().contains(oldHooks))
+
+            // Combine UTF-8 BOM, \uXXXX, and \/ escapes for bin/jugg relocation.
+            val escapedBin = escapeNonAsciiForJson(oldBin.replace("/", "\\/"))
+            val cursorFile = File(userHome, ".cursor/hooks.json").apply {
+                parentFile.mkdirs()
+                writeText("\uFEFF{\"command\": \"\\\"$escapedBin\\\" status\"}")
+            }
+            assertFalse(cursorFile.readText().contains(oldBin))
+
+            val warnings = captureGlobalWarnings(tempRoot) {
+                JuggHookInstaller.relocateManagedPaths(oldRoot, newRoot, userHome)
+            }
+
+            assertTrue("valid escaped JSON configs should relocate without warning: $warnings", warnings.isEmpty())
+            val claudeCommand = JsonParser.parseString(claudeFile.readText()).asJsonObject.get("command").asString
+            assertTrue("expected relocated claude command: $claudeCommand", claudeCommand.contains("$newHooks/start.py"))
+            assertFalse(claudeCommand.contains(oldHooks))
+
+            val codexCommand = JsonParser.parseString(codexFile.readText()).asJsonObject.get("command").asString
+            assertTrue("expected relocated codex command: $codexCommand", codexCommand.contains("$newHooks/start.py"))
+            assertFalse(codexCommand.contains(oldHooks))
+
+            val geminiCommand = JsonParser.parseString(geminiFile.readText()).asJsonObject.get("command").asString
+            assertTrue("expected relocated gemini command: $geminiCommand", geminiCommand.contains("$newHooks/start.py"))
+            assertFalse(geminiCommand.contains(oldHooks))
+
+            val cursorCommand = JsonParser.parseString(cursorFile.readText()).asJsonObject.get("command").asString
+            assertTrue("expected relocated cursor command: $cursorCommand", cursorCommand.contains(newBin))
+            assertFalse(cursorCommand.contains(oldBin))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    private fun escapeNonAsciiForJson(value: String): String {
+        return buildString(value.length) {
+            for (ch in value) {
+                if (ch.code > 0x7F) {
+                    append(String.format("\\u%04x", ch.code))
+                } else {
+                    append(ch)
+                }
+            }
         }
     }
 

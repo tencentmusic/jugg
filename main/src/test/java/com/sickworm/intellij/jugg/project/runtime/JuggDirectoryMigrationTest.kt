@@ -131,19 +131,20 @@ class JuggDirectoryMigrationTest {
             source.resolve("skills/hooks/start.py").writeText("print('hook-ok')")
             val target = home.resolve("new")
 
+            val sourcePath = source.absolutePath.replace('\\', '/')
             val malformedCursorContent = """{"hooks": {"stop": [],}}"""
             val cursorHooks = home.resolve(".cursor/hooks.json").apply {
                 parentFile.mkdirs()
                 writeText(malformedCursorContent)
             }
-            val malformedCodexContent = """{"hooks": {"Stop": [{"command": "python3 \"${source.absolutePath}/skills/hooks/stop.py\"",}]}}"""
+            val malformedCodexContent = """{"hooks": {"Stop": [{"command": "python3 \"$sourcePath/skills/hooks/stop.py\"",}]}}"""
             val codexHooks = home.resolve(".codex/hooks.json").apply {
                 parentFile.mkdirs()
                 writeText(malformedCodexContent)
             }
             val claudeHooks = home.resolve(".claude/settings.json").apply {
                 parentFile.mkdirs()
-                val hookCommand = "python3 \"${source.absolutePath}/skills/hooks/start.py\""
+                val hookCommand = "python3 \"$sourcePath/skills/hooks/start.py\""
                 writeText("\uFEFF" + com.google.gson.Gson().toJson(mapOf("command" to hookCommand)))
             }
 
@@ -157,9 +158,10 @@ class JuggDirectoryMigrationTest {
             assertFalse(marker.exists())
             assertEquals(malformedCursorContent, cursorHooks.readText())
             assertEquals(malformedCodexContent, codexHooks.readText())
+            val targetPath = target.canonicalPath.replace('\\', '/')
             val repairedHook = com.google.gson.JsonParser.parseString(claudeHooks.readText()).asJsonObject.get("command").asString
-            assertTrue(repairedHook.contains("${target.canonicalPath}/skills/hooks/start.py"))
-            assertFalse(repairedHook.contains(source.absolutePath))
+            assertTrue(repairedHook.contains("$targetPath/skills/hooks/start.py"))
+            assertFalse(repairedHook.contains(sourcePath))
         } finally { home.deleteRecursively() }
     }
 }

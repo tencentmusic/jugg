@@ -57,6 +57,40 @@ JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/
 
 Result: `BUILD SUCCESSFUL`.
 
+## Pre-merge review follow-up
+
+### Caught Defects
+
+1. **Raw-text pre-check silently skipped valid escaped JSON configs** (`JuggHookInstaller.kt`): running the raw-text `needles` check before `JsonParser.parseString(...)` skipped valid agent configs whose paths use legal JSON escapes — such as `\uXXXX` (e.g., non-ASCII path segments serialized by Python's default `json.dump(..., ensure_ascii=True)`), HTML escapes (`\u0027` from default `Gson()`), or `\/` forward-slash escapes — leaving their hooks pointing to the deleted previous root.
+2. **Non-portable Windows path assertions** (`JuggDirectoryMigrationTest.kt`): `cleanupPreviousRootSurvivesMalformedAgentConfigAndRelocatesBomConfig` embedded unnormalized `source.absolutePath` and asserted against `target.canonicalPath` directly, which contain backslashes on Windows while `relocateManagedPaths` normalizes paths to `/`.
+
+### Minimal Fix
+
+1. Strip optional UTF-8 BOM and call `JsonParser.parseString(rawText)` first in `JuggHookInstaller.relocateManagedPaths` so all valid RFC 8259 JSON escapes are decoded before `relocateHookElement(...)` runs.
+2. Check `referencesAnyOldPath(...)` (alongside read/write failures) only inside `catch (e: Exception)` to log `logger.warn` when the unparseable file appears related to `oldRoot` (or failed to read/write) and `logger.debug` for unrelated malformed JSONC files, skipping cleanly without aborting remaining agents or `cleanupPreviousRoot()`.
+3. Normalize `source.absolutePath` and `target.canonicalPath` with `.replace('\\', '/')` in `JuggDirectoryMigrationTest.cleanupPreviousRootSurvivesMalformedAgentConfigAndRelocatesBomConfig`, and add `JuggHookInstallerMultiAgentTest.relocateManagedPaths_shouldRelocateValidJsonWithEscapedPaths`.
+
+### Follow-up TDD Verification
+
+- **Red (before follow-up fix)**:
+  ```bash
+  JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home \
+    ./gradlew :main:test \
+    --tests 'com.sickworm.intellij.jugg.ai.skills.JuggHookInstallerMultiAgentTest.relocateManagedPaths_shouldRelocateValidJsonWithEscapedPaths' \
+    --no-daemon
+  ```
+  Result: **1 test completed, 1 failed** — `AssertionError` at `JuggHookInstallerMultiAgentTest.kt:655` because the `\u6d4b\u8bd5`-escaped Claude config remained on the old root path.
+- **Green (after follow-up fix)**:
+  ```bash
+  JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home \
+    ./gradlew :main:test \
+    --tests 'com.sickworm.intellij.jugg.ai.skills.*' \
+    --tests 'com.sickworm.intellij.jugg.project.runtime.JuggDirectoryMigrationTest' \
+    :main:compileKotlin :idea:compileKotlin :cmd_line:compileKotlin \
+    --no-daemon
+  ```
+  Result: **46 tests completed, 0 failed, 0 skipped**; `:main:compileKotlin`, `:idea:compileKotlin`, and `:cmd_line:compileKotlin` all succeeded (`BUILD SUCCESSFUL`).
+
 ## Remaining Work
 
 None.

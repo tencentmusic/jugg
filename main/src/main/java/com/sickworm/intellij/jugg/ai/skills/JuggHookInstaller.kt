@@ -38,29 +38,38 @@ object JuggHookInstaller {
             val newPath = hookPath(File(newRoot.canonicalFile, suffix).path.replace('\\', '/'))
             listOf(hookPath(oldPath), oldPath).distinct().map { it to newPath }
         }
-        // Match both raw and JSON-escaped variants so paths containing '$' or '\' are not skipped.
-        val needles = replacements.flatMap { (old, _) ->
-            listOf(old, gson.toJson(old).removeSurrounding("\""))
-        }.distinct()
         val settingsFiles = InstallAgents.allInstallers()
             .flatMap { it.resolveHookTargets(userHome) }
             .map { it.settingsFile }
             .distinct()
             .filter { it.isFile }
         for (file in settingsFiles) {
+            var rawText: String? = null
+            var matchedManagedPath = false
             try {
-                val rawText = file.readText(StandardCharsets.UTF_8).removePrefix(UTF8_BOM)
-                if (needles.none { rawText.contains(it) }) {
-                    continue
-                }
+                rawText = file.readText(StandardCharsets.UTF_8).removePrefix(UTF8_BOM)
+                // Parse valid JSON first so legal escapes (\uXXXX, \/) are decoded before path matching.
                 val json = JsonParser.parseString(rawText)
                 val updated = relocateHookElement(json, replacements)
                 if (updated != json) {
+                    matchedManagedPath = true
                     writeAtomically(file, gson.toJson(updated))
                 }
             } catch (e: Exception) {
-                logger.warn("Skip relocating Jugg hook paths in agent config file: ${file.path}", e)
+                if (rawText == null || matchedManagedPath || referencesAnyOldPath(rawText, replacements)) {
+                    logger.warn("Skip relocating Jugg hook paths in agent config file: ${file.path}", e)
+                } else {
+                    logger.debug("Skip unrelated unparseable agent config file: ${file.path}", e)
+                }
             }
+        }
+    }
+
+    private fun referencesAnyOldPath(rawText: String, replacements: List<Pair<String, String>>): Boolean {
+        val unescapedSlashText = rawText.replace("\\/", "/")
+        return replacements.any { (old, _) ->
+            val jsonEscaped = gson.toJson(old).removeSurrounding("\"")
+            unescapedSlashText.contains(old) || unescapedSlashText.contains(jsonEscaped)
         }
     }
 
