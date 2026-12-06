@@ -31,6 +31,7 @@ def _write_fake_jugg_cli(
     enabled_android_test: bool = False,
     execution_type: str = "local",
     expected_cwd: str | None = None,
+    allowed_cwds: list[str] | None = None,
 ) -> None:
     jugg_bin = Path(home) / ".jugg" / "bin"
     jugg_bin.mkdir(parents=True, exist_ok=True)
@@ -38,10 +39,11 @@ def _write_fake_jugg_cli(
     files_json = json.dumps(files or [])
     enabled_android_test_python = "True" if enabled_android_test else "False"
     cwd_assertion = ""
-    if expected_cwd:
+    accepted_cwds = [expected_cwd] if expected_cwd else (list(allowed_cwds) if allowed_cwds else None)
+    if accepted_cwds:
         cwd_assertion = (
             "import os, sys\n"
-            f"if os.getcwd() != {expected_cwd!r}:\n"
+            f"if os.getcwd() not in {accepted_cwds!r}:\n"
             "    print('wrong cwd: ' + os.getcwd(), file=sys.stderr)\n"
             "    sys.exit(7)\n"
         )
@@ -80,6 +82,7 @@ def _hook_env(home: str, **extra: str) -> dict[str, str]:
     return env
 
 
+SESSION_WRITE_FILES_KEY = "sessionWriteFiles"
 SESSION_WRITE_FILE_NAMES_KEY = "sessionWriteFileNames"
 
 
@@ -146,6 +149,7 @@ class HookReminderDecisionTest(unittest.TestCase):
                     {
                         "sessionWriteSeen": True,
                         "lastWriteTimeMs": 1778668800000,
+                        SESSION_WRITE_FILES_KEY: [str((Path(cwd) / "Previous.kt").resolve(strict=False))],
                         SESSION_WRITE_FILE_NAMES_KEY: ["Previous.kt"],
                         "stopBlockCount": 1,
                         "gradleBlockCount": 1,
@@ -171,6 +175,7 @@ class HookReminderDecisionTest(unittest.TestCase):
         self.assertFalse(status_marker.exists())
         self.assertNotIn("sessionWriteSeen", state)
         self.assertNotIn("lastWriteTimeMs", state)
+        self.assertNotIn(SESSION_WRITE_FILES_KEY, state)
         self.assertNotIn(SESSION_WRITE_FILE_NAMES_KEY, state)
         self.assertNotIn("stopBlockCount", state)
         self.assertNotIn("gradleBlockCount", state)
@@ -277,7 +282,10 @@ class HookReminderDecisionTest(unittest.TestCase):
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
         self.assertIsInstance(state.get("lastWriteTimeMs"), int)
-        self.assertEqual(["Any.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual(
+            [str((Path(cwd) / "Any.kt").resolve(strict=False))],
+            state.get(SESSION_WRITE_FILES_KEY),
+        )
 
     def test_edit_hook_ignores_codex_apply_patch_for_docs(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -339,11 +347,12 @@ class HookReminderDecisionTest(unittest.TestCase):
                 check=False,
             )
             state = json.loads(_state_file(home, cwd, session_id).read_text(encoding="utf-8"))
+            expected = str((Path(cwd) / "app/src/main/java/com/example/myapplication/HookEdit.kt").resolve(strict=False))
 
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
         self.assertIsInstance(state.get("lastWriteTimeMs"), int)
-        self.assertEqual(["HookEdit.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual([expected], state.get(SESSION_WRITE_FILES_KEY))
 
     def test_edit_hook_ignores_codex_apply_patch_delete_for_android_source(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -424,11 +433,12 @@ class HookReminderDecisionTest(unittest.TestCase):
                 check=False,
             )
             state = json.loads(_state_file(home, cwd, session_id).read_text(encoding="utf-8"))
+            expected = str((Path(cwd) / "app/src/main/java/com/example/myapplication/HookEdit.kt").resolve(strict=False))
 
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
         self.assertIsInstance(state.get("lastWriteTimeMs"), int)
-        self.assertEqual(["HookEdit.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual([expected], state.get(SESSION_WRITE_FILES_KEY))
 
     def test_edit_hook_ignores_cursor_edit_for_docs(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -481,11 +491,12 @@ class HookReminderDecisionTest(unittest.TestCase):
                 check=False,
             )
             state = json.loads(_state_file(home, cwd, session_id).read_text(encoding="utf-8"))
+            expected = str((Path(cwd) / "app/src/main/java/com/example/myapplication/HookEdit.kt").resolve(strict=False))
 
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
         self.assertIsInstance(state.get("lastWriteTimeMs"), int)
-        self.assertEqual(["HookEdit.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual([expected], state.get(SESSION_WRITE_FILES_KEY))
 
     def test_edit_hook_records_claude_write_for_android_source(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -509,11 +520,12 @@ class HookReminderDecisionTest(unittest.TestCase):
                 check=False,
             )
             state = json.loads(_state_file(home, cwd, session_id).read_text(encoding="utf-8"))
+            expected = str((Path(cwd) / "app/src/main/java/com/example/myapplication/HookWrite.kt").resolve(strict=False))
 
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
         self.assertIsInstance(state.get("lastWriteTimeMs"), int)
-        self.assertEqual(["HookWrite.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual([expected], state.get(SESSION_WRITE_FILES_KEY))
 
     def test_edit_hook_records_project_cwd_from_absolute_file_path(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -596,11 +608,12 @@ class HookReminderDecisionTest(unittest.TestCase):
                 check=False,
             )
             state = json.loads(_state_file(home, cwd, session_id).read_text(encoding="utf-8"))
+            expected = str((Path(cwd) / "app/src/main/java/com/example/myapplication/HookEdit.kt").resolve(strict=False))
 
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
         self.assertIsInstance(state.get("lastWriteTimeMs"), int)
-        self.assertEqual(["HookEdit.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual([expected], state.get(SESSION_WRITE_FILES_KEY))
 
     def test_edit_hook_records_codebuddy_write_for_android_source(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -624,11 +637,12 @@ class HookReminderDecisionTest(unittest.TestCase):
                 check=False,
             )
             state = json.loads(_state_file(home, cwd, session_id).read_text(encoding="utf-8"))
+            expected = str((Path(cwd) / "app/src/main/java/com/example/myapplication/HookWrite.kt").resolve(strict=False))
 
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
         self.assertIsInstance(state.get("lastWriteTimeMs"), int)
-        self.assertEqual(["HookWrite.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual([expected], state.get(SESSION_WRITE_FILES_KEY))
 
     def test_edit_hook_records_codebuddy_edit_with_tool_input_file_path_camel_case(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -659,7 +673,10 @@ class HookReminderDecisionTest(unittest.TestCase):
 
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
-        self.assertEqual(["HookSmokeTrigger.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual(
+            [str(Path(source_path).resolve(strict=False))],
+            state.get(SESSION_WRITE_FILES_KEY),
+        )
 
     def test_edit_hook_records_codebuddy_write_with_tool_input_file_path_camel_case(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -689,7 +706,10 @@ class HookReminderDecisionTest(unittest.TestCase):
 
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
-        self.assertEqual(["HookPayload.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual(
+            [str(Path(source_path).resolve(strict=False))],
+            state.get(SESSION_WRITE_FILES_KEY),
+        )
 
     def test_edit_hook_ignores_gemini_write_file_for_docs(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -743,11 +763,12 @@ class HookReminderDecisionTest(unittest.TestCase):
                 check=False,
             )
             state = json.loads(_state_file(home, cwd, session_id).read_text(encoding="utf-8"))
+            expected = str((Path(cwd) / "app/src/main/java/com/example/myapplication/HookEdit.kt").resolve(strict=False))
 
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
         self.assertIsInstance(state.get("lastWriteTimeMs"), int)
-        self.assertEqual(["HookEdit.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual([expected], state.get(SESSION_WRITE_FILES_KEY))
 
     def test_edit_hook_records_antigravity_write_in_workspace(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -776,11 +797,12 @@ class HookReminderDecisionTest(unittest.TestCase):
                 check=False,
             )
             state = json.loads(_state_file(home, project, conversation_id).read_text(encoding="utf-8"))
+            expected = str(source.resolve(strict=False))
 
         self.assertEqual(0, result.returncode)
         self.assertEqual("allow", json.loads(result.stdout).get("decision"))
         self.assertTrue(state.get("sessionWriteSeen"))
-        self.assertEqual(["HookEdit.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual([expected], state.get(SESSION_WRITE_FILES_KEY))
 
     def test_edit_hook_allows_antigravity_non_source_write(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
@@ -1023,6 +1045,175 @@ class HookReminderDecisionTest(unittest.TestCase):
         self.assertEqual(2, claude_cmd.returncode)
         self.assertIn("COMMAND GATE", claude_cmd.stderr)
 
+    def test_command_hook_blocks_nested_project_when_parent_workspace_auto_resolves(self):
+        hooks = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as workspace:
+            workspace_path = Path(workspace).resolve()
+            project = workspace_path / "app"
+            baseline = project / "build/jugg/database/compile_context.db/complete_flag"
+            baseline.parent.mkdir(parents=True)
+            baseline.touch()
+            (project / "settings.gradle.kts").touch()
+            source = project / "src/main/java/HookEdit.kt"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            # Mirror jugglib unique-child auto-resolution: status succeeds from both parent workspace and nested project,
+            # returning project-relative file paths.
+            _write_fake_jugg_cli(
+                home,
+                total=1,
+                files=["src/main/java/HookEdit.kt"],
+                allowed_cwds=[str(workspace_path), str(project)],
+            )
+
+            agy_payload = {
+                "conversationId": "agy-parent-auto-resolve",
+                "cwd": str(workspace_path),
+                "workspacePaths": [str(workspace_path)],
+            }
+            subprocess.run(
+                [sys.executable, str(hooks / "edit.py"), "--client", "antigravity"],
+                input=json.dumps({
+                    **agy_payload,
+                    "toolCall": {"name": "write_to_file", "args": {"filePath": str(source)}},
+                }),
+                capture_output=True,
+                text=True,
+                cwd=home,
+                env=_hook_env(home),
+                check=True,
+            )
+            agy_cmd = subprocess.run(
+                [sys.executable, str(hooks / "command.py"), "--client", "antigravity"],
+                input=json.dumps({
+                    **agy_payload,
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": "cd app && ./gradlew :app:compileDebugKotlin"},
+                    },
+                }),
+                capture_output=True,
+                text=True,
+                cwd=home,
+                env=_hook_env(home),
+                check=True,
+            )
+            agy_response = json.loads(agy_cmd.stdout)
+
+            # Claude from parent workspace must also resolve relative pending paths against the nested project.
+            claude_payload = {"session_id": "claude-parent-auto-resolve", "cwd": str(workspace_path)}
+            subprocess.run(
+                [sys.executable, str(hooks / "edit.py"), "--client", "claude"],
+                input=json.dumps({
+                    **claude_payload,
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(source)},
+                }),
+                capture_output=True,
+                text=True,
+                cwd=str(workspace_path),
+                env=_hook_env(home),
+                check=True,
+            )
+            claude_blocked = subprocess.run(
+                [sys.executable, str(hooks / "command.py"), "--client", "claude"],
+                input=json.dumps({
+                    **claude_payload,
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "cd app && ./gradlew :app:compileDebugKotlin"},
+                }),
+                capture_output=True,
+                text=True,
+                cwd=str(workspace_path),
+                env=_hook_env(home),
+                check=False,
+            )
+
+            # Unrelated project-relative pending file must allow rather than failing path lookup against parent workspace.
+            _write_fake_jugg_cli(
+                home,
+                total=1,
+                files=["src/main/java/Unrelated.kt"],
+                allowed_cwds=[str(workspace_path), str(project)],
+            )
+            claude_unrelated = subprocess.run(
+                [sys.executable, str(hooks / "command.py"), "--client", "claude"],
+                input=json.dumps({
+                    **claude_payload,
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "cd app && ./gradlew :app:compileDebugKotlin"},
+                }),
+                capture_output=True,
+                text=True,
+                cwd=str(workspace_path),
+                env=_hook_env(home),
+                check=False,
+            )
+
+        self.assertEqual("deny", agy_response.get("decision"))
+        self.assertIn("COMMAND GATE", agy_response.get("reason", ""))
+        self.assertEqual(2, claude_blocked.returncode)
+        self.assertIn("COMMAND GATE", claude_blocked.stderr)
+        self.assertEqual(0, claude_unrelated.returncode)
+
+    def test_command_hook_allows_unedited_sibling_project_in_antigravity_workspace(self):
+        hooks = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as workspace:
+            workspace_path = Path(workspace).resolve()
+            edited_project = workspace_path / "android"
+            sibling_project = workspace_path / "sibling"
+            for proj in (edited_project, sibling_project):
+                baseline = proj / "build/jugg/database/compile_context.db/complete_flag"
+                baseline.parent.mkdir(parents=True)
+                baseline.touch()
+                (proj / "settings.gradle.kts").touch()
+            source = edited_project / "src/main/java/HookEdit.kt"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            _write_fake_jugg_cli(
+                home,
+                total=1,
+                files=["src/main/java/HookEdit.kt"],
+                allowed_cwds=[str(edited_project), str(sibling_project)],
+            )
+
+            base_payload = {
+                "conversationId": "agy-sibling-project",
+                "workspacePaths": [str(workspace_path)],
+            }
+            subprocess.run(
+                [sys.executable, str(hooks / "edit.py"), "--client", "antigravity"],
+                input=json.dumps({
+                    **base_payload,
+                    "cwd": str(workspace_path),
+                    "toolCall": {"name": "write_to_file", "args": {"filePath": str(source)}},
+                }),
+                capture_output=True,
+                text=True,
+                cwd=home,
+                env=_hook_env(home),
+                check=True,
+            )
+            sibling_cmd = subprocess.run(
+                [sys.executable, str(hooks / "command.py"), "--client", "antigravity"],
+                input=json.dumps({
+                    **base_payload,
+                    "cwd": str(sibling_project),
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": "./gradlew :app:compileDebugKotlin"},
+                    },
+                }),
+                capture_output=True,
+                text=True,
+                cwd=home,
+                env=_hook_env(home),
+                check=True,
+            )
+            sibling_response = json.loads(sibling_cmd.stdout)
+
+        self.assertEqual("allow", sibling_response.get("decision"))
+
     def test_command_hook_filters_to_mentioned_nested_project(self):
         script = Path(__file__).resolve().parent.parent / "command.py"
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as workspace:
@@ -1148,6 +1339,7 @@ class HookReminderDecisionTest(unittest.TestCase):
         self.assertEqual(0, result.returncode)
         self.assertFalse(status_marker.exists())
         self.assertFalse(state.get("sessionWriteSeen"))
+        self.assertNotIn(SESSION_WRITE_FILES_KEY, state)
         self.assertNotIn(SESSION_WRITE_FILE_NAMES_KEY, state)
         self.assertIn("shellCommand=", log_text)
         self.assertIn("\\n", log_text)
@@ -1181,6 +1373,7 @@ class HookReminderDecisionTest(unittest.TestCase):
 
         self.assertEqual(0, result.returncode)
         self.assertFalse(state.get("sessionWriteSeen"))
+        self.assertNotIn(SESSION_WRITE_FILES_KEY, state)
         self.assertNotIn(SESSION_WRITE_FILE_NAMES_KEY, state)
 
     def test_command_hook_ignores_vcs_commands_for_shell_write_tracking(self):
@@ -1921,6 +2114,92 @@ class HookReminderDecisionTest(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn("COMMAND GATE", result.stderr)
 
+    def test_command_hook_allows_non_antigravity_when_pending_file_does_not_match_recorded_write_path(self):
+        script = Path(__file__).resolve().parent.parent / "command.py"
+        for client in ("claude", "codex", "cursor", "gemini", "codebuddy"):
+            with self.subTest(client=client), tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as cwd:
+                session_id = f"session-path-mismatch-{client}"
+                recorded_file = (Path(cwd) / "scratch" / "Tmp.kt").resolve()
+                state_file = _state_file(home, cwd, session_id)
+                state_file.parent.mkdir(parents=True, exist_ok=True)
+                state_file.write_text(
+                    json.dumps(
+                        {
+                            "sessionWriteSeen": True,
+                            "sessionWriteFiles": [str(recorded_file)],
+                            "lastWriteTimeMs": 4102444800000,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                _write_fake_jugg_cli(
+                    home,
+                    total=1,
+                    files=["app/src/main/java/com/example/Old.kt"],
+                )
+                payload = {
+                    "session": {"id": session_id},
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "./gradlew :app:assembleDebug"},
+                }
+                result = subprocess.run(
+                    [sys.executable, str(script), "--client", client],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                    cwd=cwd,
+                    env=_hook_env(home),
+                    check=False,
+                )
+
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("", result.stderr)
+                if client == "cursor":
+                    self.assertEqual({}, json.loads(result.stdout))
+                else:
+                    self.assertEqual("", result.stdout.strip())
+
+    def test_command_hook_allows_when_recorded_write_is_outside_project(self):
+        script = Path(__file__).resolve().parent.parent / "command.py"
+        session_id = "session-cmd-outside-project"
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project_dir:
+            with tempfile.TemporaryDirectory() as outside_dir:
+                outside_file = (Path(outside_dir) / "Outside.kt").resolve()
+                state_file = _state_file(home, project_dir, session_id)
+                state_file.parent.mkdir(parents=True, exist_ok=True)
+                state_file.write_text(
+                    json.dumps(
+                        {
+                            "sessionWriteSeen": True,
+                            "sessionWriteFiles": [str(outside_file)],
+                            "lastWriteTimeMs": 4102444800000,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                _write_fake_jugg_cli(
+                    home,
+                    total=1,
+                    files=["app/src/main/java/com/example/Old.kt"],
+                )
+                payload = {
+                    "session": {"id": session_id},
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "./gradlew :app:assembleDebug"},
+                }
+                result = subprocess.run(
+                    [sys.executable, str(script), "--client", "claude"],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                    cwd=project_dir,
+                    env=_hook_env(home),
+                    check=False,
+                )
+
+        self.assertEqual(0, result.returncode)
+        self.assertEqual("", result.stderr)
+
     def test_edit_hook_ignores_gemini_write_file_for_docs(self):
         script = Path(__file__).resolve().parent.parent / "edit.py"
         session_id = "s-gemini-docs-write"
@@ -1972,11 +2251,12 @@ class HookReminderDecisionTest(unittest.TestCase):
                 check=False,
             )
             state = json.loads(_state_file(home, cwd, session_id).read_text(encoding="utf-8"))
+            expected = str((Path(cwd) / "app/src/main/java/com/example/myapplication/HookEdit.kt").resolve(strict=False))
 
         self.assertEqual(0, result.returncode)
         self.assertTrue(state.get("sessionWriteSeen"))
         self.assertIsInstance(state.get("lastWriteTimeMs"), int)
-        self.assertEqual(["HookEdit.kt"], state.get(SESSION_WRITE_FILE_NAMES_KEY))
+        self.assertEqual([expected], state.get(SESSION_WRITE_FILES_KEY))
 
 
 if __name__ == "__main__":

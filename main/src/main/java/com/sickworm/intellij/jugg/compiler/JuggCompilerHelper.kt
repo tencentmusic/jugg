@@ -264,7 +264,7 @@ class JuggCompilerHelper(
         uiHandler: CompileUiHandler,
         isOnlyFetchResult: Boolean = false,
     ): GradleCompileResult {
-        compileContextManager.ensureInitProjectInfo()
+        compileContextManager.ensureInitProjectInfoIfAvailable()
         val effectiveOptions = withLibraryTestApkHistory(options)
         GradleWrapperRepairer(logger).repairIfNeeded(
             pathManager.projectDir,
@@ -332,7 +332,7 @@ class JuggCompilerHelper(
         if (options.buildTarget != BuildTarget.ANDROID_TEST) {
             return options
         }
-        val projectInfo = compileContextManager.getProjectInfo()
+        val projectInfo = compileContextManager.getProjectInfoOrNull() ?: return options
         val buildVariant = inferLibraryTestApkHistoryBuildVariant(options, projectInfo.modules)
             ?: return options
         val requestedTasks = options.requestedGradleTasks()

@@ -776,9 +776,10 @@ class JuggManager @TestOnly constructor(
     }
 
     fun applyFileSelection(candidates: List<ChangedFile>, selectedPaths: Set<String>): Boolean =
-        taskRunnerManager.runProjectWriteLocked("Update selected files") {
+        // Invoked synchronously on Swing EDT from non-modal FileChangeManagerDialog; never block on the project lock.
+        taskRunnerManager.tryRunProjectWriteLocked("Update selected files") {
             if (juggConfigurationRunner.isCompiling || deployStateManager.isInitializingIncrementalCompile) {
-                return@runProjectWriteLocked false
+                return@tryRunProjectWriteLocked false
             }
             val managedPaths = candidates.map { it.file.absolutePath }.toSet()
             val discardedCompiledInput = deployFileManager.getCompiledFiles().any {
@@ -794,7 +795,7 @@ class JuggManager @TestOnly constructor(
             dependencyChangeManager.onUpdateChangedBuildFiles(deployFileManager.getUndeployedFiles()
                 .filter { it.type == CompileFile.Type.BuildFile }.map { it.file })
             true
-        }
+        } ?: false
 
     fun refreshFileChanges(): Boolean = taskRunnerManager.runProjectWriteLocked("Update selected files") {
         val success = gitFileChangesDetector.refreshFileChanges()

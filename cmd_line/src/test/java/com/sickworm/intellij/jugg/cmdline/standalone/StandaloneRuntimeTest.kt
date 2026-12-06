@@ -8,6 +8,8 @@ import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcRequest
 import com.sickworm.intellij.jugg.ai.mcp.McpProjectInfo
 import com.sickworm.intellij.jugg.ai.mcp.McpToolCallResult
 import com.sickworm.intellij.jugg.ai.mcp.McpToolsListResult
+import com.sickworm.intellij.jugg.compiler.BuildTarget
+import com.sickworm.intellij.jugg.compiler.isWindows
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
@@ -18,6 +20,8 @@ import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import com.sickworm.intellij.jugg.runtime.PluginInfoReader
+import com.sickworm.intellij.jugg.server.protocols.ModuleCustomConfig
+import com.sickworm.intellij.jugg.server.protocols.ProjectCustomConfig
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.ide.bean.SyncMode
 import com.sickworm.intellij.jugg.logger.JuggLogger
@@ -180,6 +184,83 @@ class StandaloneRuntimeTest {
         val configuration = CliRunConfigurationStore(pathManager).loadCurrent()
         assertEquals("app", configuration?.moduleName)
         assertEquals("./gradlew :app:assembleDebug", configuration?.compileCommand)
+    }
+
+    @Test
+    fun `standalone full build invokes gradle when run configuration exists without gradle project info`() {
+        val projectDir = temporaryFolder.newFolder("handoff-missing-model")
+        val pathManager = JuggPathManager(projectDir)
+        val marker = projectDir.resolve("gradle_invoked.txt")
+        val wrapper = if (isWindows) {
+            projectDir.resolve("gradlew.bat").writeText(
+                "@echo off\r\necho invoked > \"${marker.absolutePath}\"\r\nexit /b 1\r\n"
+            )
+            "gradlew.bat"
+        } else {
+            projectDir.resolve("gradlew").apply {
+                writeText("#!/bin/sh\nprintf '%s\\n' \"\$*\" > \"${marker.absolutePath}\"\nexit 1\n")
+                setExecutable(true)
+            }
+            "./gradlew"
+        }
+        val configuration = CliRunConfigurationGenerator.generateForModuleIdentity(
+            modulePath = "app",
+            moduleName = "app",
+            variant = "debug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+        ).copy(compileCommand = "$wrapper :app:assembleDebug")
+        CliRunConfigurationStore(pathManager).apply {
+            save(configuration)
+            select(configuration.id)
+        }
+        pathManager.configDir.mkdirs()
+        pathManager.configDir.resolve("custom_config.json").writeText(
+            com.google.gson.Gson().toJson(
+                ProjectCustomConfig(
+                    servers = null,
+                    buildFileList = emptyList(),
+                    buildFileRules = emptyList(),
+                    dontFilterIgnoredFileRules = emptyList(),
+                    moduleCustomConfigs = listOf(
+                        ModuleCustomConfig(
+                            moduleStdPath = "app",
+                            customClasspath = listOf("libs/extra.jar"),
+                            customSyncFilePath = emptyList(),
+                            isDoNotIgnored = false,
+                        ),
+                    ),
+                    customCompilers = emptyList(),
+                    embeddedApksSearchRules = emptyList(),
+                )
+            )
+        )
+        assertFalse(pathManager.gradleProjectInfoFile.exists())
+        registry = StandaloneProjectRegistry(RuntimeInfo("standalone", "4.0", "java-11", "build-1"))
+        val runtime = registry!!.initialize(projectDir)
+
+        val appResult = runtime.juggConfigurationRunner.runFirstConfiguration(
+            isRpcMode = true,
+            isSkipDeploy = true,
+            isAlwaysRestartApp = false,
+        )
+
+        assertTrue(marker.exists(), "Expected APP full build to invoke Gradle instead of crashing with: ${appResult.errorMessage}")
+        assertEquals(true, appResult.runResult?.isGradleCompile)
+        assertFalse(appResult.errorMessage.orEmpty().contains("Project model is unavailable"))
+
+        marker.delete()
+        val androidTestResult = runtime.juggConfigurationRunner.runFirstConfigurationWithSpec(
+            isRpcMode = true,
+            isSkipDeploy = true,
+            isAlwaysRestartApp = false,
+            androidTestRunSpec = null,
+            buildTargetOverride = BuildTarget.ANDROID_TEST,
+            targetDeviceSerial = null,
+        )
+
+        assertTrue(marker.exists(), "Expected ANDROID_TEST full build to invoke Gradle instead of crashing with: ${androidTestResult.errorMessage}")
+        assertEquals(true, androidTestResult.runResult?.isGradleCompile)
+        assertFalse(androidTestResult.errorMessage.orEmpty().contains("Project model is unavailable"))
     }
 
     @Test
@@ -409,9 +490,8 @@ class StandaloneRuntimeTest {
         registry = StandaloneProjectRegistry(RuntimeInfo("standalone", "4.0", "java-11", "build-1")).apply {
             initialize(projectA)
         }
-        val apkInfoFile = File(JuggPathManager(projectB).compileContextDbDir, "apks/apks.json")
-        apkInfoFile.parentFile.mkdirs()
-        apkInfoFile.writeText("{")
+        val runtimeLockFile = JuggPathManager(projectB).runtimeLockFile
+        assertTrue(runtimeLockFile.mkdirs())
 
         val failure = runCatching { registry!!.initialize(projectB) }.exceptionOrNull()
 
@@ -419,7 +499,7 @@ class StandaloneRuntimeTest {
         assertFailsWith<IllegalAccessException> {
             JuggLogger.getInstance(projectB.canonicalPath, "StandaloneRuntimeTest")
         }
-        apkInfoFile.delete()
+        assertTrue(runtimeLockFile.delete())
         assertEquals(projectB.canonicalPath, registry!!.initialize(projectB).projectDir)
     }
 
@@ -449,6 +529,25 @@ class StandaloneRuntimeTest {
 
         com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor().set("isEnableDirectOverlayDeploy", "true")
         assertTrue(environment.isDirectOverlayEnabled)
+    }
+
+    @Test
+    fun `standalone deploy environment reports no relaunch activity issues on Android 15 and newer`() {
+        val logger = Logger.getInstance("StandaloneRuntimeTest")
+        val environment = StandaloneDeployEnvironment(
+            org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java),
+            logger,
+            "adb",
+        )
+
+        listOf(34, 35, 36).forEach { apiLevel ->
+            val adb = org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.IDeviceAdb::class.java)
+            org.mockito.Mockito.`when`(adb.api).thenReturn(apiLevel)
+            assertFalse(
+                environment.hasRelaunchActivityIssues(adb, logger),
+                "Expected Quail standalone deployer not to report pre-Meerkat relaunch activity issues on API $apiLevel",
+            )
+        }
     }
 
     private fun call(toolName: String, arguments: Map<String, Any?> = emptyMap()): McpToolCallResult {

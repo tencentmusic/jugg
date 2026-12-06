@@ -91,6 +91,20 @@ class DeviceSelectionResolverTest {
         )
     }
 
+    @Test
+    fun testResolveReturnsNoDeviceWhenSelectedDevicesThrows() {
+        val online = device("device-2")
+        val manager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(manager.getSelectedDevices())
+            .thenThrow(IllegalStateException("Selected device dev-offline is not online."))
+        Mockito.`when`(manager.getConnectedDevices()).thenReturn(listOf(online))
+
+        val result = DeviceSelectionResolver().resolve(manager)
+
+        assertTrue(result is DeviceSelectionResult.NoDevice)
+        assertTrue((result as DeviceSelectionResult.NoDevice).messageDetail.contains("dev-offline"))
+    }
+
     private fun device(serial: String, isOnline: Boolean = true): IDevice {
         return Mockito.mock(IDevice::class.java).also {
             Mockito.`when`(it.serialNumber).thenReturn(serial)
