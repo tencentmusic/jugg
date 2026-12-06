@@ -13,6 +13,7 @@ import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
 import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
+import com.sickworm.intellij.jugg.ai.mcp.McpErrorCode
 import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
 import com.sickworm.intellij.jugg.platform.IPlatformApi
 import com.sickworm.intellij.jugg.platform.PlatformApi
@@ -120,6 +121,22 @@ class RestartAppMcpToolActionTest {
         Assert.assertEquals(McpToolStatus.ERROR, result.status)
         Assert.assertTrue(result.message.contains(runtime.compileLatestLogPath))
         Assert.assertFalse(result.message.contains("build/jugg/log"))
+    }
+
+    @Test
+    fun testRestartReturnsNoDeviceWhenTargetDevicesThrows() {
+        val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(deployTargetManager.getTargetDevices(null))
+            .thenThrow(IllegalStateException("Selected device dev-offline is not online."))
+
+        val result = RestartAppMcpToolAction().execute(
+            mapOf("projectDir" to "/tmp/test"),
+            runtimeWithManager(deployTargetManager),
+        )
+
+        Assert.assertEquals(McpToolStatus.ERROR, result.status)
+        Assert.assertEquals(McpErrorCode.NO_DEVICE, result.errorCode)
+        Assert.assertTrue(result.message.contains("dev-offline"))
     }
 
     private fun runtimeWithMocks(

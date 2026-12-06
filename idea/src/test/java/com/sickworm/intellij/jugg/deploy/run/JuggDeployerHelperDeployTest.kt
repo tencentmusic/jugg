@@ -375,8 +375,78 @@ class JuggDeployerHelperDeployTest {
     }
 
     @Test
+    fun `deploy should use request-scoped device when selected devices are empty`() {
+        val device = device(apiLevel = 30)
+        Mockito.`when`(device.isOnline).thenReturn(true)
+        Mockito.`when`(device.serialNumber).thenReturn("device-B")
+        val apkInfo = apkInfo("/tmp/jugg-deploy-test/app.apk")
+        val deployData = hotReloadDeployData(apkInfo, "ExplicitDeviceTarget")
+        val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(deployTargetManager.hasDevice).thenReturn(false)
+        Mockito.`when`(deployTargetManager.getSelectedDevices())
+            .thenThrow(IllegalStateException("Selected device device-A is not online."))
+        Mockito.`when`(deployTargetManager.getApks()).thenReturn(listOf(apkInfo))
+
+        val deployStateManager = Mockito.mock(DeployStateManager::class.java)
+        Mockito.`when`(deployStateManager.updateDeployState())
+            .thenThrow(IllegalStateException("Selected device device-A is not online."))
+        Mockito.`when`(deployStateManager.updateDeployState(device)).thenReturn(JuggDeployState.READY)
+        Mockito.`when`(deployStateManager.getDeployState(device)).thenReturn(JuggDeployState.READY)
+
+        val deployFileManager = Mockito.mock(DeployFileManager::class.java)
+        Mockito.`when`(deployFileManager.getStagingFiles()).thenReturn(emptyList())
+        val dependencyChangeManager = Mockito.mock(IDependencyChangeManager::class.java)
+        Mockito.`when`(dependencyChangeManager.getRemovedLibraryFiles()).thenReturn(emptyList())
+        val deployRunTaskExecutor = object : IJuggDeployRunTaskExecutor {
+            override fun execute(request: JuggDeployRunTaskRequest): LaunchResult {
+                return LaunchResult(true, 0, null, emptyMap())
+            }
+        }
+
+        val result = createHelper(
+            deployTargetManager = deployTargetManager,
+            deployStateManager = deployStateManager,
+            deployFileManager = deployFileManager,
+            dependencyChangeManager = dependencyChangeManager,
+            deployRunTaskExecutor = deployRunTaskExecutor,
+        ).deploy(
+            DeployOptions(
+                device = device,
+                isLastDevice = true,
+                isInstall = false,
+                retryDeployData = deployData,
+            ),
+        )
+
+        assertTrue(result.failedReason, result.isSuccess)
+        Mockito.verify(deployStateManager).updateDeployState(device)
+        Mockito.verify(deployStateManager, Mockito.never()).updateDeployState()
+    }
+
+    @Test
+    fun `deploy should fail when request-scoped device is offline even if another device is selected`() {
+        val device = device(apiLevel = 30)
+        Mockito.`when`(device.isOnline).thenReturn(false)
+        val apkInfo = apkInfo("/tmp/jugg-deploy-test/app.apk")
+        val deployTargetManager = readyTargetManager(apkInfo)
+        val deployStateManager = readyStateManager(device)
+        Mockito.`when`(deployStateManager.updateDeployState(device)).thenReturn(JuggDeployState.READY)
+
+        val result = createHelper(
+            deployTargetManager = deployTargetManager,
+            deployStateManager = deployStateManager,
+        ).deploy(
+            DeployOptions(device = device, isLastDevice = true, isInstall = false),
+        )
+
+        assertFalse(result.isSuccess)
+        assertEquals("no device connected", result.failedReason)
+    }
+
+    @Test
     fun `deploy should fail when warm up requested but device is not deploy ready`() {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
         Mockito.`when`(deployTargetManager.hasDevice).thenReturn(true)
 
@@ -386,7 +456,7 @@ class JuggDeployerHelperDeployTest {
             IdeDeployState.ok,
         )
         val deployStateManager = Mockito.mock(DeployStateManager::class.java)
-        Mockito.`when`(deployStateManager.updateDeployState()).thenReturn(notReady)
+        Mockito.`when`(deployStateManager.updateDeployState(device)).thenReturn(notReady)
         Mockito.`when`(deployStateManager.getDeployState(device)).thenReturn(notReady)
 
         val helper = createHelper(
@@ -404,6 +474,7 @@ class JuggDeployerHelperDeployTest {
     @Test
     fun `deploy should recover when device is ready deploy but project switched this run`() {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val androidVersion = Mockito.mock(AndroidVersion::class.java)
         Mockito.`when`(androidVersion.apiLevel).thenReturn(30)
         Mockito.`when`(device.version).thenReturn(androidVersion)
@@ -412,7 +483,7 @@ class JuggDeployerHelperDeployTest {
         Mockito.`when`(deployTargetManager.getApks()).thenReturn(listOf(apkInfo("/tmp/jugg-deploy-test/app.apk")))
 
         val deployStateManager = Mockito.mock(DeployStateManager::class.java)
-        Mockito.`when`(deployStateManager.updateDeployState()).thenReturn(JuggDeployState.READY)
+        Mockito.`when`(deployStateManager.updateDeployState(device)).thenReturn(JuggDeployState.READY)
         Mockito.`when`(deployStateManager.getDeployState(device)).thenReturn(JuggDeployState.READY)
 
         val deployFileManager = Mockito.mock(DeployFileManager::class.java)
@@ -530,6 +601,7 @@ class JuggDeployerHelperDeployTest {
     @Test
     fun `deploy should pass pending hot reload deployData to retry when runTask throws instrumentation failed`() {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val apkInfo = apkInfo("/tmp/jugg-deploy-test/app.apk")
         val hotReloadDeployData = hotReloadDeployData(apkInfo, "WeMusicApplicationLike")
 
@@ -539,7 +611,7 @@ class JuggDeployerHelperDeployTest {
 
         val deployState = JuggDeployState.READY
         val deployStateManager = Mockito.mock(DeployStateManager::class.java)
-        Mockito.`when`(deployStateManager.updateDeployState()).thenReturn(deployState)
+        Mockito.`when`(deployStateManager.updateDeployState(device)).thenReturn(deployState)
         Mockito.`when`(deployStateManager.getDeployState(device)).thenReturn(deployState)
 
         val deployFileManager = Mockito.mock(DeployFileManager::class.java)
@@ -602,6 +674,7 @@ class JuggDeployerHelperDeployTest {
     @Test
     fun `deploy should commit state when androidTest fails after successful deploy`() {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val androidVersion = Mockito.mock(AndroidVersion::class.java)
         Mockito.`when`(androidVersion.apiLevel).thenReturn(30)
         Mockito.`when`(device.version).thenReturn(androidVersion)
@@ -615,7 +688,7 @@ class JuggDeployerHelperDeployTest {
 
         val deployState = JuggDeployState.READY
         val deployStateManager = Mockito.mock(DeployStateManager::class.java)
-        Mockito.`when`(deployStateManager.updateDeployState()).thenReturn(deployState)
+        Mockito.`when`(deployStateManager.updateDeployState(device)).thenReturn(deployState)
         Mockito.`when`(deployStateManager.getDeployState(device)).thenReturn(deployState)
 
         val deployFileManager = Mockito.mock(DeployFileManager::class.java)
@@ -751,6 +824,70 @@ class JuggDeployerHelperDeployTest {
             failFirstReplay = true)
     }
 
+    @Test
+    fun `history clean reinstall skips clearAppData and clears flag when app is not installed`() {
+        val device = device(apiLevel = 30)
+        val apk = apkInfo("/tmp/jugg-deploy-test/app.apk")
+        val targets = readyTargetManager(apk)
+        Mockito.`when`(targets.getPackageName()).thenReturn(apk.applicationId)
+        Mockito.`when`(targets.isAppInstalled(device)).thenReturn(false)
+        val notReady = JuggDeployState(
+            JuggDeployState.State.READY_INCREMENTAL_COMPILE,
+            "App not installed",
+            IdeDeployState(IdeDeployState.State.NO_DEPLOYABLE_APP, "App not installed"),
+        )
+        val stateManager = Mockito.mock(DeployStateManager::class.java).also {
+            Mockito.`when`(it.updateDeployState(device)).thenReturn(notReady)
+            Mockito.`when`(it.getDeployState(device)).thenReturn(notReady)
+        }
+        val historyManager = object : IDeployHistoryManager by com.sickworm.intellij.jugg.deploy.run.deployflow.DeployFlowTestHistoryManager() {
+            override var lastDeployOverlayIds: Map<String, String> = mapOf(apk.applicationId to "cleanAndReinstall")
+            override var isCleanAndReinstall: Boolean
+                get() = lastDeployOverlayIds.any { it.value == "cleanAndReinstall" }
+                set(value) {
+                    require(value) { "isCleanAndReinstall can only be set to true" }
+                    lastDeployOverlayIds = lastDeployOverlayIds.mapValues { "cleanAndReinstall" }
+                }
+        }
+        val files = Mockito.mock(DeployFileManager::class.java)
+        Mockito.`when`(files.getDeployData(Mockito.anyBoolean(), Mockito.anyBoolean()))
+            .thenReturn(hotReloadDeployData(apk, "HistoryCleanReinstallUninstalledTarget"))
+        val dependencies = Mockito.mock(IDependencyChangeManager::class.java)
+        Mockito.`when`(dependencies.getRemovedLibraryFiles()).thenReturn(emptyList())
+        val adb = Mockito.mock(IDeviceAdb::class.java)
+        whenever(adb.execAdbShellScript(any())).thenReturn("")
+        val environment = Mockito.spy(TestDeployEnvironment(adb = adb, isDirectOverlayEnabled = true))
+        Mockito.doThrow(IllegalStateException("Standalone clear app data failed for ${apk.applicationId}: Failed"))
+            .`when`(environment).clearAppData(eq(device), eq(apk.applicationId), any())
+        val steps = mutableListOf<String>()
+        val executor = object : IJuggDeployRunTaskExecutor {
+            override fun execute(request: JuggDeployRunTaskRequest): LaunchResult {
+                steps.add(when {
+                    request.data.isInstall -> "install"
+                    request.data.isRecoverReplayAfterReinstall -> "replay"
+                    else -> "unexpected deploy"
+                })
+                return LaunchResult(true, 0, null, mapOf(apk.applicationId to "fresh-overlay"))
+            }
+        }
+
+        val result = createHelper(
+            deployTargetManager = targets,
+            deployStateManager = stateManager,
+            deployFileManager = files,
+            dependencyChangeManager = dependencies,
+            deployHistoryManager = historyManager,
+            environment = environment,
+            deployRunTaskExecutor = executor,
+        ).deploy(DeployOptions(device = device, isLastDevice = true, isInstall = false, isCleanReinstall = false))
+
+        assertTrue(result.failedReason, result.isSuccess)
+        assertEquals(listOf("install", "replay"), steps)
+        assertFalse(historyManager.isCleanAndReinstall)
+        assertEquals(mapOf(apk.applicationId to "fresh-overlay"), historyManager.lastDeployOverlayIds)
+        Mockito.verify(environment, Mockito.never()).clearAppData(any(), any(), any())
+    }
+
     private fun assertCleanReinstall(
         isInstall: Boolean, expectedTasks: List<String>, failFirstReplay: Boolean = false,
     ) {
@@ -806,6 +943,7 @@ class JuggDeployerHelperDeployTest {
         val version = Mockito.mock(AndroidVersion::class.java)
         Mockito.`when`(version.apiLevel).thenReturn(apiLevel)
         Mockito.`when`(device.version).thenReturn(version)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         return device
     }
 
@@ -819,6 +957,7 @@ class JuggDeployerHelperDeployTest {
     private fun readyStateManager(device: IDevice): DeployStateManager {
         return Mockito.mock(DeployStateManager::class.java).also {
             Mockito.`when`(it.updateDeployState()).thenReturn(JuggDeployState.READY)
+            Mockito.`when`(it.updateDeployState(device)).thenReturn(JuggDeployState.READY)
             Mockito.`when`(it.getDeployState(device)).thenReturn(JuggDeployState.READY)
         }
     }

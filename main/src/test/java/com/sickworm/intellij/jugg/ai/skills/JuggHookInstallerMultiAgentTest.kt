@@ -703,6 +703,270 @@ class JuggHookInstallerMultiAgentTest {
         }
     }
 
+    @Test
+    fun installForClients_shouldPreserveUnrelatedSkillsHooksAcrossAllConfigStyles() {
+        val userHome = Files.createTempDirectory("jugg-home-hooks-preserve-unrelated").toFile()
+
+        val claudeSettings = File(userHome, ".claude/settings.json").also { it.parentFile.mkdirs() }
+        val unrelatedLint = "python3 /Users/me/my-other-tool/skills/hooks/lint.py"
+        val unrelatedCheck = "bash /opt/company/skills/hooks/check.sh"
+        val unrelatedSameBasename = """python3 "/Users/alice/other-tool/skills/hooks/start.py""""
+        val unrelatedWildcardClaude = """python3 "/Users/alice/.claude/skills/hooks/lint.py""""
+        val unrelatedAudit = """bash "/Users/alice/team/skills/hooks/audit.sh""""
+        val relocatedWildcardClaude = """python3 "/Volumes/SSD/old_jugg/skills/hooks/command.py" --client claude"""
+        val relocatedBashClaude = """python3 "/Volumes/SSD/jugg_data/skills/hooks/command.py" --client claude"""
+        val legacyWindowsClaude = """python3 C:\Users\Admin\.jugg\skills\hooks\command.py --client claude"""
+        claudeSettings.writeText(
+            """
+            {
+              "hooks": {
+                "UserPromptSubmit": [
+                  {
+                    "hooks": [
+                      {"type": "command", "command": "${unrelatedLint.asJsonStringValue()}"},
+                      {"type": "command", "command": "${unrelatedCheck.asJsonStringValue()}"},
+                      {"type": "command", "command": "${unrelatedSameBasename.asJsonStringValue()}"}
+                    ]
+                  }
+                ],
+                "PreToolUse": [
+                  {
+                    "matcher": "*",
+                    "hooks": [
+                      {"type": "command", "command": "${unrelatedWildcardClaude.asJsonStringValue()}"},
+                      {"type": "command", "command": "${relocatedWildcardClaude.asJsonStringValue()}"}
+                    ]
+                  },
+                  {
+                    "matcher": "Bash",
+                    "hooks": [
+                      {"type": "command", "command": "${unrelatedAudit.asJsonStringValue()}"},
+                      {"type": "command", "command": "${relocatedBashClaude.asJsonStringValue()}"},
+                      {"type": "command", "command": "${legacyWindowsClaude.asJsonStringValue()}"}
+                    ]
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+
+        val cursorHooks = File(userHome, ".cursor/hooks.json").also { it.parentFile.mkdirs() }
+        val unrelatedCursorStart = """python3 "/Users/alice/.cursor/skills/hooks/lint.py""""
+        val activeRootStartNoClient = """python3 "${JuggGlobalPathManager.hooksDir.path.replace('\\', '/')}/start.py""""
+        val unrelatedCursorWildcard = """bash "/Users/alice/team/skills/hooks/audit.sh""""
+        val relocatedCursorWildcard = """python3 "/Volumes/SSD/jugg_data/skills/hooks/edit.py" --client cursor"""
+        val unrelatedCursorOtherClient = "python3 /Users/me/my-other-tool/skills/hooks/edit.py --client othertool"
+        val relocatedWindowsCursorEdit = """python3 "D:\custom_storage\skills\hooks\edit.py" --client cursor"""
+        cursorHooks.writeText(
+            """
+            {
+              "hooks": {
+                "beforeSubmitPrompt": [
+                  {"command": "${unrelatedCursorStart.asJsonStringValue()}", "matcher": "*"},
+                  {"command": "${activeRootStartNoClient.asJsonStringValue()}", "matcher": "*"}
+                ],
+                "afterFileEdit": [
+                  {"command": "${unrelatedCursorWildcard.asJsonStringValue()}", "matcher": "*"},
+                  {"command": "${relocatedCursorWildcard.asJsonStringValue()}", "matcher": "*"},
+                  {"command": "${unrelatedCursorOtherClient.asJsonStringValue()}", "matcher": "Write"},
+                  {"command": "${relocatedWindowsCursorEdit.asJsonStringValue()}", "matcher": "Write"}
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+
+        val antigravityHooks = File(userHome, ".gemini/config/hooks.json").also { it.parentFile.mkdirs() }
+        val unrelatedAntigravityStop = """python3 "/Users/alice/.gemini/skills/hooks/notify.py""""
+        val relocatedAntigravityStop = """python3 "/Volumes/SSD/jugg_data/skills/hooks/stop.py" --client antigravity"""
+        val unrelatedAntigravityCmd = """bash "/opt/company/skills/hooks/check.sh""""
+        val relocatedAntigravityCmd = """python3 "/Volumes/SSD/jugg_data/skills/hooks/command.py" --client antigravity"""
+        antigravityHooks.writeText(
+            """
+            {
+              "jugg-android-dev-loop": {
+                "Stop": [
+                  {"type": "command", "command": "${unrelatedAntigravityStop.asJsonStringValue()}"},
+                  {"type": "command", "command": "${relocatedAntigravityStop.asJsonStringValue()}"}
+                ],
+                "PreToolUse": [
+                  {
+                    "matcher": "run_command",
+                    "hooks": [
+                      {"type": "command", "command": "${unrelatedAntigravityCmd.asJsonStringValue()}"},
+                      {"type": "command", "command": "${relocatedAntigravityCmd.asJsonStringValue()}"}
+                    ]
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+
+        val summary = JuggHookInstaller.installForClients(
+            clients = setOf(InstallClient.CLAUDE, InstallClient.CURSOR, InstallClient.GEMINI),
+            userHome = userHome,
+            logger = logger,
+            pythonCommand = pythonCommand,
+        )
+
+        assertTrue(summary.isAllSuccess)
+
+        val claudeCommands = collectNestedCommands(claudeSettings, "UserPromptSubmit", null)
+        assertTrue(unrelatedLint in claudeCommands)
+        assertTrue(unrelatedCheck in claudeCommands)
+        assertTrue(unrelatedSameBasename in claudeCommands)
+        assertNestedHookCommands(
+            settingsFile = claudeSettings,
+            startEventName = "UserPromptSubmit",
+            stopEventName = "Stop",
+            startCommandSuffix = hookScript("start.py"),
+            stopCommandSuffix = hookScript("stop.py"),
+            clientArgument = "claude",
+        )
+
+        val claudeWildcardCommands = collectNestedCommands(claudeSettings, "PreToolUse", "*")
+        assertTrue(unrelatedWildcardClaude in claudeWildcardCommands)
+        assertFalse(relocatedWildcardClaude in claudeWildcardCommands)
+
+        val claudeBashCommands = collectNestedCommands(claudeSettings, "PreToolUse", "Bash")
+        assertTrue(unrelatedAudit in claudeBashCommands)
+        assertFalse(relocatedBashClaude in claudeBashCommands)
+        assertFalse(legacyWindowsClaude in claudeBashCommands)
+        assertEquals(
+            1,
+            countNestedCommandsContaining(
+                settingsFile = claudeSettings,
+                eventName = "PreToolUse",
+                matcher = "Bash",
+                commandText = hookScript("command.py"),
+            ),
+        )
+
+        val cursorStartCommands = collectFlatCommands(cursorHooks, "beforeSubmitPrompt", "*")
+        assertTrue(unrelatedCursorStart in cursorStartCommands)
+        assertFalse(activeRootStartNoClient in cursorStartCommands)
+        assertEquals(1, cursorStartCommands.count { it.normalizeHookCommandText().contains(hookScript("start.py").normalizeHookCommandText()) })
+
+        val cursorWildcardEditCommands = collectFlatCommands(cursorHooks, "afterFileEdit", "*")
+        assertTrue(unrelatedCursorWildcard in cursorWildcardEditCommands)
+        assertFalse(relocatedCursorWildcard in cursorWildcardEditCommands)
+
+        val cursorWriteEditCommands = collectFlatCommands(cursorHooks, "afterFileEdit", "Write")
+        assertTrue(unrelatedCursorOtherClient in cursorWriteEditCommands)
+        assertFalse(relocatedWindowsCursorEdit in cursorWriteEditCommands)
+        assertEquals(1, cursorWriteEditCommands.count { it.normalizeHookCommandText().contains(hookScript("edit.py").normalizeHookCommandText()) })
+
+        val antigravityStopCommands = collectNamedCommands(antigravityHooks, "Stop", null)
+        assertTrue(unrelatedAntigravityStop in antigravityStopCommands)
+        assertFalse(relocatedAntigravityStop in antigravityStopCommands)
+        assertNamedHookCommand(
+            settingsFile = antigravityHooks,
+            eventName = "Stop",
+            matcher = null,
+            commandSuffix = hookScript("stop.py"),
+            clientArgument = "antigravity",
+        )
+
+        val antigravityRunCommands = collectNamedCommands(antigravityHooks, "PreToolUse", "run_command")
+        assertTrue(unrelatedAntigravityCmd in antigravityRunCommands)
+        assertFalse(relocatedAntigravityCmd in antigravityRunCommands)
+        assertNamedHookCommand(
+            settingsFile = antigravityHooks,
+            eventName = "PreToolUse",
+            matcher = "run_command",
+            commandSuffix = hookScript("command.py"),
+            clientArgument = "antigravity",
+        )
+    }
+
+    @Test
+    fun relocateManagedPaths_shouldPreserveUnrelatedSkillsHooksWhileUpdatingOldRoot() {
+        val userHome = Files.createTempDirectory("jugg-home-hooks-relocate-unrelated").toFile()
+        val oldRoot = File(userHome, "old-storage").also { it.mkdirs() }
+        val newRoot = File(userHome, "new-storage").also { it.mkdirs() }
+        val claudeSettings = File(userHome, ".claude/settings.json").also { it.parentFile.mkdirs() }
+        val oldJuggCommand = """python3 "${oldRoot.path.replace('\\', '/')}/skills/hooks/start.py" --client claude"""
+        val unrelatedCommand = "python3 /Users/me/my-other-tool/skills/hooks/lint.py"
+        claudeSettings.writeText(
+            """
+            {
+              "hooks": {
+                "UserPromptSubmit": [
+                  {
+                    "hooks": [
+                      {"type": "command", "command": "${oldJuggCommand.asJsonStringValue()}"},
+                      {"type": "command", "command": "${unrelatedCommand.asJsonStringValue()}"}
+                    ]
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+
+        JuggHookInstaller.relocateManagedPaths(oldRoot, newRoot, userHome)
+
+        val commands = collectNestedCommands(claudeSettings, "UserPromptSubmit", null)
+        assertTrue(unrelatedCommand in commands)
+        val expectedNewPath = File(newRoot.canonicalFile, "skills/hooks/start.py").path.replace('\\', '/')
+        assertTrue(commands.any { it.contains(expectedNewPath) && it.endsWith("--client claude") })
+        assertFalse(commands.any { it.contains(oldRoot.path.replace('\\', '/')) })
+    }
+
+    private fun collectNestedCommands(settingsFile: File, eventName: String, matcher: String?): List<String> {
+        val root = JsonParser.parseString(settingsFile.readText()).asJsonObject
+        val eventArray = root.getAsJsonObject("hooks").getAsJsonArray(eventName)
+        val result = mutableListOf<String>()
+        for (item in eventArray) {
+            if (!item.isJsonObject) continue
+            val itemObj = item.asJsonObject
+            val itemMatcher = itemObj.get("matcher")?.takeIf { !it.isJsonNull }?.asString
+            if (matcher != itemMatcher) continue
+            val hooks = itemObj.getAsJsonArray("hooks") ?: continue
+            for (hook in hooks) {
+                if (!hook.isJsonObject) continue
+                hook.asJsonObject.get("command")?.asString?.let { result.add(it) }
+            }
+        }
+        return result
+    }
+
+    private fun collectFlatCommands(settingsFile: File, eventName: String, matcher: String?): List<String> {
+        val root = JsonParser.parseString(settingsFile.readText()).asJsonObject
+        val eventArray = root.getAsJsonObject("hooks").getAsJsonArray(eventName)
+        val result = mutableListOf<String>()
+        for (item in eventArray) {
+            if (!item.isJsonObject) continue
+            val itemObj = item.asJsonObject
+            val itemMatcher = itemObj.get("matcher")?.takeIf { !it.isJsonNull }?.asString
+            if (matcher != itemMatcher) continue
+            itemObj.get("command")?.asString?.let { result.add(it) }
+        }
+        return result
+    }
+
+    private fun collectNamedCommands(settingsFile: File, eventName: String, matcher: String?): List<String> {
+        val root = JsonParser.parseString(settingsFile.readText()).asJsonObject
+        val eventArray = root.getAsJsonObject("jugg-android-dev-loop").getAsJsonArray(eventName)
+        val result = mutableListOf<String>()
+        for (item in eventArray) {
+            if (!item.isJsonObject) continue
+            val itemObj = item.asJsonObject
+            if (matcher == null) {
+                itemObj.get("command")?.asString?.let { result.add(it) }
+            } else if (itemObj.get("matcher")?.asString == matcher) {
+                val hooks = itemObj.getAsJsonArray("hooks") ?: continue
+                for (hook in hooks) {
+                    if (!hook.isJsonObject) continue
+                    hook.asJsonObject.get("command")?.asString?.let { result.add(it) }
+                }
+            }
+        }
+        return result
+    }
+
     private fun hookScript(name: String): String = JuggGlobalPathManager.rootDir.resolve("skills/hooks/$name").path
 
     private fun assertNestedHookCommands(

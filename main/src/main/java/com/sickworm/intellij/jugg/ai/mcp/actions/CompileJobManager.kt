@@ -134,8 +134,7 @@ object CompileJobManager {
                     waitAppReadyIfSuccess(runtime, "deploy", initialResult, targetDeviceSerial)
                 }
                 if (!isSkipDeploy && result.status == "success") {
-                    val projectDir = runtime.projectDir
-                    if (projectDir.isNotBlank()) LastDeployTimestampRegistry.INSTANCE.recordNow(projectDir, targetDeviceSerial)
+                    recordDeployTimestamp(runtime, targetDeviceSerial)
                 }
                 result
             },
@@ -321,6 +320,26 @@ object CompileJobManager {
             message = waitResult.reason ?: "$toolName finished but app is not ready.",
             isDeploySuccess = false,
         )
+    }
+
+    private fun recordDeployTimestamp(runtime: IMcpRuntime, targetDeviceSerial: String?) {
+        val projectDir = runtime.projectDir
+        if (projectDir.isBlank()) {
+            return
+        }
+        val normalizedSerial = targetDeviceSerial?.trim()?.takeIf { it.isNotEmpty() }
+        LastDeployTimestampRegistry.INSTANCE.recordNow(projectDir, normalizedSerial)
+        if (normalizedSerial == null) {
+            // Update resolved per-device baselines too so wait-logs does not hit stale device-scoped entries.
+            runCatching { runtime.deployTargetManager.getTargetDevices(null) }
+                .getOrDefault(emptyList())
+                .forEach { device ->
+                    val serial: String? = device.serialNumber
+                    if (!serial.isNullOrBlank()) {
+                        LastDeployTimestampRegistry.INSTANCE.recordNow(projectDir, serial)
+                    }
+                }
+        }
     }
 
     fun buildPollSuggestionData(): Map<String, Any> {
