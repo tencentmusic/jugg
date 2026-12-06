@@ -89,20 +89,30 @@ class RemoteGradleCompileClient(
     private var cancelCtrlCAttempts = 0
     private var lastCancelCtrlCAtMs = Long.MIN_VALUE
     private var isTerminalOutputLoggingEnabled = true
+    private var isForwardingTerminalOutput = true
+    private var allowInteractiveAuth = true
     private var windowsRsyncRuntime: WindowsRsyncRuntime? = null
 
     override fun login(juggGradleCompileOptions: JuggGradleCompileOptions) {
         isTerminalOutputLoggingEnabled = true
-        login(juggGradleCompileOptions, resetCanceled = true, connectTimeoutMs = null)
+        isForwardingTerminalOutput = true
+        login(
+            juggGradleCompileOptions,
+            resetCanceled = true,
+            connectTimeoutMs = null,
+            allowInteractiveAuth = true,
+        )
     }
 
     private fun login(
         juggGradleCompileOptions: JuggGradleCompileOptions,
         resetCanceled: Boolean,
         connectTimeoutMs: Int?,
+        allowInteractiveAuth: Boolean,
     ) {
         logger.debug("[Jugg] remote login starts with fresh shell, reuse disabled")
         dispose()
+        this.allowInteractiveAuth = allowInteractiveAuth
         juggGradleCompileOptions.resolvedRemoteSyncPath = null
         if (resetCanceled) {
             isCanceled = false
@@ -126,9 +136,14 @@ class RemoteGradleCompileClient(
             keyPathList = keyPathList.distinct().toMutableList()
         }
 
-        // if key path is empty and password is empty, show dialog to input password
+        // if key path is empty and password is empty, show dialog to input password when interactive auth is allowed
         if (keyPathList.isEmpty() && finalPasswordOrKey.isEmpty()) {
             throwIfCanceled()
+            if (!allowInteractiveAuth) {
+                throw JuggException.loginToRemoteFailed(
+                    "Non-interactive remote authentication requires a configured SSH password or key."
+                )
+            }
             finalPasswordOrKey = showDialogAndGetPasswordOrKey(extraTips = "and keys not found in .ssh")
             throwIfCanceled()
         }
@@ -160,7 +175,7 @@ class RemoteGradleCompileClient(
             doLogin(juggGradleCompileOptions, keyPathList, finalPasswordOrKey, connectTimeoutMs)
         } catch (e: Exception) {
             if (isCanceled) throw e
-            if (keyPathList.isNotEmpty() && finalPasswordOrKey.isEmpty()) {
+            if (keyPathList.isNotEmpty() && finalPasswordOrKey.isEmpty() && allowInteractiveAuth) {
                 // use ssh key failed and password is empty, show dialog to input password
                 throwIfCanceled()
                 finalPasswordOrKey = showDialogAndGetPasswordOrKey(extraTips = "and login is failed")
@@ -228,7 +243,9 @@ class RemoteGradleCompileClient(
         }.forEach {
             jsch.addIdentitySafe(it)
         }
-        JSch.setLogger(JschLogger())
+        if (isTerminalOutputLoggingEnabled) {
+            JSch.setLogger(JschLogger())
+        }
         val session = jsch.getSession(
             juggGradleCompileOptions.remoteSshUser,
             juggGradleCompileOptions.remoteSshIp,
@@ -278,9 +295,16 @@ class RemoteGradleCompileClient(
      * Executes one user-provided command in the configured remote project directory.
      * The caller owns this client's lifecycle and may cancel it through [cancelAction].
      */
-    fun executeRemoteCommand(juggGradleCompileOptions: JuggGradleCompileOptions, command: String): Int {
+    fun executeRemoteCommand(
+        juggGradleCompileOptions: JuggGradleCompileOptions,
+        command: String,
+        allowInteractiveAuth: Boolean = true,
+        connectTimeoutMs: Int = REMOTE_COMMAND_CONNECT_TIMEOUT_MS,
+    ): Int {
         require(command.isNotBlank()) { "Remote command must not be blank." }
         isTerminalOutputLoggingEnabled = false
+        // Suppress JSch handshake and shell-bootstrap noise; forward only RemoteUserCommand output.
+        isForwardingTerminalOutput = false
         if (isCanceled) {
             return IGradleCompileClient.Error.ERROR_CANCELED
         }
@@ -288,7 +312,8 @@ class RemoteGradleCompileClient(
             login(
                 juggGradleCompileOptions,
                 resetCanceled = false,
-                connectTimeoutMs = REMOTE_COMMAND_CONNECT_TIMEOUT_MS,
+                connectTimeoutMs = connectTimeoutMs,
+                allowInteractiveAuth = allowInteractiveAuth,
             )
             checkLoginOnStart()
         } catch (e: Throwable) {
@@ -301,7 +326,12 @@ class RemoteGradleCompileClient(
             return IGradleCompileClient.Error.ERROR_CANCELED
         }
         val remoteCommand = RemoteUserCommand(options.remoteProjectPath, command.trim())
-        return invoke(remoteCommand, noOutputTimeoutMs = null)
+        isForwardingTerminalOutput = true
+        return try {
+            invoke(remoteCommand, noOutputTimeoutMs = null)
+        } finally {
+            isForwardingTerminalOutput = false
+        }
     }
 
     private fun openShellChannel() {
@@ -465,6 +495,9 @@ class RemoteGradleCompileClient(
                             if (interruptCode == IGradleCompileClient.Error.ERROR_NEED_LOGIN_IFT_USER ||
                                 interruptCode == IGradleCompileClient.Error.ERROR_NEED_LOGIN_IFT_PASSWORD) {
                                 lastInterruptCode = interruptCode
+                                if (!allowInteractiveAuth) {
+                                    return PollShellInputResult(isMatched = false, isNoOutputTimeout = false)
+                                }
                                 val content = "iFt ${rawBuffer.toString().replace(":", "")}"
                                 val output = PlatformApi.showUserAndPasswordInputDialog(
                                     content,
@@ -1277,7 +1310,9 @@ class RemoteGradleCompileClient(
     }
 
     private fun printToStream(line: String) {
-        terminalOutputListener.onOutput(line)
+        if (isForwardingTerminalOutput) {
+            terminalOutputListener.onOutput(line)
+        }
         if (isTerminalOutputLoggingEnabled) {
             logger.debug(line)
         }
@@ -1302,7 +1337,9 @@ class RemoteGradleCompileClient(
     }
 
     override fun dispose() {
-        JSch.setLogger(null)
+        if (isTerminalOutputLoggingEnabled) {
+            JSch.setLogger(null)
+        }
         closeRemoteConnection()
         cmdExecutor.release()
     }
@@ -1376,7 +1413,7 @@ class RemoteGradleCompileClient(
         /** Timeout for commands that produce no shell output at all after being sent. */
         private const val NO_OUTPUT_TIMEOUT_MS = 90_000L
 
-        private const val REMOTE_COMMAND_CONNECT_TIMEOUT_MS = 30_000
+        internal const val REMOTE_COMMAND_CONNECT_TIMEOUT_MS = 30_000
 
         private const val CANCEL_CTRL_C_MAX_ATTEMPTS = 5
         private const val CANCEL_CTRL_C_INTERVAL_MS = 1_000L

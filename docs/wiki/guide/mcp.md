@@ -52,7 +52,7 @@ Protocol success does not mean business success. The client must read `structure
 | Runtime | `restart`, `wait-logs`, `activity-stack` |
 | Devices | `devices` |
 | UI | `layout-dump`, `view-locate`, `view-inspect`, `tap` |
-| Remote diagnostics | `ssh-info` |
+| Remote diagnostics | `remote-command` |
 | Status | `status` |
 
 `layout-verify` and `figma-layout-verify` are not currently public tools unless they are registered in the public tool list later.

@@ -23,7 +23,7 @@ This section covers the automation entry points used by Agents to drive Jugg in 
 | [Runtime and devices](./cli-runtime-device.md) | Inspect status, connected devices, the Activity stack, and runtime logs | `status`, `devices`, `activity-stack`, `wait-logs` |
 | [UI automation](./ui-automation.md) | Inspect, locate, tap, and read runtime UI state | `layout-dump`, `view-locate`, `view-inspect`, `tap` |
 | [UI layout evidence](./layout-verify.md) | Build layout evidence from UI dumps and view inspection without relying on an unregistered batch verification tool | Public UI evidence flow |
-| [Remote diagnosis](./remote-diagnosis.md) | Request SSH diagnostic information for remote build or device problems | `ssh-info` and the Agent escalation flow |
+| [Remote diagnosis](./remote-diagnosis.md) | Run one user-authorized non-interactive command in the remote project directory without exposing SSH credentials | `remote-command` and the Agent escalation flow |
 | [MCP for Agents](./mcp.md) | Let an Agent call Jugg capabilities inside the IDE plugin directly through an MCP client | Jugg MCP endpoint and registered actions |
 
 For exact MCP tool names, arguments, and output fields, see [MCP tools](../../reference/mcp-tools.md) in the reference section.

@@ -4,10 +4,13 @@ import com.intellij.execution.ProgramRunnerUtil
 import com.intellij.execution.RunManager
 import com.intellij.execution.configurations.RunConfigurationBase
 import com.intellij.execution.executors.DefaultRunExecutor
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Computable
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
+import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
 import com.sickworm.intellij.jugg.deploy.run.ExportIncrementalApkHelper
 import com.sickworm.intellij.jugg.ide.JuggConfigurationType
 import com.sickworm.intellij.jugg.ide.JuggRunConfiguration
@@ -15,10 +18,16 @@ import com.sickworm.intellij.jugg.ide.JuggRunConfigurationOptions
 import com.sickworm.intellij.jugg.ide.bean.ConfirmResult
 import com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
+import com.sickworm.intellij.jugg.ide.logic.findJuggRunConfiguration
 import com.sickworm.intellij.jugg.ide.ui.CommonConfirmDialog
 import com.sickworm.intellij.jugg.ide.ui.JuggControlPanelController
 import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
+import com.sickworm.intellij.jugg.gradle.compile.RemoteCommandExecutor
+import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
+import com.sickworm.intellij.jugg.ide.logic.toCompileOptions
+import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -31,7 +40,11 @@ class IdeaForceGradleCompileHelper(
     private val compileContextManager: CompileContextManager,
     private val logger: Logger,
     private val userActions: JuggControlPanelController? = null,
+    private val pathManager: JuggPathManager? = null,
+    private val deployHistoryManager: IDeployHistoryManager? = null,
 ) : ForceGradleCompileHelper() {
+
+    private val remoteCommandExecutor = RemoteCommandExecutor(logger)
 
     override fun executeGradleCompile(
         autoConfirm: Boolean,
@@ -181,60 +194,73 @@ class IdeaForceGradleCompileHelper(
     }
 
     override fun resolveExecutionType(): String {
-        val options = resolveJuggRunConfigurationOptions() ?: return "local"
-        return if (options.isRemoteCompile) "remote" else "local"
+        val isRemote = readRunManagerSafely {
+            resolveJuggRunConfigurationOptions()?.isRemoteCompile == true
+        }
+        return if (isRemote) "remote" else "local"
     }
 
-    override fun requestRemoteSshInfo(
-        requestedBy: String,
-        reason: String,
-    ): RemoteSshInfoResult {
-        val options = resolveJuggRunConfigurationOptions()
-        if (options == null) {
-            return RemoteSshInfoResult(
-                approved = false,
-                message = "request_remote_ssh_info failed. Reason: Jugg run configuration not found.",
+    override fun resolveRemoteCommandTarget(): RemoteCommandTargetResolution {
+        val snapshot = snapshotRemoteCompileOptions()
+        if (snapshot.errorMessage != null) {
+            return RemoteCommandTargetResolution(
+                available = false,
+                errorMessage = snapshot.errorMessage,
             )
         }
-        if (!options.isRemoteCompile) {
-            return RemoteSshInfoResult(
-                approved = false,
-                message = "request_remote_ssh_info failed. Reason: current run configuration is not remote compile.",
+        return remoteCommandExecutor.resolveTarget(snapshot.options)
+    }
+
+    override fun executeRemoteCommand(
+        command: String,
+        timeoutSeconds: Int,
+    ): RemoteCommandExecutionResult {
+        val snapshot = snapshotRemoteCompileOptions()
+        if (snapshot.errorMessage != null) {
+            return RemoteCommandExecutionResult(
+                exitCode = -1,
+                timedOut = false,
+                target = "",
+                remoteProjectPath = "",
+                errorMessage = snapshot.errorMessage,
             )
         }
-        val confirmContent = buildString {
-            append("<html>Allow exposing remote SSH login info?<br/>")
-            append("Requester: ").append(requestedBy).append("<br/>")
-            append("Reason: ").append(reason).append("<br/>")
-            append("Target: ").append(options.remoteSshUser).append("@").append(options.remoteSshIp)
-                .append(":").append(options.remoteSshPort).append("</html>")
+        return remoteCommandExecutor.execute(snapshot.options, command, timeoutSeconds)
+    }
+
+    private data class RemoteCompileOptionsSnapshot(
+        val options: JuggGradleCompileOptions? = null,
+        val errorMessage: String? = null,
+    )
+
+    private fun snapshotRemoteCompileOptions(): RemoteCompileOptionsSnapshot {
+        val fullBuildInfo = deployHistoryManager?.getFullBuildInfo()
+        return readRunManagerSafely {
+            val state = resolveJuggRunConfigurationOptions(fullBuildInfo)
+                ?: return@readRunManagerSafely RemoteCompileOptionsSnapshot(
+                    errorMessage = "Jugg run configuration not found",
+                )
+            if (!state.isRemoteCompile) {
+                return@readRunManagerSafely RemoteCompileOptionsSnapshot(
+                    errorMessage = "current run configuration is not remote compile",
+                )
+            }
+            val effectivePathManager = pathManager
+                ?: project.basePath?.let { JuggPathManager(File(it)) }
+                ?: return@readRunManagerSafely RemoteCompileOptionsSnapshot(
+                    errorMessage = "project path is unavailable",
+                )
+            try {
+                RemoteCompileOptionsSnapshot(options = state.toCompileOptions(effectivePathManager))
+            } catch (e: Exception) {
+                logger.warn("Failed to prepare remote command configuration", e)
+                val safeReason = RemoteCommandExecutor.redactSecret(
+                    e.message ?: "failed to prepare remote configuration",
+                    state.remoteSshPassword.orEmpty(),
+                )
+                RemoteCompileOptionsSnapshot(errorMessage = safeReason)
+            }
         }
-        val confirmed = CommonConfirmDialog.showAndGetResult(
-            title = "Confirm remote SSH info access",
-            content = confirmContent,
-            okButtonText = "Allow",
-            cancelButtonText = "Deny",
-        )
-        userActions?.recordUserAction(
-            action = if (confirmed) "confirmed" else "canceled",
-            title = "Confirm remote SSH info access",
-            status = if (confirmed) JuggEvent.Status.SUCCEEDED else JuggEvent.Status.CANCELED,
-        )
-        if (!confirmed) {
-            return RemoteSshInfoResult(
-                approved = false,
-                message = "request_remote_ssh_info failed. Reason: IDE confirmation denied by user.",
-            )
-        }
-        return RemoteSshInfoResult(
-            approved = true,
-            message = "request_remote_ssh_info executed successfully.",
-            user = options.remoteSshUser,
-            ip = options.remoteSshIp,
-            port = options.remoteSshPort,
-            password = options.remoteSshPassword,
-            sshLoginCommand = "ssh ${options.remoteSshUser}@${options.remoteSshIp} -p ${options.remoteSshPort}",
-        )
     }
 
     private fun tryRunFirstConfiguration(juggConfigurationRunner: IJuggConfigurationRunner, logger: Logger) {
@@ -247,17 +273,32 @@ class IdeaForceGradleCompileHelper(
         }
     }
 
-    private fun resolveJuggRunConfigurationOptions(): JuggRunConfigurationOptions? {
-        val selected = RunManager.getInstance(project).selectedConfiguration?.configuration
-        if (selected is JuggRunConfiguration) {
-            return selected.state
+    private fun resolveJuggRunConfigurationOptions(
+        fullBuildInfo: com.sickworm.intellij.jugg.deploy.FullBuildInfo? = deployHistoryManager?.getFullBuildInfo(),
+    ): JuggRunConfigurationOptions? {
+        val runManager = RunManager.getInstance(project)
+        val selected = runManager.selectedConfiguration
+        val candidates = runManager.getConfigurationSettingsList(JuggConfigurationType::class.java)
+        val matched = findJuggRunConfiguration(
+            selectedSettings = selected,
+            candidateSettings = candidates,
+            fullBuildInfo = fullBuildInfo,
+            buildTargetOverride = null,
+        )?.first?.configuration
+        if (matched is JuggRunConfiguration) {
+            return matched.state
         }
-        val currentRunConfigurationList = RunManager.getInstance(project)
-            .getConfigurationSettingsList(JuggConfigurationType::class.java)
         @Suppress("UNCHECKED_CAST")
-        val runConfiguration = (currentRunConfigurationList.firstOrNull()?.configuration
-                as? RunConfigurationBase<JuggRunConfigurationOptions>)
-        return runConfiguration?.state
+        val fallback = (candidates.firstOrNull()?.configuration as? RunConfigurationBase<JuggRunConfigurationOptions>)
+        return fallback?.state
+    }
+
+    private fun <T> readRunManagerSafely(action: () -> T): T {
+        val application = ApplicationManager.getApplication()
+        if (application == null || application.isDispatchThread || application.isReadAccessAllowed) {
+            return action()
+        }
+        return application.runReadAction(Computable { action() })
     }
 
     private fun toExecutionResult(runResult: RunResult, detail: String): GradleCompileExecutionResult {

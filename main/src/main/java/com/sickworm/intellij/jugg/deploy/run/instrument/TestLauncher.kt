@@ -4,7 +4,7 @@ import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.apk.ApkInfo
 import com.sickworm.intellij.jugg.deploy.AdbCmdHelper
-import com.sickworm.intellij.jugg.deploy.IdeaDeviceAdb
+import com.sickworm.intellij.jugg.deploy.IDeviceAdb
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestDeviceInfo
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestResultModel
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
@@ -28,17 +28,24 @@ class TestLauncher(
     private val testEventSinkFactory: (String, Boolean) -> ((InstrumentationEvent) -> Unit)? = { _, _ -> null },
     private val cancelSignal: () -> Boolean,
     private val logger: Logger,
-    private val deviceDisplayName: (IDevice, IdeaDeviceAdb) -> String = { device, adb ->
+    private val adbFactory: (IDevice, Logger) -> IDeviceAdb,
+    private val deviceDisplayName: (IDevice, IDeviceAdb) -> String = { device, adb ->
         val api = safeApiLevel(adb)
         withApiLevel(adb.displayName.orEmpty().ifBlank { device.serialNumber }, api)
     },
     private val resultModel: AndroidTestResultModel = AndroidTestResultModel(),
     private val printAggregatedResult: Boolean = devices.size > 1,
-    private val logcatSource: TestLogcatSource = AdbTestLogcatSource(),
+    private val logcatSource: TestLogcatSource = AdbTestLogcatSource(adbFactory),
     private val methodLogPidProvider: ((IDevice, ApkInfo, Logger) -> Set<Int>?)? =
-        if (logcatSource is AdbTestLogcatSource) ::resolveMethodLogPids else null,
+        if (logcatSource is AdbTestLogcatSource) { device, apk, log ->
+            resolveMethodLogPids(device, apk, log, adbFactory)
+        } else {
+            null
+        },
     private val logcatSinceTimeProvider: (IDevice, Logger) -> String =
-        if (logcatSource is AdbTestLogcatSource) ::resolveDeviceLogcatSinceTime else { _, _ ->
+        if (logcatSource is AdbTestLogcatSource) { device, log ->
+            resolveDeviceLogcatSinceTime(device, log, adbFactory)
+        } else { _, _ ->
             formatLogcatSinceTime(System.currentTimeMillis())
         },
     private val logcatDrainMillis: Long = if (logcatSource is AdbTestLogcatSource) 200 else 0,
@@ -50,7 +57,7 @@ class TestLauncher(
         lineConsumer: (String) -> Unit,
         isCanceled: () -> Boolean,
     ) -> Int = { device, runSpec, runTestApk, lineConsumer, isCanceled ->
-        AdbCmdHelper(IdeaDeviceAdb(device, logger), logger)
+        AdbCmdHelper(adbFactory(device, logger), logger)
             .runInstrumentation(runSpec, runTestApk, lineConsumer, isCanceled)
     },
 ) {
@@ -63,7 +70,7 @@ class TestLauncher(
         var anyFailure = false
 
         devices.forEach { device ->
-            val adb = IdeaDeviceAdb(device, logger)
+            val adb = adbFactory(device, logger)
             val deviceName = deviceDisplayName(device, adb)
             val api = safeApiLevel(adb)
             resultModel.startDevice(AndroidTestDeviceInfo(adb.serial, deviceName, api.takeIf { it > 0 }))
@@ -209,7 +216,9 @@ interface TestLogcatSource {
     ): AutoCloseable
 }
 
-private class AdbTestLogcatSource : TestLogcatSource {
+private class AdbTestLogcatSource(
+    private val adbFactory: (IDevice, Logger) -> IDeviceAdb,
+) : TestLogcatSource {
     override fun start(
         device: IDevice,
         logger: Logger,
@@ -219,7 +228,7 @@ private class AdbTestLogcatSource : TestLogcatSource {
     ): AutoCloseable {
         val closed = AtomicBoolean(false)
         val thread = Thread({
-            IdeaDeviceAdb(device, logger).execAdbShellCmdStreaming(
+            adbFactory(device, logger).execAdbShellCmdStreaming(
                 "logcat -T \"$sinceTime\" -v threadtime",
                 lineConsumer,
             ) { closed.get() || cancelSignal() }
@@ -237,17 +246,21 @@ private fun withApiLevel(name: String, api: Int): String {
     return if (api > 0 && !name.contains("API ")) "$name API $api" else name
 }
 
-private fun safeApiLevel(adb: IdeaDeviceAdb): Int {
+private fun safeApiLevel(adb: IDeviceAdb): Int {
     return runCatching { adb.api }.getOrDefault(-1)
 }
 
 internal fun formatLogcatSinceTime(epochMillis: Long): String =
     SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date(epochMillis))
 
-private fun resolveDeviceLogcatSinceTime(device: IDevice, logger: Logger): String {
+private fun resolveDeviceLogcatSinceTime(
+    device: IDevice,
+    logger: Logger,
+    adbFactory: (IDevice, Logger) -> IDeviceAdb,
+): String {
     val fallback = formatLogcatSinceTime(System.currentTimeMillis())
     return runCatching {
-        val deviceTime = IdeaDeviceAdb(device, logger)
+        val deviceTime = adbFactory(device, logger)
             .execAdbShellCmd("date '+%m-%d %H:%M:%S.000'")
             .lineSequence()
             .firstOrNull()
@@ -261,8 +274,13 @@ private fun resolveDeviceLogcatSinceTime(device: IDevice, logger: Logger): Strin
     }.getOrDefault(fallback)
 }
 
-private fun resolveMethodLogPids(device: IDevice, testApk: ApkInfo, logger: Logger): Set<Int>? {
-    val adb = IdeaDeviceAdb(device, logger)
+private fun resolveMethodLogPids(
+    device: IDevice,
+    testApk: ApkInfo,
+    logger: Logger,
+    adbFactory: (IDevice, Logger) -> IDeviceAdb,
+): Set<Int>? {
+    val adb = adbFactory(device, logger)
     return runCatching {
         methodLogPackages(testApk).flatMap { packageName ->
             parsePidList(adb.execAdbShellCmd("pidof $packageName")).ifEmpty {

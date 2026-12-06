@@ -14,7 +14,6 @@ import com.sickworm.intellij.jugg.deploy.IDeviceAdb
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
-import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
@@ -314,10 +313,6 @@ class ForceGradleCompileMcpToolActionTest {
                 }
 
                 override fun resolveExecutionType(): String = "local"
-
-                override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult {
-                    return RemoteSshInfoResult(approved = false, message = "not used in this test")
-                }
             }
 
             override val juggConfigurationRunner: IJuggConfigurationRunner = object : IJuggConfigurationRunner {

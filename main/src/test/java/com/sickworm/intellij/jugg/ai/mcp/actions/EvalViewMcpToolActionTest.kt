@@ -6,7 +6,6 @@ import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
-import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
 import com.sickworm.intellij.jugg.deploy.IDeviceAdb
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
@@ -300,10 +299,6 @@ class EvalViewMcpToolActionTest {
                 }
 
                 override fun resolveExecutionType(): String = "local"
-
-                override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult {
-                    throw UnsupportedOperationException("not used")
-                }
             }
             override val juggConfigurationRunner: IJuggConfigurationRunner = FakeJuggConfigurationRunner()
 

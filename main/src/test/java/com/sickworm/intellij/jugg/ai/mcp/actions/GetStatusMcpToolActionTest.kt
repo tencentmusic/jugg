@@ -6,7 +6,6 @@ import com.sickworm.intellij.jugg.compiler.CompileFile
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
 import com.sickworm.intellij.jugg.compiler.BuildTarget
-import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.DeployHistoryData
 import com.sickworm.intellij.jugg.deploy.FullBuildInfo
@@ -672,8 +671,6 @@ class GetStatusMcpToolActionTest {
                 override fun executeGradleCompileBlocking(autoConfirm: Boolean, useCleanAndReinstall: Boolean): GradleCompileExecutionResult =
                     throw UnsupportedOperationException("not used in this test")
                 override fun resolveExecutionType(): String = executionType
-                override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult =
-                    RemoteSshInfoResult(approved = false, message = "not used in this test")
             }
             override val juggConfigurationRunner: IJuggConfigurationRunner = object : IJuggConfigurationRunner {
                 override val isCompiling: Boolean = isCompiling

@@ -22,7 +22,7 @@ This page explains which tasks the CLI supports and when it is appropriate. For 
 | Run androidTest | Supported | Uses `instrument`; `--source-path` is required |
 | Inspect runtime status and device information | Supported | Uses `status`, `devices`, `activity-stack`, and `wait-logs` |
 | Inspect and interact with the UI | Supported | Uses `layout-dump`, `view-locate`, `view-inspect`, and `tap` |
-| Request remote diagnostic information | Supported | Uses `ssh-info` and requires explicit user consent |
+| Run a remote diagnostic command | Supported | Uses `remote-command` without exposing SSH credentials; requires explicit user authorization (`--confirm true`) |
 
 ## Invocation
 
@@ -53,7 +53,7 @@ CLI
 - **[Android Test](./cli-android-test.md)**: `instrument`
 - **[Runtime and devices](./cli-runtime-device.md)**: `status`, `devices`, `activity-stack`, `wait-logs`
 - **[UI automation](./ui-automation.md)**: `layout-dump`, `view-locate`, `view-inspect`, `tap`
-- **[Remote diagnosis](./remote-diagnosis.md)**: `ssh-info`
+- **[Remote diagnosis](./remote-diagnosis.md)**: `remote-command`
 
 For exact arguments and output fields, see [CLI command reference](../../reference/cli-commands.md) and [MCP tool reference](../../reference/mcp-tools.md).
 

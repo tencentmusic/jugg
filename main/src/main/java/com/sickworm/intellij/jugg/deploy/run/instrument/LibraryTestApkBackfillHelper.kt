@@ -1,35 +1,33 @@
 package com.sickworm.intellij.jugg.deploy.run.instrument
 
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.apk.ApkInfo
 import com.sickworm.intellij.jugg.apk.ApkInfoReader
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.compiler.JuggGradleCompileTask
+import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
 import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestTargetResolveException
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestTargetResolver
-import com.sickworm.intellij.jugg.deploy.instrument.LibraryTestApkBuildHistory
-import com.sickworm.intellij.jugg.deploy.instrument.LibraryTestApkBuildRecord
 import com.sickworm.intellij.jugg.deploy.instrument.LibraryTestApkBackfillPlan
 import com.sickworm.intellij.jugg.deploy.instrument.LibraryTestApkBackfillPlanner
-import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
+import com.sickworm.intellij.jugg.deploy.instrument.LibraryTestApkBuildHistory
+import com.sickworm.intellij.jugg.deploy.instrument.LibraryTestApkBuildRecord
 import com.sickworm.intellij.jugg.deploy.run.ILibraryTestApkBackfillHelper
+import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
 import com.sickworm.intellij.jugg.gradle.compile.IGradleCompileClient
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.bean.SyncMode
-import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
-import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
+import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import java.io.File
 
 /**
  * Builds and registers one missing self-targeting library Test APK for source-anchored instrumentation runs.
  */
 class LibraryTestApkBackfillHelper(
-    private val project: Project,
     private val pathManager: JuggPathManager,
     private val deployHistoryManager: IDeployHistoryManager,
     private val compileContextManager: CompileContextManager,

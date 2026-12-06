@@ -1,6 +1,6 @@
 ---
 name: jugg-android-dev-loop
-version: 1.0.52
+version: 1.0.53
 date: 2026-12-06
 description: >-
   Use when editing source files (Java/Kotlin/XML/layout/AndroidManifest/Gradle)
@@ -41,7 +41,7 @@ Collect mandatory variables before any action. For install-only requests, skip J
 | `hasAutoRunEntry` | `true` only when the user has **explicitly declared** the entry's fully-qualified method (e.g. `com.myapp.Test.run`) in the prompt or current context. See **§ Auto-Run Entry**. | Default `false`. Never infer from code search. |
 | `enabledAndroidTest` | Project status context. Reuse existing credible context first, e.g. a hook block's `Jugg status` plain key-value output. If absent, run `python3 {SKILL_DIR}/scripts/jugg.py --console=json status` and read `data.enabledAndroidTest`. | Default unknown. Do not assume. |
 
-The CLI resolves the Runtime that owns `projectDir` across IDEA and standalone MCP ports. Automatic selection prefers an IDEA Runtime that owns the project; only when no matching IDEA Runtime exists does it select an owning standalone Runtime or reuse a running standalone daemon. Use `--runtime idea|standalone` to override automatic selection. A command keeps its selected Runtime for its full lifetime, including compile status polling, and does not migrate when ownership changes. If no Runtime owns the project, the CLI automatically registers it in the reused standalone daemon on the first valid request; only the absence of any standalone daemon starts a new process, with launch attempts serialized globally. Standalone build commands create the current build profile on demand before compiling. Global `--serial` overrides IDEA selection or standalone `ANDROID_SERIAL` for one device-related request. Without it, compile/status/device listing do not require one device, deploy/test commands target all selected devices, restart restarts all selected devices, and single-device operations return `MULTIPLE_DEVICE`. Reports accept but ignore `--serial` and collect all target-device logs. Standalone supports build, deploy, clean reinstall, UI interaction and inspection, Activity stack, and log waiting. Check the connected Runtime's capabilities through `jugg version`. Debug attach, `instrument`, and `ssh-info` require IDEA. The local `stop` command stops all standalone projects without connecting to or starting a Runtime.
+The CLI resolves the Runtime that owns `projectDir` across IDEA and standalone MCP ports. Automatic selection prefers an IDEA Runtime that owns the project; only when no matching IDEA Runtime exists does it select an owning standalone Runtime or reuse a running standalone daemon. Use `--runtime idea|standalone` to override automatic selection. A command keeps its selected Runtime for its full lifetime, including compile status polling, and does not migrate when ownership changes. If no Runtime owns the project, the CLI automatically registers it in the reused standalone daemon on the first valid request; only the absence of any standalone daemon starts a new process, with launch attempts serialized globally. Standalone build commands create the current build profile on demand before compiling. Global `--serial` overrides IDEA selection or standalone `ANDROID_SERIAL` for one device-related request. Without it, compile/status/device listing do not require one device, deploy/test commands target all selected devices, restart restarts all selected devices, and single-device operations return `MULTIPLE_DEVICE`. Reports accept but ignore `--serial` and collect all target-device logs. Standalone supports all 21 public MCP tools and CLI commands, including build, deploy, clean reinstall, `instrument`, `remote-command`, UI interaction and inspection, Activity stack, and log waiting. Check the connected Runtime's capabilities through `jugg version`. Only Debug attach requires IDEA. The local `stop` command stops all standalone projects without connecting to or starting a Runtime.
 
 ---
 
@@ -163,5 +163,5 @@ Apply direct-fallback policy before the first build; otherwise, on compile/deplo
 1. Read error detail.
 2. Modify source and retry the selected command (`compile` or `deploy`) up to 3 times.
 3. If still failing → `gradle-build`.
-4. Call `ssh-info` (requires explicit user consent) when `gradle-build` is remote compile and still failing.
+4. When `gradle-build` is remote compile and still failing, use `remote-command --command <cmd> --reason <reason>` to inspect the remote project directory without exposing SSH credentials. **Never execute `remote-command` automatically**: first show the exact command and reason and ask the user for explicit authorization, and only re-run with `--confirm true` after the user explicitly approves.
 5. Still unclear → stop, ask user.

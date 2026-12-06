@@ -57,7 +57,7 @@ compile / deploy 失败
   -> 读取 detail 和日志
   -> 修正代码后重试原命令
   -> 多次失败仍无法恢复时使用 gradle-build
-  -> 远端构建仍失败且需要环境信息时申请 ssh-info
+  -> 远端构建仍失败且需要环境信息时，先征得用户明确批准再使用 remote-command --confirm true
 ```
 
 `clean-reinstall` 只用于确实需要清 App 数据的场景，不是普通部署失败的默认修复动作。

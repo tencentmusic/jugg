@@ -1,7 +1,6 @@
 package com.sickworm.intellij.jugg.deploy.run
 
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.apk.ApkFileUnit
 import com.sickworm.intellij.jugg.apk.ApkInfo
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
@@ -204,8 +203,6 @@ class LibraryTestApkBackfillHelperTest {
                 plan: LibraryTestApkBackfillPlan,
             ) -> Unit,
         ): LibraryTestApkBackfillHelper {
-            val project = mock(Project::class.java)
-            whenever(project.basePath).thenReturn(projectDir.path)
             val history = mock(IDeployHistoryManager::class.java)
             whenever(history.getFullBuildInfo()).thenReturn(FullBuildInfo("./gradlew :app:assembleDebug", com.sickworm.intellij.jugg.compiler.BuildTarget.APP, 0L))
             manager = mock(CompileContextManager::class.java)
@@ -213,7 +210,6 @@ class LibraryTestApkBackfillHelperTest {
                 JuggProjectInfo(mapOf(module.name to module), agpR8Classpath = null)
             )
             return LibraryTestApkBackfillHelper(
-                project = project,
                 pathManager = JuggPathManager(projectDir),
                 deployHistoryManager = history,
                 compileContextManager = manager,

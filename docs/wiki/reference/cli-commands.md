@@ -51,7 +51,7 @@ Camel-case global options such as `--projectDir` and `--ifCompiling` are normali
 | `tap` | Performs a tap, long-press, or swipe. |
 | `devices` | Lists connected devices. |
 | `activity-stack` | Shows the Activity stack. |
-| `ssh-info` | Requests remote SSH troubleshooting information. |
+| `remote-command` | Runs one non-interactive command in the remote project directory without exposing SSH credentials; requires explicit user authorization (`--confirm true`). |
 | `report` | Prepares a diagnostic bundle, uploads it after confirmation, and returns a Report ID. |
 | `wait-logs` | Waits for an app log marker, crash, or timeout. |
 
@@ -163,14 +163,14 @@ The `tap` mode priority is coordinate > percent > element. `swipe` supports only
 
 ```bash
 jugg wait-logs --marker "LoginSuccess" --tags Activity,Repository --timeout-ms 30000
-jugg ssh-info --reason "Need to inspect remote Gradle build output"
+jugg remote-command --command "ls -la build/outputs" --reason "Need to inspect remote Gradle build output" --confirm true
 jugg report
 ```
 
 | Command | Options | Description |
 |---|---|---|
 | `wait-logs` | `--marker`, `--tags`, `--timeout-ms` | Waits for a log marker, crash, or timeout. |
-| `ssh-info` | `--reason` | Remote troubleshooting entry point that requires explicit user consent. |
+| `remote-command` | `--command`, `--reason`, `--confirm`, `--timeout-seconds` | Runs one non-interactive command in the remote project directory without exposing SSH credentials; requires explicit user authorization before passing `--confirm true` (never auto-confirm). |
 | `report` | None | Shows the diagnostic bundle and uploads it after confirmation. A device serial does not filter report logs. |
 
 ## Related pages

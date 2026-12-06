@@ -40,7 +40,7 @@ tags:
 
 ## 公开工具
 
-Standalone 支持下表中的工具，其中 `instrument` 和 `ssh-info` 需要 Android Studio。使用 `tools/list` 查看当前连接的运行时提供哪些工具。
+Android Studio 和 Standalone 均支持下表中的全部 21 个公开工具，包括 `instrument` 和 `remote-command`（仅 Debug attach 需要 Android Studio）。使用 `tools/list` 查看当前连接的运行时提供哪些工具。
 
 | Tool | 主要参数 | 用途 |
 |---|---|---|
@@ -54,7 +54,7 @@ Standalone 支持下表中的工具，其中 `instrument` 和 `ssh-info` 需要 
 | `gradle-build` | `projectDir`、`waitAppReadyAfterSuccess` | 强制 Gradle 构建，并继续安装/启动。 |
 | `instrument` | `projectDir`、`sourcePath`、`class`、`method`、`runner`、`extras` | 从 androidTest 源文件锚点运行测试。 |
 | `get-compile-status` | `projectDir`、`jobId`、`waitTimeoutMs` | 查询异步编译任务状态。 |
-| `ssh-info` | `projectDir`、`reason`、`requestedBy` | 申请远端 SSH 排障信息。 |
+| `remote-command` | `projectDir`、`command`、`reason`、`confirm?`、`timeoutSeconds?` | 在不暴露 SSH 凭据的前提下，于配置的远端项目目录中执行单条非交互式 shell 命令；需要用户显式授权（`confirm=true`，严禁自动确认）。 |
 | `report-prepare` | `projectDir`、兼容参数 `serial` | 生成诊断包；忽略 serial 并收集全部目标设备日志。 |
 | `report-upload` | `projectDir`、`reportId`、`sha256` | 上传已确认且校验未变化的诊断包。 |
 | `devices` | `projectDir` | 列出设备并标记 selected。 |
@@ -66,7 +66,7 @@ Standalone 支持下表中的工具，其中 `instrument` 和 `ssh-info` 需要 
 | `status` | `projectDir`、`refreshChanges` | 查询部署状态和未编译文件摘要。 |
 | `wait-logs` | `projectDir`、`marker`、`tags`、`timeoutMs` | 等待 App 日志 marker、crash 或 timeout。 |
 
-`version`、`list-projects` 和 `settings` 不需要 `projectDir`。项目工具需要绝对项目路径。`settings` 在显式收到 `confirm=true` 前返回 `CONFIRMATION_REQUIRED` 和 Android Studio 的提示。
+`version`、`list-projects` 和 `settings` 不需要 `projectDir`。项目工具需要绝对项目路径。`settings`（受保护修改）和 `remote-command` 在显式获得用户批准并传入 `confirm=true` 前返回 `CONFIRMATION_REQUIRED`（`remote-command` 会在确认前拒绝本地项目，且严禁自动确认）。
 
 ## 多设备行为
 
@@ -143,6 +143,7 @@ interaction 在窗口外分支中保留首个节点，并以仅含 `jugg_details
 | `DEVICE_NOT_INTERACTIVE` | 设备息屏或非交互态。 |
 | `APP_NOT_FOREGROUND` | 目标 App 不在前台。 |
 | `UI_HIERARCHY_INCOMPLETE` | 当前窗口的 UI 层级采集不完整，无法断言目标元素不存在。 |
+| `CONFIRMATION_REQUIRED` | 重新使用 `confirm=true` 执行前必须先获得用户明确批准（例如受保护的 `settings` 修改或 `remote-command`）。 |
 | `INTERNAL_ERROR` | 内部错误。 |
 
 ## 未公开 Action

@@ -96,7 +96,7 @@ Help AI complete a task with minimal context:
 | `08_mcp_design.md` | MCP routing, validation, response shapes, Host capability boundary, and change checklist |
 | `08_mcp_layout_verify_design.md` | UI layout verification design: public tool boundary, evidence chain, unit conversion, and unregistered-action risks |
 | `08_mcp_ui_verify_checklist.md` | MCP UI verification checklist: page boundaries, expected/actual evidence, selectors, unit conversion, and reporting rules |
-| `08_mcp_tools_list.md` | Twenty registered MCP actions, Host capability limits, key call contracts and diagnostic errors; exact arguments come from the current Runtime's `tools/list` |
+| `08_mcp_tools_list.md` | Twenty-one registered MCP actions, Host capability limits, key call contracts and diagnostic errors; exact arguments come from the current Runtime's `tools/list` |
 | `08_cli_tools_list.md` | `jugg` CLI (MCP wrapper) subcommand parameters and behavior differences |
 | `08_mcp_figma_layout_verify_internals.md` | Internal figma-layout-verify algorithm: Figma JSON parsing, spacing/alignment relationship extraction, IoU element matching, and tolerance checks |
 | `09_plugin_runtime_debug.md` | Runtime investigation entry: evidence boundaries, counter-evidence gate, scene preservation, and first-hop routing from symptoms to topics |

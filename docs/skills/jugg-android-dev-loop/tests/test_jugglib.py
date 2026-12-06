@@ -1603,12 +1603,12 @@ class NormalizeArgsRoundTripTest(unittest.TestCase):
         from cmd.cmd_layout_dump import build_params as dump_build
         from cmd.cmd_view_locate import build_params as locate_build
         from cmd.cmd_view_inspect import build_params as inspect_build
-        from cmd.cmd_ssh_info import build_params as ssh_build
+        from cmd.cmd_remote_command import build_params as remote_command_build
         self.tap = tap_build
         self.dump = dump_build
         self.locate = locate_build
         self.inspect = inspect_build
-        self.ssh = ssh_build
+        self.remote_command = remote_command_build
 
     def _norm(self, args):
         return jugglib.normalize_args(args)
@@ -1667,6 +1667,16 @@ class NormalizeArgsRoundTripTest(unittest.TestCase):
         self.assertEqual(result["endX"], 300.0)
         self.assertEqual(result["endY"], 400.0)
 
+    def test_remote_command_kebab_timeout_seconds(self):
+        result = self.remote_command(self._norm([
+            "--command", "pwd",
+            "--reason", "inspect remote workspace",
+            "--timeout-seconds", "30",
+        ]))
+        self.assertEqual(result["command"], "pwd")
+        self.assertEqual(result["reason"], "inspect remote workspace")
+        self.assertEqual(result["timeoutSeconds"], 30)
+
     def test_dump_kebab_include_gone(self):
         result = self.dump(self._norm(["--include-gone"]))
         self.assertTrue(result["includeGone"])
@@ -1694,10 +1704,6 @@ class NormalizeArgsRoundTripTest(unittest.TestCase):
     def test_inspect_kebab_class_name(self):
         result = self.inspect(self._norm(["--text", "OK", "--class-name", "TextView", "getText()"]))
         self.assertEqual(result["target"]["className"], "TextView")
-
-    def test_ssh_reason(self):
-        result = self.ssh(self._norm(["--reason", "test"]))
-        self.assertEqual(result["reason"], "test")
 
 
 class CompileCallErrorDetailTest(unittest.TestCase):

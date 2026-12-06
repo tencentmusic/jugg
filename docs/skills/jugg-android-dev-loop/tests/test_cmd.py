@@ -313,19 +313,178 @@ class LayoutDumpBuildParamsTest(unittest.TestCase):
         self.assertTrue(result["allWindows"])
 
 
-class SshInfoBuildParamsTest(unittest.TestCase):
+class RemoteCommandBuildParamsTest(unittest.TestCase):
 
     def setUp(self):
-        from cmd.cmd_ssh_info import build_params
+        from cmd.cmd_remote_command import build_params
         self.build = build_params
 
-    def test_no_reason_fails(self):
+    def test_missing_command_or_reason_fails(self):
         with self.assertRaises(SystemExit):
             self.build([])
+        with self.assertRaises(SystemExit):
+            self.build(["--command", "ls -la"])
+        with self.assertRaises(SystemExit):
+            self.build(["--reason", "inspect workspace"])
 
-    def test_reason(self):
-        result = self.build(["--reason", "investigating crash"])
-        self.assertEqual(result["reason"], "investigating crash")
+    def test_command_and_reason(self):
+        result = self.build(["--command", "git status", "--reason", "investigating build"])
+        self.assertEqual(result, {"command": "git status", "reason": "investigating build"})
+
+    def test_cmd_alias_confirm_and_timeout(self):
+        result = self.build([
+            "--cmd", "ls -la",
+            "--reason", "inspect outputs",
+            "--confirm", "true",
+            "--timeoutSeconds", "45",
+        ])
+        self.assertEqual(result, {
+            "command": "ls -la",
+            "reason": "inspect outputs",
+            "confirm": True,
+            "timeoutSeconds": 45,
+        })
+
+    def test_invalid_confirm_or_timeout_fails(self):
+        with self.assertRaises(SystemExit):
+            self.build(["--command", "pwd", "--reason", "check", "--confirm", "yes"])
+        with self.assertRaises(SystemExit):
+            self.build(["--command", "pwd", "--reason", "check", "--timeoutSeconds", "abc"])
+
+    def test_confirmation_required_output_and_exit_code(self):
+        import io
+        from unittest import mock
+        import jugglib
+        from cmd.cmd_remote_command import cmd_remote_command
+
+        response = {
+            "result": {
+                "structuredContent": {
+                    "status": "ERROR",
+                    "errorCode": "CONFIRMATION_REQUIRED",
+                    "message": "remote-command requires explicit user authorization",
+                    "data": {
+                        "target": "dev@10.0.0.2:22",
+                        "remoteProjectPath": "/workspace/demo",
+                        "command": "git status",
+                        "reason": "inspect",
+                        "confirmation": {
+                            "title": "Confirm remote command execution",
+                            "message": "Approval required",
+                            "confirmLabel": "Run remote command",
+                            "cancelLabel": "Cancel",
+                        },
+                    },
+                    "artifacts": [],
+                }
+            }
+        }
+        stderr_buf = io.StringIO()
+        with mock.patch.object(jugglib, "json_mode", False), \
+             mock.patch.object(jugglib, "resolve_project_dir", return_value="/tmp/demo"), \
+             mock.patch.object(jugglib, "resolve_port", return_value=12320), \
+             mock.patch.object(jugglib, "raw_call", return_value=response), \
+             mock.patch("sys.stderr", stderr_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                cmd_remote_command(["--command", "git status", "--reason", "inspect"])
+        self.assertEqual(ctx.exception.code, 1)
+        err_text = stderr_buf.getvalue()
+        self.assertIn("Confirm remote command execution", err_text)
+        self.assertIn("dev@10.0.0.2:22", err_text)
+        self.assertIn("--confirm true", err_text)
+
+    def test_json_mode_ok_and_error_exit_codes(self):
+        import io
+        import json
+        from unittest import mock
+        import jugglib
+        from cmd.cmd_remote_command import cmd_remote_command
+
+        ok_resp = {
+            "result": {
+                "structuredContent": {
+                    "status": "OK",
+                    "message": "remote-command executed successfully (exit code 0).",
+                    "data": {"exitCode": 0, "target": "dev@10.0.0.2:22", "remoteProjectPath": "/workspace/demo"},
+                    "artifacts": [],
+                }
+            }
+        }
+        stdout_buf = io.StringIO()
+        with mock.patch.object(jugglib, "json_mode", True), \
+             mock.patch.object(jugglib, "resolve_project_dir", return_value="/tmp/demo"), \
+             mock.patch.object(jugglib, "resolve_port", return_value=12320), \
+             mock.patch.object(jugglib, "raw_call", return_value=ok_resp), \
+             mock.patch("sys.stdout", stdout_buf):
+            cmd_remote_command(["--command", "pwd", "--reason", "check", "--confirm", "true"])
+        parsed = json.loads(stdout_buf.getvalue())
+        self.assertEqual(parsed["status"], "OK")
+        self.assertEqual(parsed["data"]["exitCode"], 0)
+
+        err_resp = {
+            "result": {
+                "structuredContent": {
+                    "status": "ERROR",
+                    "errorCode": "CONFIRMATION_REQUIRED",
+                    "message": "approval needed",
+                    "data": {},
+                    "artifacts": [],
+                }
+            }
+        }
+        stdout_buf = io.StringIO()
+        with mock.patch.object(jugglib, "json_mode", True), \
+             mock.patch.object(jugglib, "resolve_project_dir", return_value="/tmp/demo"), \
+             mock.patch.object(jugglib, "resolve_port", return_value=12320), \
+             mock.patch.object(jugglib, "raw_call", return_value=err_resp), \
+             mock.patch("sys.stdout", stdout_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                cmd_remote_command(["--command", "pwd", "--reason", "check"])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(json.loads(stdout_buf.getvalue())["errorCode"], "CONFIRMATION_REQUIRED")
+
+    def test_http_timeout_exceeds_command_timeout_for_default_and_custom_values(self):
+        import io
+        from unittest import mock
+        import jugglib
+        from cmd.cmd_remote_command import cmd_remote_command
+
+        ok_resp = {
+            "result": {
+                "structuredContent": {
+                    "status": "OK",
+                    "message": "remote-command executed successfully (exit code 0).",
+                    "data": {"exitCode": 0},
+                    "artifacts": [],
+                }
+            }
+        }
+        with mock.patch.object(jugglib, "json_mode", True), \
+             mock.patch.object(jugglib, "resolve_project_dir", return_value="/tmp/demo"), \
+             mock.patch.object(jugglib, "resolve_port", return_value=12320), \
+             mock.patch.object(jugglib, "raw_call", return_value=ok_resp) as mock_raw, \
+             mock.patch("sys.stdout", io.StringIO()):
+            cmd_remote_command(["--command", "pwd", "--reason", "check", "--confirm", "true"])
+            self.assertEqual(mock_raw.call_args[1]["timeout"], 180)
+
+            cmd_remote_command([
+                "--command", "sleep 200",
+                "--reason", "long check",
+                "--confirm", "true",
+                "--timeout-seconds", "300",
+            ])
+            self.assertEqual(mock_raw.call_args[1]["timeout"], 360)
+
+        # Also verify raw_call propagates timeout to http_post for both registered and unregistered standalone projects.
+        jugglib.reset_runtime_selection()
+        jugglib._selected_project_dir = "/tmp/demo"
+        jugglib._selected_project_registered = False
+        with mock.patch.object(jugglib, "http_post", return_value=ok_resp) as mock_post:
+            jugglib.raw_call(12320, "remote-command", {"projectDir": "/tmp/demo"}, timeout=360)
+            self.assertEqual(mock_post.call_args[1]["timeout"], 360)
+            jugglib.raw_call(12320, "remote-command", {"projectDir": "/tmp/demo"}, timeout=360)
+            self.assertEqual(mock_post.call_args[1]["timeout"], 360)
+        jugglib.reset_runtime_selection()
 
 
 class InstrumentBuildParamsTest(unittest.TestCase):

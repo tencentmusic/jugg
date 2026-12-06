@@ -51,7 +51,7 @@ jugg help <subcommand>
 | `tap` | 执行 tap、long-press 或 swipe。 |
 | `devices` | 列出已连接设备。 |
 | `activity-stack` | 查看 Activity 栈。 |
-| `ssh-info` | 申请远端 SSH 排障信息。 |
+| `remote-command` | 在不暴露 SSH 凭据的情况下于远端项目目录执行单条非交互式命令；需要用户显式授权（`--confirm true`）。 |
 | `report` | 生成诊断包，确认后上传并返回 Report ID。 |
 | `wait-logs` | 等待 App 日志 marker、crash 或 timeout。 |
 
@@ -163,14 +163,14 @@ jugg tap --action swipe --unit px --x 500 --y 1600 --end-x 500 --end-y 300 --dur
 
 ```bash
 jugg wait-logs --marker "LoginSuccess" --tags Activity,Repository --timeout-ms 30000
-jugg ssh-info --reason "Need to inspect remote Gradle build output"
+jugg remote-command --command "ls -la build/outputs" --reason "Need to inspect remote Gradle build output" --confirm true
 jugg report
 ```
 
 | 命令 | 参数 | 说明 |
 |---|---|---|
 | `wait-logs` | `--marker`、`--tags`、`--timeout-ms` | 等待日志 marker、crash 或 timeout。 |
-| `ssh-info` | `--reason` | 需要用户显式同意的远端排障入口。 |
+| `remote-command` | `--command`、`--reason`、`--confirm`、`--timeout-seconds` | 在不暴露 SSH 凭据的前提下于远端项目目录执行单条非交互式命令；传入 `--confirm true` 前必须先获用户明确批准（严禁自动确认）。 |
 | `report` | 无 | 展示诊断包内容，确认后上传；设备 serial 不会过滤报告日志。 |
 
 ## 相关页面

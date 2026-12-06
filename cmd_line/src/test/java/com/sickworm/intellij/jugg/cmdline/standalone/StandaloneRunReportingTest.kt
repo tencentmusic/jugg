@@ -8,11 +8,13 @@ import com.sickworm.intellij.jugg.cmdline.SettingsFileRule
 import com.sickworm.intellij.jugg.compiler.*
 import com.sickworm.intellij.jugg.deploy.LastChangedDeployRegistry
 import com.sickworm.intellij.jugg.deploy.api.IDevice
+import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.deploy.run.DeployOptions
 import com.sickworm.intellij.jugg.deploy.run.DeployTaskResult
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployerHelper
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
+import com.sickworm.intellij.jugg.logger.JuggLogger
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import com.sickworm.intellij.jugg.project.runtime.*
@@ -377,6 +379,63 @@ class StandaloneRunReportingTest {
         val hotReloadResult = failedHotReload.runner.runFirstConfiguration(true, false, false)
         assertEquals(false, hotReloadResult.runResult?.isNeedResetHasRun)
     }
+
+    @Test fun `standalone runner captures deploy and instrumentation messages into detail without duplicates`() {
+        val fixture = Fixture()
+        JuggLogger.register(fixture.project.absolutePath, fixture.paths.standaloneCliLogDir)
+        try {
+            fixture.loggerOverride = JuggLogger.getInstance(fixture.project.absolutePath, "StandaloneRunReportingTest")
+            fixture.onDeploy = { options ->
+                options.compileUiHandler.onDeployUiMessage("[Device: Pixel_9 API 35] Running tests...")
+                options.compileUiHandler.onDeployUiMessage("[Device: Pixel_9 API 35] Tests summary: 1 passed, 0 failed, 0 ignored")
+            }
+
+            val result = fixture.runner.runFirstConfigurationWithSpec(
+                isRpcMode = true,
+                isSkipDeploy = false,
+                isAlwaysRestartApp = false,
+                androidTestRunSpec = AndroidTestRunSpec("com.example.FooTest", "testBar"),
+                buildTargetOverride = BuildTarget.ANDROID_TEST,
+                targetDeviceSerial = null,
+            )
+
+            assertTrue(result.isSuccess, result.errorMessage)
+            val lines = result.detail.lines()
+            assertEquals(1, lines.count { it == "[INFO] [Device: Pixel_9 API 35] Running tests..." }, result.detail)
+            assertEquals(
+                1,
+                lines.count { it == "[INFO] [Device: Pixel_9 API 35] Tests summary: 1 passed, 0 failed, 0 ignored" },
+                result.detail,
+            )
+        } finally {
+            JuggLogger.unregister(fixture.project.absolutePath)
+        }
+    }
+
+    @Test fun `standalone runner shares one AndroidTestResultModel across devices only for androidTest runs`() {
+        val fixture = Fixture()
+        fixture.targetDevices = listOf(Mockito.mock(IDevice::class.java), Mockito.mock(IDevice::class.java))
+
+        val testResult = fixture.runner.runFirstConfigurationWithSpec(
+            isRpcMode = true,
+            isSkipDeploy = false,
+            isAlwaysRestartApp = false,
+            androidTestRunSpec = AndroidTestRunSpec("com.example.FooTest", "testBar"),
+            buildTargetOverride = BuildTarget.ANDROID_TEST,
+            targetDeviceSerial = null,
+        )
+        assertTrue(testResult.isSuccess, testResult.errorMessage)
+        assertEquals(2, fixture.deployRequests.size)
+        val firstModel = fixture.deployRequests[0].androidTestResultModel
+        val secondModel = fixture.deployRequests[1].androidTestResultModel
+        assertNotNull(firstModel)
+        assertSame(firstModel, secondModel)
+
+        fixture.deployRequests.clear()
+        val appResult = fixture.runner.runFirstConfiguration(true, false, false)
+        assertTrue(appResult.isSuccess, appResult.errorMessage)
+        assertEquals(listOf(null, null), fixture.deployRequests.map { it.androidTestResultModel })
+    }
     private inner class Fixture {
         val project: File = temporary.newFolder()
         val source = project.resolve("src/Changed.kt")
@@ -397,6 +456,8 @@ class StandaloneRunReportingTest {
         var reportEligible: Boolean? = null
         var recordDeploy = false
         var deploySuccess = true
+        var loggerOverride: Logger? = null
+        var onDeploy: ((DeployOptions) -> Unit)? = null
         val deployResults = ArrayDeque<DeployTaskResult>()
         val deployRequests = mutableListOf<DeployOptions>()
         var requestedSerial: String? = null
@@ -416,7 +477,9 @@ class StandaloneRunReportingTest {
         }
         private val deployer = Mockito.mock(JuggDeployerHelper::class.java) { call ->
             if (call.method.name == "deploy") {
-                deployRequests.add(call.getArgument(0))
+                val options = call.getArgument<DeployOptions>(0)
+                deployRequests.add(options)
+                onDeploy?.invoke(options)
                 if (recordDeploy) LastChangedDeployRegistry.INSTANCE.record(project.path, listOf(source))
                 if (deployResults.isNotEmpty()) deployResults.removeFirst()
                 else DeployTaskResult(deploySuccess, 0, failedReason = if (deploySuccess) null else "Deployment failed")
@@ -458,7 +521,8 @@ class StandaloneRunReportingTest {
                     finishedResult = call.arguments[0] as? com.sickworm.intellij.jugg.compiler.ui.RunResult
                     null
                 }
-                call.method.name == "getLogger" -> Mockito.mock(Logger::class.java)
+                call.method.name.startsWith("getLogKey") -> project.absolutePath
+                call.method.name == "getLogger" -> loggerOverride ?: Mockito.mock(Logger::class.java)
                 else -> Answers.RETURNS_DEFAULTS.answer(call)
             }
         }

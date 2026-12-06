@@ -57,7 +57,7 @@ compile / deploy fails
   -> Read detail and the logs
   -> Fix the code and retry the original command
   -> Use gradle-build when repeated failures still cannot recover
-  -> Request ssh-info when a remote build still fails and environment information is needed
+  -> Ask the user for explicit approval before running remote-command with --confirm true when a remote build still fails and environment information is needed
 ```
 
 Use `clean-reinstall` only when app data genuinely needs to be cleared. It is not the default remedy for a regular deployment failure.

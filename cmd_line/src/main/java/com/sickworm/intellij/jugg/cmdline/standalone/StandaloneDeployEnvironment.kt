@@ -3,10 +3,13 @@ package com.sickworm.intellij.jugg.cmdline.standalone
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.apk.ApkReader
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
+import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
 import com.sickworm.intellij.jugg.deploy.IDeviceAdb
 import com.sickworm.intellij.jugg.deploy.SliceDeployHelper
 import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.sickworm.intellij.jugg.deploy.api.Deploy
+import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestApkSelector
+import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestResultModel
 import com.sickworm.intellij.jugg.deploy.run.IDeployDebugger
 import com.sickworm.intellij.jugg.deploy.run.IDeployHost
 import com.sickworm.intellij.jugg.deploy.run.IApplyChangesExecutor
@@ -17,12 +20,16 @@ import com.sickworm.intellij.jugg.deploy.run.NoDeployDebugger
 import com.sickworm.intellij.jugg.deploy.run.StandaloneApplyChangesExecutor
 import com.sickworm.intellij.jugg.deploy.run.StandaloneDeployerResources
 import com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager
+import com.sickworm.intellij.jugg.deploy.run.instrument.TestLauncher
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import java.io.File
+import java.io.InterruptedIOException
 
 /** Connects shared deployment to standalone logging and ddmlib devices. */
 class StandaloneDeployEnvironment(
-    private val deviceManager: StandaloneDeviceManager, private val logger: Logger,
+    private val deviceManager: StandaloneDeviceManager,
+    private val compileContextManager: CompileContextManager,
+    private val logger: Logger,
     private val adbExecutablePath: String,
     override val applyChangesExecutor: IApplyChangesExecutor = StandaloneApplyChangesExecutor(),
 ) : IDeployHost {
@@ -37,7 +44,6 @@ class StandaloneDeployEnvironment(
 
     override fun onDeployMessage(message: String, uiHandler: CompileUiHandler) {
         uiHandler.onDeployUiMessage(message)
-        logger.info(message)
     }
 
     override fun notify(message: String) = logger.info(message)
@@ -51,7 +57,40 @@ class StandaloneDeployEnvironment(
     override fun hasRelaunchActivityIssues(adb: IDeviceAdb, logger: Logger): Boolean = false
     override fun launchAndroidTest(
         request: JuggDeployRunTaskRequest, data: JuggDeployData, launchResult: LaunchResult,
-    ): LaunchResult? = null
+    ): LaunchResult? {
+        val spec = request.androidTestRunSpec ?: return null
+        val projectInfo = compileContextManager.getProjectInfo()
+        val testApk = AndroidTestApkSelector.select(
+            spec = spec,
+            apks = data.apks,
+            projectDir = projectInfo.modules.values.firstOrNull()?.projectRootDir
+                ?: File(spec.sourcePath.orEmpty()).parentFile
+                ?: File("."),
+            modules = projectInfo.modules.values,
+        )
+        if (testApk == null) {
+            logger.warn("androidTestRunSpec provided but no test APK found in deploy data; skipping test launch.")
+            return null
+        }
+        val launcher = TestLauncher(
+            devices = listOf(request.device),
+            spec = spec,
+            testApk = testApk,
+            consoleOutput = { line -> request.compileUiHandler.onDeployUiMessage(line) },
+            showDeviceSuite = request.isMultipleDevices,
+            testEventSinkFactory = { deviceName, isShowDeviceSuite ->
+                request.compileUiHandler.testEventSinkFactory?.invoke(deviceName, isShowDeviceSuite)
+            },
+            cancelSignal = { request.compileUiHandler.isCanceled },
+            logger = logger,
+            adbFactory = ::createDeviceAdb,
+            resultModel = request.androidTestResultModel ?: AndroidTestResultModel(),
+            printAggregatedResult = request.isLastDevice && request.isMultipleDevices,
+        )
+        if (launcher.run()) return null
+        logger.warn("Instrumentation test run reported failures.")
+        return LaunchResult(false, 1, "Instrumentation test run reported failures.", launchResult.overlayIds)
+    }
     override fun onDeployTimeout(device: IDevice, logger: Logger) = SliceDeployHelper(logger).onTimeout(createDeviceAdb(device, logger))
     override fun uninstall(device: IDevice, packageName: String, logger: Logger) {
         val adb = createDeviceAdb(device, logger)
@@ -104,7 +143,11 @@ class StandaloneDeployEnvironment(
                 operations.shellStreaming(cmd, lineConsumer, cancelSignal)
                 0
             } catch (e: Exception) {
-                logger.warn("adb streaming failed: $cmd", e)
+                if (isExpectedStreamingStop(e, cancelSignal)) {
+                    logger.debug("adb streaming stopped: $cmd", e)
+                } else {
+                    logger.warn("adb streaming failed: $cmd", e)
+                }
                 -1
             }
         }
@@ -123,5 +166,24 @@ class StandaloneDeployEnvironment(
         override fun getArch(packageName: String): String = operations.deployArch(packageName).name
         override fun getDeployArch(packageName: String): Deploy.Arch = operations.deployArch(packageName)
         override fun getProperty(name: String): String? = operations.getProperty(name)
+    }
+}
+
+internal fun isExpectedStreamingStop(error: Throwable, cancelSignal: () -> Boolean): Boolean {
+    if (runCatching { cancelSignal() }.getOrDefault(false)) {
+        return true
+    }
+    return error.causeChain().any { cause ->
+        cause is InterruptedException ||
+            cause is InterruptedIOException ||
+            cause.message?.contains("Operation interrupted", ignoreCase = true) == true
+    }
+}
+
+private fun Throwable.causeChain(): Sequence<Throwable> = sequence {
+    var current: Throwable? = this@causeChain
+    while (current != null) {
+        yield(current)
+        current = current.cause
     }
 }

@@ -53,7 +53,10 @@ class StandaloneCompileUiHandler(
     override fun ensureRunWindowCreated() = Unit
     override fun showRunWindow() = Unit
     override fun confirmDeployPrompt(message: String): JuggInstallSession.PromptAction = JuggInstallSession.PromptAction.UNINSTALL
-    override fun onDeployUiMessage(message: String) { updateIndicatorText(message) }
+    override fun onDeployUiMessage(message: String) {
+        updateIndicatorText(message)
+        logger.info(message)
+    }
     override fun cancel() {
         if (canceled.compareAndSet(false, true)) cancelListener?.invoke()
     }

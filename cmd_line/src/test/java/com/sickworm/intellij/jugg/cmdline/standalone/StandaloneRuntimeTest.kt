@@ -9,10 +9,16 @@ import com.sickworm.intellij.jugg.ai.mcp.McpLocalServer
 import com.sickworm.intellij.jugg.ai.mcp.McpProjectInfo
 import com.sickworm.intellij.jugg.ai.mcp.McpToolCallResult
 import com.sickworm.intellij.jugg.ai.mcp.McpToolsListResult
+import com.sickworm.intellij.jugg.apk.ApkFileUnit
 import com.sickworm.intellij.jugg.apk.ApkInfo
 import com.sickworm.intellij.jugg.compiler.BuildTarget
+import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
 import com.sickworm.intellij.jugg.compiler.isWindows
 import com.sickworm.intellij.jugg.deploy.CompileContextDb
+import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
+import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
+import com.sickworm.intellij.jugg.deploy.run.JuggDeployRunTaskRequest
+import com.sickworm.intellij.jugg.deploy.run.LaunchResult
 import com.sickworm.intellij.jugg.gradle.compile.RemoteGradleCompileClient
 import com.sickworm.intellij.jugg.gradle.compile.RsyncCompatibleHelper
 import com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor
@@ -158,7 +164,8 @@ class StandaloneRuntimeTest {
         assertEquals("standalone", version.data()["runtimeType"])
         assertEquals("4.0", version.data()["runtimeVersion"])
         val expectedCapabilities = listOf(
-            "version", "settings", "list-projects", "compile", "deploy", "gradle-build", "get-compile-status", "status",
+            "version", "settings", "list-projects", "compile", "deploy", "instrument", "gradle-build",
+            "get-compile-status", "remote-command", "status",
             "restart", "report-prepare", "report-upload", "devices", "tap", "layout-dump", "view-locate",
             "view-inspect", "activity-stack", "wait-logs", "clean-reinstall",
         )
@@ -540,6 +547,7 @@ class StandaloneRuntimeTest {
     fun `standalone deploy environment tracks direct overlay setting dynamically`() {
         val environment = StandaloneDeployEnvironment(
             org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java),
+            org.mockito.Mockito.mock(CompileContextManager::class.java),
             Logger.getInstance("StandaloneRuntimeTest"),
             "adb",
         )
@@ -558,6 +566,7 @@ class StandaloneRuntimeTest {
         val logger = Logger.getInstance("StandaloneRuntimeTest")
         val environment = StandaloneDeployEnvironment(
             org.mockito.Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java),
+            org.mockito.Mockito.mock(CompileContextManager::class.java),
             logger,
             "adb",
         )
@@ -589,7 +598,12 @@ class StandaloneRuntimeTest {
         org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.installed")).thenReturn("Success")
 
         val testLogger = Logger.getInstance("StandaloneRuntimeTest")
-        val environment = StandaloneDeployEnvironment(deviceManager, testLogger, "adb")
+        val environment = StandaloneDeployEnvironment(
+            deviceManager,
+            org.mockito.Mockito.mock(CompileContextManager::class.java),
+            testLogger,
+            "adb",
+        )
 
         environment.clearAppData(device, "com.example.missing", testLogger)
         environment.uninstall(device, "com.example.missing", testLogger)
@@ -619,7 +633,12 @@ class StandaloneRuntimeTest {
         org.mockito.Mockito.`when`(operations.shell("pm uninstall com.example.offline")).thenAnswer { throw java.io.IOException("device offline") }
 
         val testLogger = Logger.getInstance("StandaloneRuntimeTest")
-        val environment = StandaloneDeployEnvironment(deviceManager, testLogger, "adb")
+        val environment = StandaloneDeployEnvironment(
+            deviceManager,
+            org.mockito.Mockito.mock(CompileContextManager::class.java),
+            testLogger,
+            "adb",
+        )
 
         assertFailsWith<IllegalStateException> { environment.clearAppData(device, "com.example.installed", testLogger) }
         assertFailsWith<IllegalStateException> { environment.uninstall(device, "com.example.installed", testLogger) }
@@ -629,6 +648,149 @@ class StandaloneRuntimeTest {
         assertFailsWith<IllegalStateException> { environment.clearAppData(device, "com.example.pmbroken", testLogger) }
         assertFailsWith<java.io.IOException> { environment.clearAppData(device, "com.example.offline", testLogger) }
         assertFailsWith<java.io.IOException> { environment.uninstall(device, "com.example.offline", testLogger) }
+    }
+
+    @Test
+    fun `standalone deploy environment launches instrumentation tests and reports pass or failure`() {
+        val projectDir = temporaryFolder.newFolder("instrument-launch-project")
+        val device = Mockito.mock(com.sickworm.intellij.jugg.deploy.api.IDevice::class.java)
+        Mockito.`when`(device.serialNumber).thenReturn("emulator-5554")
+        var statusCode = 0
+        val operations = Mockito.mock(
+            com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager.StandaloneDeviceOperations::class.java,
+        ) { call ->
+            when (call.method.name) {
+                "getSerial" -> "emulator-5554"
+                "getDisplayName" -> "Pixel_9"
+                "getApi" -> 35
+                "isOnline" -> true
+                "shell" -> ""
+                "shellStreaming" -> {
+                    val cmd = call.getArgument<String>(0)
+                    @Suppress("UNCHECKED_CAST")
+                    val consumer = call.getArgument<(String) -> Unit>(1)
+                    if (cmd.startsWith("am instrument")) {
+                        consumer("INSTRUMENTATION_STATUS: class=com.example.FooTest")
+                        consumer("INSTRUMENTATION_STATUS: test=testBar")
+                        consumer("INSTRUMENTATION_STATUS_CODE: 1")
+                        consumer("INSTRUMENTATION_STATUS: class=com.example.FooTest")
+                        consumer("INSTRUMENTATION_STATUS: test=testBar")
+                        if (statusCode != 0) {
+                            consumer("INSTRUMENTATION_STATUS: stack=java.lang.AssertionError: boom")
+                        }
+                        consumer("INSTRUMENTATION_STATUS_CODE: $statusCode")
+                        consumer("INSTRUMENTATION_CODE: 1")
+                    }
+                    null
+                }
+                else -> org.mockito.Answers.RETURNS_DEFAULTS.answer(call)
+            }
+        }
+        val deviceManager = Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java)
+        Mockito.`when`(deviceManager.deviceOperations(device)).thenReturn(operations)
+        val compileContextManager = Mockito.mock(CompileContextManager::class.java)
+        Mockito.`when`(compileContextManager.getProjectInfo()).thenReturn(JuggProjectInfo(emptyMap(), agpR8Classpath = null))
+
+        val infoLogs = mutableListOf<String>()
+        val recordingLogger = object : DefaultLogger("StandaloneRuntimeTest") {
+            override fun info(message: String?) {
+                if (message != null) infoLogs.add(message)
+            }
+        }
+        val options = CliRunConfigurationGenerator.generateForModuleIdentity("app", "app", "debug", "app.apk")
+            .toCompileOptions(JuggPathManager(projectDir))
+        val uiHandler = StandaloneCompileUiHandler(
+            options, isSkipDeploy = false, isAlwaysRestartApp = false, isRpcMode = true,
+            targetDeviceSerial = null, isForceGradleCompile = false, logger = recordingLogger,
+        )
+        val testApk = ApkInfo(
+            files = listOf(ApkFileUnit("com.example.app.test", "", true, projectDir.resolve("test.apk"))),
+            applicationId = "com.example.app.test",
+            instrumentationTargetPackage = "com.example.app",
+            instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner",
+        )
+        val data = JuggDeployData.forInstall(listOf(testApk))
+        val request = JuggDeployRunTaskRequest(
+            device = device,
+            data = data,
+            compileUiHandler = uiHandler,
+            androidTestRunSpec = AndroidTestRunSpec("com.example.FooTest", "testBar"),
+        )
+        val environment = StandaloneDeployEnvironment(deviceManager, compileContextManager, recordingLogger, "adb")
+
+        val passResult = environment.launchAndroidTest(request, data, LaunchResult(true, 0, null, emptyMap()))
+        assertNull(passResult)
+        assertTrue(infoLogs.any { it.contains("1 passed, 0 failed, 0 ignored") }, "Expected pass summary in logs: $infoLogs")
+
+        infoLogs.clear()
+        statusCode = -2
+        val failResult = environment.launchAndroidTest(request, data, LaunchResult(true, 0, null, emptyMap()))
+        assertNotNull(failResult)
+        assertFalse(failResult.success)
+        assertEquals("Instrumentation test run reported failures.", failResult.consoleError)
+        assertTrue(infoLogs.any { it.contains("AssertionError: boom") }, "Expected failure stack in logs: $infoLogs")
+        assertTrue(infoLogs.any { it.contains("0 passed, 1 failed, 0 ignored") }, "Expected fail summary in logs: $infoLogs")
+    }
+
+    @Test
+    fun `standalone deploy environment suppresses warnings on expected streaming stop and avoids duplicate deploy logs`() {
+        val projectDir = temporaryFolder.newFolder("streaming-stop-project")
+        val device = Mockito.mock(com.sickworm.intellij.jugg.deploy.api.IDevice::class.java)
+        val streamingErrors = mapOf(
+            "logcat-interrupted" to java.io.InterruptedIOException("interrupted"),
+            "logcat-canceled" to java.io.IOException("receiver closed"),
+            "logcat-offline" to java.io.IOException("device offline"),
+        )
+        val operations = Mockito.mock(
+            com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager.StandaloneDeviceOperations::class.java,
+        ) { call ->
+            if (call.method.name == "shellStreaming") {
+                throw streamingErrors.getValue(call.getArgument<String>(0))
+            }
+            org.mockito.Answers.RETURNS_DEFAULTS.answer(call)
+        }
+        val deviceManager = Mockito.mock(com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java)
+        Mockito.`when`(deviceManager.deviceOperations(device)).thenReturn(operations)
+        val compileContextManager = Mockito.mock(CompileContextManager::class.java)
+
+        val infoLogs = mutableListOf<String>()
+        val debugLogs = mutableListOf<String>()
+        val warnLogs = mutableListOf<String>()
+        val recordingLogger = object : DefaultLogger("StandaloneRuntimeTest") {
+            override fun info(message: String?) {
+                if (message != null) infoLogs.add(message)
+            }
+            override fun debug(message: String?, t: Throwable?) {
+                if (message != null) debugLogs.add(message)
+            }
+            override fun warn(message: String?, t: Throwable?) {
+                if (message != null) warnLogs.add(message)
+            }
+        }
+        val environment = StandaloneDeployEnvironment(deviceManager, compileContextManager, recordingLogger, "adb")
+        val options = CliRunConfigurationGenerator.generateForModuleIdentity("app", "app", "debug", "app.apk")
+            .toCompileOptions(JuggPathManager(projectDir))
+        val uiHandler = StandaloneCompileUiHandler(
+            options, isSkipDeploy = false, isAlwaysRestartApp = false, isRpcMode = true,
+            targetDeviceSerial = null, isForceGradleCompile = false, logger = recordingLogger,
+        )
+
+        environment.onDeployMessage("Applying changes...", uiHandler)
+        assertEquals(listOf("Applying changes..."), infoLogs)
+        assertEquals("Applying changes...", uiHandler.indicatorText)
+
+        val adb = environment.createDeviceAdb(device, recordingLogger)
+
+        assertEquals(-1, adb.execAdbShellCmdStreaming("logcat-interrupted", {}) { false })
+        assertTrue(warnLogs.isEmpty(), "InterruptedIOException must not log warn: $warnLogs")
+        assertTrue(debugLogs.any { it.contains("adb streaming stopped: logcat-interrupted") })
+
+        assertEquals(-1, adb.execAdbShellCmdStreaming("logcat-canceled", {}) { true })
+        assertTrue(warnLogs.isEmpty(), "Canceled streaming stop must not log warn: $warnLogs")
+        assertTrue(debugLogs.any { it.contains("adb streaming stopped: logcat-canceled") })
+
+        assertEquals(-1, adb.execAdbShellCmdStreaming("logcat-offline", {}) { false })
+        assertTrue(warnLogs.any { it.contains("adb streaming failed: logcat-offline") })
     }
 
     @Test

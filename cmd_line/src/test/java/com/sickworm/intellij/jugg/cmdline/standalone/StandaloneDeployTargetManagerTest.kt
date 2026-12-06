@@ -13,7 +13,6 @@ import com.sickworm.intellij.jugg.apk.ApkInfo
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
 import com.sickworm.intellij.jugg.compiler.IIncrementalCompileFallbackChecker
-import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.DeployStateManager
 import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
@@ -232,8 +231,6 @@ class StandaloneDeployTargetManagerTest {
                         useCleanAndReinstall: Boolean,
                     ): GradleCompileExecutionResult = throw UnsupportedOperationException()
                     override fun resolveExecutionType(): String = "local"
-                    override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult =
-                        throw UnsupportedOperationException()
                 }
                 override val juggConfigurationRunner: IJuggConfigurationRunner = runner
                 override val incrementalCompileFallbackChecker: IIncrementalCompileFallbackChecker? = null

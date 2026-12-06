@@ -23,7 +23,9 @@ import com.sickworm.intellij.jugg.deploy.run.JuggDeployerHelper
 import com.sickworm.intellij.jugg.deploy.run.JuggDeploymentService
 import com.sickworm.intellij.jugg.deploy.run.StandaloneApplyChangesExecutor
 import com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager
+import com.sickworm.intellij.jugg.deploy.run.instrument.LibraryTestApkBackfillHelper
 import com.sickworm.intellij.jugg.gradle.compile.CopyGeneratedSourceHelper
+import com.sickworm.intellij.jugg.gradle.compile.LocalGradleCompileClient
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.project.runtime.JuggSettingsProjectEffects
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
@@ -62,7 +64,7 @@ internal class StandaloneProjectServices(
     private val resources: StandaloneProjectResources,
 ) : AutoCloseable {
     val pathManager = JuggPathManager(projectDir)
-    private val logKey = projectDir.absolutePath
+    internal val logKey = projectDir.absolutePath
 
     init {
         JuggLogger.register(logKey, pathManager.standaloneCliLogDir)
@@ -146,7 +148,27 @@ internal class StandaloneProjectServices(
         JuggDeployerHelper(
             deployTargetManagerInside, deployFileManager, deployHistoryManager, deployStateManager,
             dependencyChangeManager, runningTaskStatusManager, compileContextManager, juggServer,
-            taskRunnerManager, logger, deploymentService = deploymentService, environment = deployEnvironment(),
+            taskRunnerManager, logger,
+            libraryTestApkBackfillHelper = LibraryTestApkBackfillHelper(
+                pathManager = pathManager,
+                deployHistoryManager = deployHistoryManager,
+                compileContextManager = compileContextManager,
+                compileClientFactory = {
+                    LocalGradleCompileClient(
+                        pathManager.projectDir,
+                        pathManager.localClasspathStoragePathManager.classpathDir,
+                        compileEnvironmentSource.buildCompileEnv(logger),
+                        logger,
+                    )
+                },
+                logger = logger,
+                onApksBackfilled = { apks ->
+                    deployTargetManagerInside.setApks(apks)
+                    deployFileManager.updateApks(apks)
+                },
+            ),
+            deploymentService = deploymentService,
+            environment = deployEnvironment(),
         )
     }
     val configurationStore = CliRunConfigurationStore(pathManager)
@@ -370,7 +392,7 @@ internal class StandaloneProjectServices(
         deployEnvironmentInside?.let { return it }
         val deviceManager = getDeviceManager()
         return StandaloneDeployEnvironment(
-            deviceManager, logger, deviceManager.adbExecutablePath, applyChangesExecutor,
+            deviceManager, compileContextManager, logger, deviceManager.adbExecutablePath, applyChangesExecutor,
         ).also {
             deployEnvironmentInside = it
         }

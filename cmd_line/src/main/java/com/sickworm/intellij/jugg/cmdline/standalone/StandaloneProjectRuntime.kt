@@ -26,7 +26,11 @@ class StandaloneProjectRuntime internal constructor(
 ) : IMcpRuntime, AutoCloseable {
     private val services = StandaloneProjectServices(projectDirectory.canonicalFile, runtimeInfo, activity, resources)
     private val configurationRunner = StandaloneConfigurationRunner(services, activity)
-    private val gradleCompileHelper = StandaloneForceGradleCompileHelper(configurationRunner, services.configurationStore)
+    private val gradleCompileHelper = StandaloneForceGradleCompileHelper(
+        configurationRunner,
+        services.configurationStore,
+        services.logger,
+    )
     private val invoker = McpToolInvoker(services.projectDir.path, this, toolRegistry)
 
     override val projectDir: String = services.projectDir.path

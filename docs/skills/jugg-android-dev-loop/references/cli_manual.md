@@ -134,7 +134,7 @@ Invoke the CLI entry with the command above. Global `--if-compiling wait|interru
 - **Terminal result checks**: Inspect both `isCompileSuccess` and `isDeploySuccess` (and terminal `data.status`). A top-level MCP `status=OK` alone does not override a failed/canceled/unknown job, and a 0-compiled-files message means only that no source was compiled — it does not prove no APK or deployment action ran.
 - **Version-code downgrade**: When default APK installation fails because the device has a higher `versionCode`, CLI/MCP automatically authorizes uninstall and reinstall, which **clears app data** (there is no CLI flag for `adb install -d`). Manual IDE Run/Debug offers a separate **Allow downgrade** option.
 
-In standalone mode, `gradle-build` performs the full compile, refreshes the incremental baseline, and then installs or deploys to the target device (if no online device is connected, compilation can finish while deployment fails). With a remote profile, only the Gradle full build/fallback runs remotely; project-info dry-runs, incremental compilation, and device operations stay on the standalone host. Remote authentication is non-interactive, so configure SSH credentials in the profile or authenticate the external iFT client before running the command. Standalone preserves an explicit `JAVA_HOME`. For deployment, restart, and device listing, request-level `--serial` takes priority, then standalone `ANDROID_SERIAL`; without either value, deployment and restart target all online devices while `devices` lists all online devices. Standalone supports `clean-reinstall`, UI inspection, touch, Activity stack, and log waiting. `instrument` and `ssh-info` require IDEA. Use `jugg version` to check the connected Runtime.
+In standalone mode, `gradle-build` performs the full compile, refreshes the incremental baseline, and then installs or deploys to the target device (if no online device is connected, compilation can finish while deployment fails). With a remote profile, only the Gradle full build/fallback runs remotely; project-info dry-runs, incremental compilation, and device operations stay on the standalone host. Remote authentication is non-interactive, so configure SSH credentials in the profile or authenticate the external iFT client before running the command. Standalone preserves an explicit `JAVA_HOME`. For deployment, restart, and device listing, request-level `--serial` takes priority, then standalone `ANDROID_SERIAL`; without either value, deployment and restart target all online devices while `devices` lists all online devices. Standalone supports all 21 public MCP tools and CLI commands, including `clean-reinstall`, `instrument`, `remote-command`, UI inspection, touch, Activity stack, and log waiting. Only Debug attach requires IDEA. Use `jugg version` to check the connected Runtime.
 
 ### `instrument`
 
@@ -277,7 +277,7 @@ Virtual IDs use `_vid_<hash>`; selectors also accept legacy `_vir_id_`. Compose 
 |---|---|
 | `status` | Deploy readiness and pending changed-file summary |
 | `devices` | List connected devices |
-| `ssh-info` | Remote troubleshooting info; **requires user consent** |
+| `remote-command` | Execute one non-interactive command in the remote project directory without exposing SSH credentials; **requires explicit user authorization (`--confirm true`)** |
 
 ### `status`
 
@@ -292,13 +292,16 @@ python3 {SKILL_DIR}/scripts/jugg.py status [--refresh-changes <true|false>] [--f
 - Before choosing androidTest / `instrument`, reuse credible existing status (e.g. a hook block's `Jugg status` output), or run `--console=json status`.
 - `data.enabledAndroidTest=true` means the latest persisted full-build baseline used AndroidTest target. If false, **do not run instrument**: open Jugg App Run Configuration, enable Android Test / `enableAndroidTest`, run a full build / `gradle-build`, then re-check status until true.
 
-### `ssh-info`
+### `remote-command`
 
 ```
-python3 {SKILL_DIR}/scripts/jugg.py ssh-info --reason "deploy fails after 3 retries, gradle-build also fails"
+python3 {SKILL_DIR}/scripts/jugg.py remote-command --command "<cmd>" --reason "<reason>" [--confirm true|false] [--timeout-seconds <5..600>]
 ```
 
-`--reason` is required; use only after all other fallback steps are exhausted and with user consent.
+- Executes one non-interactive shell command in the configured remote project directory on both IDEA and standalone runtimes without exposing SSH credentials.
+- `--command` (alias `--cmd`) and `--reason` are required; `--timeout-seconds` accepts `5..600` (default `120`).
+- **Mandatory authorization gate**: calling without `--confirm true` returns `CONFIRMATION_REQUIRED` with the sanitized target (`user@ip:port`), remote project path, command, and reason. **Never execute automatically or auto-confirm** — always ask the user for explicit approval first, and only pass `--confirm true` after the user approves.
+- Rejects local (non-remote) projects before requesting confirmation.
 
 ### Logs & State Paths
 

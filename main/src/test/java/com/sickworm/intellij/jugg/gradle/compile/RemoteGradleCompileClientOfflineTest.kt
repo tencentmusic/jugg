@@ -7,6 +7,8 @@ import com.jcraft.jsch.Session
 import com.sickworm.intellij.jugg.JuggException
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.bean.SyncMode
+import com.sickworm.intellij.jugg.platform.IPlatformApi
+import com.sickworm.intellij.jugg.platform.PlatformApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -261,6 +263,85 @@ class RemoteGradleCompileClientOfflineTest {
         assertTrue(summary.contains("otherCount=2"))
         assertFalse(summary.contains("super-secret"))
         assertFalse(summary.contains("user:pass"))
+    }
+
+    @Test
+    fun `executeRemoteCommand with allowInteractiveAuth false fails fast without showing auth dialog`() {
+        val fakeHome = folder.newFolder("empty-home")
+        val oldHome = System.getProperty("user.home")
+        val oldPlatform = runCatching { PlatformApi.impl }.getOrNull()
+        var dialogInvoked = false
+        PlatformApi.impl = mock<IPlatformApi>().also { api ->
+            whenever(api.showUserAndPasswordInputDialog(any(), anyOrNull(), any(), anyOrNull(), anyOrNull())).thenAnswer {
+                dialogInvoked = true
+                "should-never-be-called"
+            }
+        }
+        System.setProperty("user.home", fakeHome.absolutePath)
+        val client = RemoteGradleCompileClient(folder.newFolder("no-auth-proj"), logger = mock<Logger>())
+        try {
+            val error = assertFailsWith<JuggException> {
+                client.executeRemoteCommand(
+                    juggGradleCompileOptions = baseOptions(password = ""),
+                    command = "pwd",
+                    allowInteractiveAuth = false,
+                )
+            }
+            assertFalse("Interactive auth dialog must not be invoked", dialogInvoked)
+            assertTrue(error.message.orEmpty().contains("Non-interactive remote authentication"))
+        } finally {
+            System.setProperty("user.home", oldHome)
+            if (oldPlatform != null) {
+                PlatformApi.impl = oldPlatform
+            }
+            client.dispose()
+        }
+    }
+
+    @Test
+    fun `executeRemoteCommand suppresses shell bootstrap noise and passes connectTimeoutMs`() {
+        val projectDir = folder.newFolder("clean-output-proj")
+        val session = mock<Session>()
+        val receivedLines = mutableListOf<String>()
+        val markerRegex = Regex("__JUGG_REMOTE_COMMAND_[0-9a-f]+__=")
+        val replies = configureFakeShell(session) { sent, out ->
+            val marker = markerRegex.find(sent)?.value
+            if (marker != null) {
+                out.write("user-cmd-stdout\n".toByteArray(Charsets.UTF_8))
+                out.write("${marker}0\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+        }
+
+        val client = RemoteGradleCompileClient(projectDir, logger = mock<Logger>())
+        client.terminalOutputListener = object : IGradleCompileClient.TerminalOutputListener {
+            override fun onOutput(line: String, isNeedPrint: Boolean) {
+                if (isNeedPrint) {
+                    receivedLines += line
+                }
+            }
+
+            override fun onOutputErr(line: String) = Unit
+        }
+
+        Mockito.mockConstruction(JSch::class.java) { jsch, _ ->
+            whenever(jsch.getSession(any(), any(), any())).thenReturn(session)
+        }.use {
+            try {
+                val code = client.executeRemoteCommand(
+                    juggGradleCompileOptions = baseOptions(),
+                    command = "echo user-cmd-stdout",
+                    allowInteractiveAuth = false,
+                    connectTimeoutMs = 5_000,
+                )
+                assertEquals(0, code)
+                verify(session).connect(5_000)
+                assertEquals(listOf("user-cmd-stdout"), receivedLines)
+            } finally {
+                client.dispose()
+                replies.close()
+            }
+        }
     }
 
     private fun baseOptions(

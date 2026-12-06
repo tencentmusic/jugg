@@ -3,15 +3,20 @@ package com.sickworm.intellij.jugg.cmdline.standalone
 import com.intellij.execution.ExecutionResult
 import com.intellij.execution.Executor
 import com.intellij.execution.configurations.RunProfile
+import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.ai.mcp.RunLogCollector
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.CompileTaskResult
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
-import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
+import com.sickworm.intellij.jugg.compiler.RemoteCommandExecutionResult
+import com.sickworm.intellij.jugg.compiler.RemoteCommandTargetResolution
+import com.sickworm.intellij.jugg.gradle.compile.RemoteCommandExecutor
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
 import com.sickworm.intellij.jugg.deploy.LastChangedDeploySnapshot
 import com.sickworm.intellij.jugg.deploy.LastChangedDeployRegistry
+import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestResultModel
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.deploy.run.DeployOptions
 import com.sickworm.intellij.jugg.deploy.run.DeployProgress
@@ -20,6 +25,7 @@ import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
+import com.sickworm.intellij.jugg.logger.JuggLogger
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
 import com.sickworm.intellij.jugg.project.runtime.LastCompileProjectRegistry
 import com.sickworm.intellij.jugg.project.runtime.toCompileOptions
@@ -141,19 +147,37 @@ internal class StandaloneConfigurationRunner(
         )
         currentHandler = handler
         if (canceled.get()) handler.cancel()
+        val logCollector = RunLogCollector()
+        var isListeningProjectLog = false
+        try {
+            JuggLogger.listenProjectLog(services.logKey, logCollector)
+            isListeningProjectLog = true
+        } catch (_: IllegalAccessException) {
+            // Project logger may be unregistered during shutdown or in isolated tests.
+        }
         var invocation: JuggRunInvocationResult? = null
         try {
             services.onBuildStarted(LastCompileProjectRegistry.INSTANCE.detectSwitch(options.projectRootPath))
-            invocation = runCompileAndDeploy(options, handler, request)
+            invocation = runCompileAndDeploy(options, handler, request, logCollector)
             return invocation
         } finally {
+            if (isListeningProjectLog) {
+                try {
+                    JuggLogger.stopListenProjectLog(services.logKey, logCollector)
+                } catch (_: IllegalAccessException) {
+                    // Project unregistration already disposes its dispatcher and all listeners.
+                }
+            }
             LastCompileProjectRegistry.INSTANCE.record(options.projectRootPath)
             services.onBuildFinished(invocation?.runResult, handler)
         }
     }
 
     private fun runCompileAndDeploy(
-        options: JuggGradleCompileOptions, handler: StandaloneCompileUiHandler, request: RunRequest,
+        options: JuggGradleCompileOptions,
+        handler: StandaloneCompileUiHandler,
+        request: RunRequest,
+        logCollector: RunLogCollector,
     ): JuggRunInvocationResult {
         hasAttemptedDeploy = false
         val previousDeploy = LastChangedDeployRegistry.INSTANCE.get(options.projectRootPath)
@@ -172,16 +196,19 @@ internal class StandaloneConfigurationRunner(
                     options, handler, isAndroidTestRun = request.androidTestRunSpec != null,
                 ).also { compileResult = it }
                 if (!compiled.isSuccess) {
-                    attemptResult = compileFailure(compiled, handler, request.isSkipDeploy)
+                    attemptResult = compileFailure(compiled, handler, request.isSkipDeploy, logCollector)
                     break
                 }
                 if (compiled.isGradleCompile) services.initAfterFullBuild(startTime, options)
                 if (request.isSkipDeploy) {
                     attemptResult = result(RunResult(compiled.isGradleCompile, true, false, handler.isCanceled,
-                        isNeedResetHasRun = true), true)
+                        isNeedResetHasRun = true), true, logCollector)
                     break
                 }
-                val deployOutcome = deploy(options, compiled, handler, request.androidTestRunSpec, request.isCleanReinstall, allowFallback)
+                val deployOutcome = deploy(
+                    options, compiled, handler, request.androidTestRunSpec, request.isCleanReinstall,
+                    allowFallback, logCollector,
+                )
                 if (deployOutcome == null) {
                     allowFallback = false
                     handler.isForceGradleCompile = true
@@ -199,7 +226,7 @@ internal class StandaloneConfigurationRunner(
                 compileResult?.isSuccess == true, false, handler.isCanceled,
                 errorLog = compileResult?.errorLog.orEmpty(), failedReason = e.message ?: e.javaClass.name,
             )
-            result(failed, request.isSkipDeploy).copy(isSuccess = false, detail = e.stackTraceToString())
+            result(failed, request.isSkipDeploy, logCollector).copy(isSuccess = false, detail = e.stackTraceToString())
         }
         val finalInvocation = invocation.copy(runResult = invocation.runResult?.let {
             withCompileDetails(it, compileResult, options.projectRootPath, previousDeploy)
@@ -236,13 +263,16 @@ internal class StandaloneConfigurationRunner(
     }
 
     private fun compileFailure(
-        compileResult: CompileTaskResult, handler: StandaloneCompileUiHandler, isSkipDeploy: Boolean,
+        compileResult: CompileTaskResult,
+        handler: StandaloneCompileUiHandler,
+        isSkipDeploy: Boolean,
+        logCollector: RunLogCollector,
     ): JuggRunInvocationResult {
         val runResult = RunResult(
             compileResult.isGradleCompile, false, false, handler.isCanceled,
             errorLog = compileResult.errorLog, failedReason = compileResult.failedReason,
         )
-        return result(runResult, isSkipDeploy)
+        return result(runResult, isSkipDeploy, logCollector)
     }
 
     private fun deploy(
@@ -252,6 +282,7 @@ internal class StandaloneConfigurationRunner(
         androidTestRunSpec: AndroidTestRunSpec?,
         isCleanReinstall: Boolean,
         allowFallback: Boolean,
+        logCollector: RunLogCollector,
     ): JuggRunInvocationResult? {
         val devices = services.deployTargetManager.getTargetDevices(handler.targetDeviceSerial)
         if (devices.isEmpty()) {
@@ -266,9 +297,10 @@ internal class StandaloneConfigurationRunner(
                 isNeedResetHasRun = compileResult.isGradleCompile,
                 failedReason = failedReason,
             )
-            return result(runResult, false)
+            return result(runResult, false, logCollector)
         }
         hasAttemptedDeploy = true
+        val androidTestResultModel = if (androidTestRunSpec != null) AndroidTestResultModel() else null
         val deployResults = devices.mapIndexed { index, device ->
             services.deployerHelper.deploy(DeployOptions(
                 device = device, isLastDevice = index == devices.lastIndex, isMultipleDevices = devices.size > 1,
@@ -281,6 +313,7 @@ internal class StandaloneConfigurationRunner(
                     options.enableCustomApkSignScript
                 }.orEmpty(),
                 androidTestRunSpec = androidTestRunSpec,
+                androidTestResultModel = androidTestResultModel,
                 isCleanReinstall = isCleanReinstall,
             ))
         }
@@ -304,11 +337,18 @@ internal class StandaloneConfigurationRunner(
             isNeedResetHasRun = isNeedResetHasRun,
             failedReason = failedReason,
         )
-        return result(runResult, false)
+        return result(runResult, false, logCollector)
     }
 
-    private fun result(runResult: RunResult, isSkipDeploy: Boolean): JuggRunInvocationResult {
-        val detail = (runResult.errorLog + listOfNotNull(runResult.failedReason)).joinToString("\n")
+    private fun result(
+        runResult: RunResult,
+        isSkipDeploy: Boolean,
+        logCollector: RunLogCollector? = null,
+    ): JuggRunInvocationResult {
+        val collectedLogs = logCollector?.getAllLogs().orEmpty()
+        val detail = collectedLogs.ifBlank {
+            (runResult.errorLog + listOfNotNull(runResult.failedReason)).joinToString("\n")
+        }
         return JuggRunInvocationResult(
             isSuccess = runResult.isInvocationSuccess(isSkipDeploy),
             runResult = runResult,
@@ -333,7 +373,9 @@ internal class StandaloneConfigurationRunner(
 internal class StandaloneForceGradleCompileHelper(
     private val runner: StandaloneConfigurationRunner,
     private val configurationStore: CliRunConfigurationStore,
+    private val logger: Logger = JuggLogger.getGlobalLogger("StandaloneRemoteCommand"),
 ) : ForceGradleCompileHelper() {
+    private val remoteCommandExecutor = RemoteCommandExecutor(logger)
     override fun executeGradleCompile(autoConfirm: Boolean, useCleanAndReinstall: Boolean) {
         executeGradleCompileBlocking(autoConfirm, useCleanAndReinstall)
     }
@@ -368,7 +410,56 @@ internal class StandaloneForceGradleCompileHelper(
         return if (configurationStore.loadCurrent()?.isRemoteCompile == true) "remote" else "local"
     }
 
-    override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult {
-        return RemoteSshInfoResult(false, "Standalone remote SSH configuration is not available.")
+    override fun resolveRemoteCommandTarget(): RemoteCommandTargetResolution {
+        val configuration = configurationStore.loadCurrent()
+            ?: return RemoteCommandTargetResolution(
+                available = false,
+                errorMessage = "Jugg run configuration not found",
+            )
+        val options = try {
+            configuration.toCompileOptions(configurationStore.pathManager)
+        } catch (e: Exception) {
+            logger.warn("Failed to resolve standalone remote command configuration", e)
+            val safeReason = RemoteCommandExecutor.redactSecret(
+                e.message ?: "failed to resolve remote configuration",
+                configuration.remoteSshPassword,
+            )
+            return RemoteCommandTargetResolution(
+                available = false,
+                errorMessage = safeReason,
+            )
+        }
+        return remoteCommandExecutor.resolveTarget(options)
+    }
+
+    override fun executeRemoteCommand(
+        command: String,
+        timeoutSeconds: Int,
+    ): RemoteCommandExecutionResult {
+        val configuration = configurationStore.loadCurrent()
+            ?: return RemoteCommandExecutionResult(
+                exitCode = -1,
+                timedOut = false,
+                target = "",
+                remoteProjectPath = "",
+                errorMessage = "Jugg run configuration not found",
+            )
+        val options = try {
+            configuration.toCompileOptions(configurationStore.pathManager)
+        } catch (e: Exception) {
+            logger.warn("Failed to prepare standalone remote command configuration", e)
+            val safeReason = RemoteCommandExecutor.redactSecret(
+                e.message ?: "failed to prepare remote configuration",
+                configuration.remoteSshPassword,
+            )
+            return RemoteCommandExecutionResult(
+                exitCode = -1,
+                timedOut = false,
+                target = "",
+                remoteProjectPath = "",
+                errorMessage = safeReason,
+            )
+        }
+        return remoteCommandExecutor.execute(options, command, timeoutSeconds)
     }
 }

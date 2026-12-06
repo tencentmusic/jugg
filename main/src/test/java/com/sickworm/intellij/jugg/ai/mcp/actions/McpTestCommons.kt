@@ -6,7 +6,6 @@ import com.intellij.execution.configurations.RunProfile
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
-import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
@@ -50,7 +49,4 @@ open class FakeForceGradleCompileHelper : ForceGradleCompileHelper() {
         throw UnsupportedOperationException("not used in this test")
 
     override fun resolveExecutionType(): String = "local"
-
-    override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult =
-        throw UnsupportedOperationException("not used in this test")
 }

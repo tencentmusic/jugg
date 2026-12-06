@@ -20,7 +20,7 @@ class McpToolActionRegistry(
         const val REINSTALL = "clean-reinstall"
         const val GRADLE_BUILD = "gradle-build"
         const val GET_COMPILE_STATUS = "get-compile-status"
-        const val SSH_INFO = "ssh-info"
+        const val REMOTE_COMMAND = "remote-command"
         const val REPORT_PREPARE = "report-prepare"
         const val REPORT_UPLOAD = "report-upload"
         const val DEVICES = "devices"
@@ -76,7 +76,7 @@ class McpToolActionRegistry(
                 CleanReinstallApkMcpToolAction(),
                 ForceGradleCompileMcpToolAction(),
                 GetCompileStatusMcpToolAction(),
-                RequestRemoteSshInfoMcpToolAction(),
+                RemoteCommandMcpToolAction(),
                 PrepareIssueReportMcpToolAction(),
                 UploadIssueReportMcpToolAction(),
                 DeviceListMcpToolAction(),

@@ -140,7 +140,6 @@ class JuggManager @TestOnly constructor(
         taskRunnerManager = taskRunnerManager,
         logger = JuggLogger.getInstance(project, "JuggDeployerHelper"),
         libraryTestApkBackfillHelper = LibraryTestApkBackfillHelper(
-            project = project,
             pathManager = pathManager,
             deployHistoryManager = deployHistoryManager,
             compileContextManager = compileContextManager,
@@ -189,7 +188,7 @@ class JuggManager @TestOnly constructor(
         logger, controlPanelController, askAiInvestigation)
     private val forceGradleCompileHelper: ForceGradleCompileHelper = IdeaForceGradleCompileHelper(project, juggConfigurationRunner,
         deployFileManager, taskRunnerManager,
-        compileContextManager, logger, controlPanelController)
+        compileContextManager, logger, controlPanelController, pathManager, deployHistoryManager)
     private val mcpInvoker: McpToolInvoker = McpToolInvoker(pathManager.projectDir.absolutePath,
         IdeaMcpRuntime(logger.getInstance("McpRuntime"), pathManager.projectDir.absolutePath, deployTargetManager, deployStateManager, forceGradleCompileHelper, juggConfigurationRunner, deployFileManager, juggCompilerHelper, gitFileChangesDetector, taskRunnerManager, ::recoverAfterRuntimeOwnerChange),
         eventModel = controlPanelController.model,

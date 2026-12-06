@@ -7,7 +7,6 @@ import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
-import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
 import com.sickworm.intellij.jugg.deploy.api.IDevice
@@ -461,13 +460,6 @@ class CompileAndDeployMcpToolActionTest {
                 override fun resolveExecutionType(): String {
                     return "local"
                 }
-
-                override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult {
-                    return RemoteSshInfoResult(
-                        approved = false,
-                        message = "not used in this test",
-                    )
-                }
             }
 
             override val juggConfigurationRunner: IJuggConfigurationRunner = object : IJuggConfigurationRunner {
@@ -513,10 +505,6 @@ class CompileAndDeployMcpToolActionTest {
                 }
 
                 override fun resolveExecutionType(): String = "local"
-
-                override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult {
-                    return RemoteSshInfoResult(approved = false, message = "not used in this test")
-                }
             }
 
             override val juggConfigurationRunner: IJuggConfigurationRunner = object : IJuggConfigurationRunner {

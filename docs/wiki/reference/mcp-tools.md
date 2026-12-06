@@ -40,7 +40,7 @@ Compilation tools may return `isFinal=false` and a `jobId`. In that case, contin
 
 ## Public tools
 
-Standalone supports all tools in this table except `instrument` and `ssh-info`, which require Android Studio. Use `tools/list` to check the tools available in the runtime you are connected to.
+Both Android Studio and Standalone support all 21 public tools in this table, including `instrument` and `remote-command` (only Debug attach requires Android Studio). Use `tools/list` to check the tools available in the runtime you are connected to.
 
 | Tool | Main parameters | Purpose |
 |---|---|---|
@@ -54,7 +54,7 @@ Standalone supports all tools in this table except `instrument` and `ssh-info`, 
 | `gradle-build` | `projectDir`, `waitAppReadyAfterSuccess` | Forces a Gradle build, then continues with installation/startup. |
 | `instrument` | `projectDir`, `sourcePath`, `class`, `method`, `runner`, `extras` | Runs tests from an androidTest source file anchor. |
 | `get-compile-status` | `projectDir`, `jobId`, `waitTimeoutMs` | Queries the status of an asynchronous compilation task. |
-| `ssh-info` | `projectDir`, `reason`, `requestedBy` | Requests remote SSH troubleshooting information. |
+| `remote-command` | `projectDir`, `command`, `reason`, `confirm?`, `timeoutSeconds?` | Runs one non-interactive shell command in the configured remote project directory without exposing SSH credentials; requires explicit user authorization (`confirm=true`, never auto-confirm). |
 | `report-prepare` | `projectDir`, compatibility parameter `serial` | Prepares a diagnostic bundle, ignores the serial, and collects logs from all target devices. |
 | `report-upload` | `projectDir`, `reportId`, `sha256` | Uploads a confirmed diagnostic bundle after verifying it has not changed. |
 | `devices` | `projectDir` | Lists devices and marks the selected device. |
@@ -66,7 +66,7 @@ Standalone supports all tools in this table except `instrument` and `ssh-info`, 
 | `status` | `projectDir`, `refreshChanges` | Queries deployment status and a summary of uncompiled files. |
 | `wait-logs` | `projectDir`, `marker`, `tags`, `timeoutMs` | Waits for an app log marker, crash, or timeout. |
 
-`version`, `list-projects`, and `settings` do not require `projectDir`. Project tools require an absolute project path. `settings` returns `CONFIRMATION_REQUIRED` with the Android Studio prompt until `confirm=true` is explicitly supplied.
+`version`, `list-projects`, and `settings` do not require `projectDir`. Project tools require an absolute project path. `settings` (for guarded edits) and `remote-command` return `CONFIRMATION_REQUIRED` until explicit user approval supplies `confirm=true` (`remote-command` rejects local projects before confirmation and must never be auto-confirmed).
 
 ## Multiple-device behavior
 
@@ -143,6 +143,7 @@ If part of the UI hierarchy cannot be extracted, `layout-dump` preserves valid J
 | `DEVICE_NOT_INTERACTIVE` | The device screen is off or the device is not interactive. |
 | `APP_NOT_FOREGROUND` | The target app is not in the foreground. |
 | `UI_HIERARCHY_INCOMPLETE` | The current window's UI hierarchy is incomplete; the target element cannot be assumed to be absent. |
+| `CONFIRMATION_REQUIRED` | Explicit user approval is required before re-running with `confirm=true` (for example, guarded `settings` edits or `remote-command`). |
 | `INTERNAL_ERROR` | Internal error. |
 
 ## Non-public actions

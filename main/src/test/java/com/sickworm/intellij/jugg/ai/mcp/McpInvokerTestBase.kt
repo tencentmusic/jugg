@@ -107,16 +107,15 @@ abstract class McpInvokerTestBase {
                     null,
                 )
             },
-            fakeAction("ssh-info", def("ssh-info")) { _ ->
+            fakeAction("remote-command", def("remote-command")) { _ ->
                 McpToolResult(
                     McpToolStatus.OK,
-                    "ssh-info executed successfully.",
+                    "remote-command executed successfully (exit code 0).",
                     mapOf(
-                        "user" to "root",
-                        "ip" to "127.0.0.1",
-                        "port" to 22,
-                        "password" to "top-secret",
-                        "sshLoginCommand" to "ssh root@127.0.0.1 -p 22",
+                        "exitCode" to 0,
+                        "target" to "root@127.0.0.1:22",
+                        "remoteProjectPath" to "/workspace/projectA",
+                        "detail" to "ok",
                     ),
                     emptyList(),
                     null,
@@ -240,7 +239,7 @@ abstract class McpInvokerTestBase {
         Assert.assertNull(initResponse.error)
     }
 
-    private fun fakeAction(
+    protected fun fakeAction(
         name: String,
         definition: McpToolDefinition,
         executeFn: (Map<String, Any?>) -> McpToolResult,

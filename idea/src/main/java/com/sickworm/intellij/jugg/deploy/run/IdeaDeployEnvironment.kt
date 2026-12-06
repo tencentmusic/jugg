@@ -79,6 +79,7 @@ class IdeaDeployEnvironment(
                 request.compileUiHandler.testEventSinkFactory?.invoke(deviceName, isShowDeviceSuite)
             },
             cancelSignal = { request.compileUiHandler.isCanceled }, logger = logger,
+            adbFactory = ::createDeviceAdb,
             resultModel = request.androidTestResultModel ?: AndroidTestResultModel(),
             printAggregatedResult = request.isLastDevice && request.isMultipleDevices,
         )

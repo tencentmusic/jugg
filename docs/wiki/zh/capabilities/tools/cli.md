@@ -22,7 +22,7 @@ Jugg CLI 是 Agent 和终端用户访问 Jugg 插件能力的命令行入口。�
 | 运行 androidTest | 支持 | 使用 `instrument`，必须提供 `--source-path` |
 | 查看运行状态和设备信息 | 支持 | 使用 `status`、`devices`、`activity-stack`、`wait-logs` |
 | UI 检查和交互 | 支持 | 使用 `layout-dump`、`view-locate`、`view-inspect`、`tap` |
-| 申请远端诊断信息 | 支持 | 使用 `ssh-info`，需要用户显式同意 |
+| 执行远端诊断命令 | 支持 | 使用 `remote-command`，不暴露 SSH 凭据，且需要用户显式授权（`--confirm true`） |
 
 ## 调用入口
 
@@ -53,7 +53,7 @@ CLI
 - **[Android Test](./cli-android-test.md)**：`instrument`
 - **[运行时与设备](./cli-runtime-device.md)**：`status`、`devices`、`activity-stack`、`wait-logs`
 - **[UI 自动化](./ui-automation.md)**：`layout-dump`、`view-locate`、`view-inspect`、`tap`
-- **[远端诊断](./remote-diagnosis.md)**：`ssh-info`
+- **[远端诊断](./remote-diagnosis.md)**：`remote-command`
 
 精确参数和输出字段见 [CLI 命令参考](../../reference/cli-commands.md) 与 [MCP 工具参考](../../reference/mcp-tools.md)。
 

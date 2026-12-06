@@ -1,11 +1,11 @@
 package com.sickworm.intellij.jugg.deploy.run
 
 import com.sickworm.intellij.jugg.deploy.api.IDevice
-import com.sickworm.intellij.jugg.deploy.api.IRuntimeDevice
 import com.sickworm.intellij.jugg.deploy.api.AndroidVersion
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.apk.ApkFileUnit
 import com.sickworm.intellij.jugg.apk.ApkInfo
+import com.sickworm.intellij.jugg.deploy.IDeviceAdb
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestResultModel
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.deploy.instrument.InstrumentationEvent
@@ -18,7 +18,6 @@ import org.junit.Test
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import java.io.File
-import com.android.ddmlib.IDevice as StudioDevice
 
 class TestLauncherResultTest {
 
@@ -45,6 +44,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -75,6 +75,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -106,6 +107,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             logcatSource = logcatSource,
             runInstrumentation = { _, _, _, lineConsumer, _ ->
@@ -139,6 +141,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             logcatSource = logcatSource,
             logcatSinceTimeProvider = { device, _ ->
@@ -171,6 +174,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -213,6 +217,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -248,6 +253,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -287,6 +293,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -331,6 +338,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -370,6 +378,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -416,6 +425,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { device, _ ->
                 if (device.serialNumber == "emulator-5554") "Pixel_9 API 35" else "Xiaomi 2509 API 36"
             },
@@ -459,6 +469,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -490,6 +501,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -531,6 +543,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -562,6 +575,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = model,
             logcatSource = logcatSource,
@@ -594,6 +608,7 @@ class TestLauncherResultTest {
             consoleOutput = { output.appendLine(it) },
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             runInstrumentation = { _, _, _, lineConsumer, _ ->
                 lineConsumer("INSTRUMENTATION_STATUS: class=com.example.FooTest")
                 lineConsumer("INSTRUMENTATION_STATUS: test=testBar")
@@ -619,6 +634,7 @@ class TestLauncherResultTest {
             consoleOutput = {},
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             runInstrumentation = { _, _, _, _, _ -> -1 },
         )
 
@@ -654,6 +670,7 @@ class TestLauncherSmEventSinkTest {
             },
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherSmEventSinkTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             runInstrumentation = { _, _, _, lineConsumer, _ ->
                 lineConsumer("INSTRUMENTATION_STATUS: class=com.example.FooTest")
                 lineConsumer("INSTRUMENTATION_STATUS: test=testBar")
@@ -688,6 +705,7 @@ class TestLauncherSmEventSinkTest {
             },
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherSmEventSinkTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             logcatSource = logcatSource,
             runInstrumentation = { device, _, _, lineConsumer, _ ->
                 lineConsumer("INSTRUMENTATION_STATUS: class=com.example.FooTest")
@@ -726,6 +744,7 @@ class TestLauncherSmEventSinkTest {
             },
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherSmEventSinkTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             logcatSource = logcatSource,
             runInstrumentation = { device, _, _, lineConsumer, _ ->
                 logcatSource.emit(
@@ -776,6 +795,7 @@ class TestLauncherSmEventSinkTest {
             },
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherSmEventSinkTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             runInstrumentation = { _, _, _, lineConsumer, _ ->
                 lineConsumer("INSTRUMENTATION_STATUS: class=com.example.FooTest")
@@ -806,6 +826,7 @@ class TestLauncherSmEventSinkTest {
             showDeviceSuite = true,
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherSmEventSinkTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { device, _ ->
                 if (device.serialNumber == "emulator-5554") "Pixel_9 API 35" else "Xiaomi 2509 API 36"
             },
@@ -839,17 +860,33 @@ class TestLauncherSmEventSinkTest {
 }
 
 private fun deviceWithSerial(serial: String): IDevice {
-    val device = mock(IRuntimeDevice::class.java)
-    val runtimeDevice = mock(StudioDevice::class.java)
-    `when`(device.runtimeDevice).thenReturn(runtimeDevice)
-    `when`(runtimeDevice.serialNumber).thenReturn(serial)
-    `when`(runtimeDevice.version).thenReturn(com.android.sdklib.AndroidVersion(35))
+    val device = mock(IDevice::class.java)
     `when`(device.serialNumber).thenReturn(serial)
     `when`(device.version).thenReturn(AndroidVersion(35, null))
     `when`(device.getProperty("ro.product.manufacturer")).thenReturn("Google")
     `when`(device.getProperty("ro.product.model")).thenReturn("Pixel_9")
     `when`(device.isOnline).thenReturn(true)
     return device
+}
+
+private fun fakeDeviceAdb(device: IDevice, @Suppress("UNUSED_PARAMETER") logger: Logger): IDeviceAdb = object : IDeviceAdb {
+    override val displayName: String =
+        listOfNotNull(device.getProperty("ro.product.manufacturer"), device.getProperty("ro.product.model"))
+            .joinToString(" ")
+    override val api: Int get() = device.version.apiLevel
+    override val serial: String get() = device.serialNumber
+    override val isOnline: Boolean get() = device.isOnline
+    override fun execAdbShellCmd(cmd: String): String = ""
+    override fun execAdbShellCmdStreaming(
+        cmd: String,
+        lineConsumer: (String) -> Unit,
+        cancelSignal: () -> Boolean,
+    ): Int = 0
+    override fun push(from: File, to: String): Boolean = true
+    override fun pull(from: String, to: File): Boolean = true
+    override fun getDefaultLaunchActivity(apkFile: File): String? = null
+    override fun getArch(packageName: String): String = "ARCH_64_BIT"
+    override fun getProperty(name: String): String? = device.getProperty(name)
 }
 
 class TestLauncherResultSessionTest {
@@ -876,6 +913,7 @@ class TestLauncherResultSessionTest {
             showDeviceSuite = true,
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultSessionTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Pixel_9 API 35" },
             resultModel = sharedModel,
             runInstrumentation = { _, _, _, lineConsumer, _ ->
@@ -897,6 +935,7 @@ class TestLauncherResultSessionTest {
             showDeviceSuite = true,
             cancelSignal = { false },
             logger = Logger.getInstance(TestLauncherResultSessionTest::class.java),
+            adbFactory = ::fakeDeviceAdb,
             deviceDisplayName = { _, _ -> "Xiaomi 2509 API 36" },
             resultModel = sharedModel,
             printAggregatedResult = true,

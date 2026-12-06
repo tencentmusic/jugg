@@ -72,7 +72,7 @@ COMMANDS = {
     "tap":            ("cmd_tap",            "cmd_tap"),
     "devices":        ("cmd_devices",        "cmd_devices"),
     "activity-stack": ("cmd_activity_stack", "cmd_activity_stack"),
-    "ssh-info":       ("cmd_ssh_info",       "cmd_ssh_info"),
+    "remote-command": ("cmd_remote_command", "cmd_remote_command"),
     "report":         ("cmd_report",         "cmd_report"),
     "wait-logs":      ("cmd_wait_logs",      "cmd_wait_logs"),
 }

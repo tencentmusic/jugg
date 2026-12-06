@@ -23,7 +23,7 @@ tags:
 | [运行时与设备](./cli-runtime-device.md) | 查看状态、连接设备、Activity 栈和运行时日志 | `status`、`devices`、`activity-stack`、`wait-logs` |
 | [UI 自动化](./ui-automation.md) | 检查、定位、点击和读取运行时 UI 状态 | `layout-dump`、`view-locate`、`view-inspect`、`tap` |
 | [UI 布局证据](./layout-verify.md) | 基于 UI dump 与 view inspection 形成布局证据，不依赖未注册的批量验证工具 | 公开 UI 证据链 |
-| [远端诊断](./remote-diagnosis.md) | 为远端构建或设备问题申请 SSH 诊断信息 | `ssh-info` 与 Agent 升级流程 |
+| [远端诊断](./remote-diagnosis.md) | 在不暴露 SSH 凭据的前提下，经用户授权后在远端项目目录执行单条非交互式命令 | `remote-command` 与 Agent 升级流程 |
 | [面向 Agent 的 MCP](./mcp.md) | Agent 直接通过 MCP 客户端调用 IDE 插件里的 Jugg 能力 | Jugg MCP endpoint 与已注册 action |
 
 精确的 MCP 工具名、参数和输出字段放在参考分类的 [MCP 工具](../../reference/mcp-tools.md)。

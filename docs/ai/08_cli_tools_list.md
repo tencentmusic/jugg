@@ -36,7 +36,7 @@ The public CLI is an MCP client, except `stop`, which invokes the standalone lau
 | `tap` | `tap` | `--action tap|long-press|swipe`; `--x/--y --unit dp\|px` or `--x-percent/--y-percent`, optional matching `--end-x/--end-y` or percent endpoints; alternatively `--text/--resource-id/--content-desc` with optional `--class-name`; `--duration` → `duration`. |
 | `devices` | `devices` | No command options. |
 | `activity-stack` | `activity-stack` | No command options. |
-| `ssh-info` | `ssh-info` | Required `--reason` → `reason`. |
+| `remote-command` | `remote-command` | Required `--command` (alias `--cmd`) → `command`, `--reason` → `reason`; optional `--confirm true\|false` → `confirm`, `--timeout-seconds` (5–600, default 120) → `timeoutSeconds`. Requires explicit user authorization before `--confirm true` (never auto-confirm). |
 | `report` | `report-prepare`, then `report-upload` | No command options; upload needs interactive confirmation. |
 | `wait-logs` | `wait-logs` | Required `--marker` → Java Pattern `marker`; `--tags t1,t2` → string array; `--timeout-ms` → `timeoutMs` (1,000–300,000 ms; MCP default 30,000). |
 
@@ -64,11 +64,11 @@ Global `settings` routing prefers a supported Runtime owning the candidate proje
 
 ### 3.4 Device selection
 
-Global `--serial` is injected only into device-target MCP calls: `deploy`, `gradle-build`, `clean-reinstall`, `restart`, `instrument`, `status`, `devices`, `layout-dump`, `view-locate`, `view-inspect`, `tap`, `activity-stack`, `wait-logs`, and `report-prepare`. It requires an exact online serial, overrides selected IDEA device or inherited standalone `ANDROID_SERIAL` for this request only, and does not change later calls. `report` accepts the flag but ignores its value and gathers available device error logs best-effort. Without serial, deploy/instrument can process multiple targets and restart affects all targets; single-device UI/log operations return `MULTIPLE_DEVICE` when ambiguous. `compile`, `version`, `stop`, and `ssh-info` do not consume serial.
+Global `--serial` is injected only into device-target MCP calls: `deploy`, `gradle-build`, `clean-reinstall`, `restart`, `instrument`, `status`, `devices`, `layout-dump`, `view-locate`, `view-inspect`, `tap`, `activity-stack`, `wait-logs`, and `report-prepare`. It requires an exact online serial, overrides selected IDEA device or inherited standalone `ANDROID_SERIAL` for this request only, and does not change later calls. `report` accepts the flag but ignores its value and gathers available device error logs best-effort. Without serial, deploy/instrument can process multiple targets and restart affects all targets; single-device UI/log operations return `MULTIPLE_DEVICE` when ambiguous. `compile`, `version`, `stop`, and `remote-command` do not consume serial.
 
 ### 3.5 Host capabilities
 
-Standalone supports the public CLI commands for build, deployment, app restart, device status, diagnostics, UI inspection and interaction, Activity stack, and log waiting. `instrument` and `ssh-info` require IDEA Runtime. Standalone full builds can use the selected remote SSH/iFT profile, though local project-info Gradle work can still precede remote compilation. No authentication dialog is available in standalone: missing credentials or unauthenticated iFT produce terminal failure. Without serial, standalone deploy/restart targets all online devices; a full build without a device can compile but fail at deployment.
+Standalone supports all 21 public MCP tools and CLI commands for build, deployment, `instrument`, `remote-command`, app restart, device status, diagnostics, UI inspection and interaction, Activity stack, and log waiting. Only Debug attach requires IDEA Runtime. Standalone full builds and `remote-command` use the selected remote SSH/iFT profile, though local project-info Gradle work can still precede remote compilation. No authentication dialog is available in standalone: missing credentials or unauthenticated iFT produce terminal failure. `remote-command` rejects local projects before confirmation, returns `CONFIRMATION_REQUIRED` unless explicit user authorization supplies `--confirm true`, redacts configured SSH passwords from captured output, and never exposes SSH credentials. Without serial, standalone deploy/restart targets all online devices; a full build without a device can compile but fail at deployment.
 
 ### 3.6 Long-running calls and output
 

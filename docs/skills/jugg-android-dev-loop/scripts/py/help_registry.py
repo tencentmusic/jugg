@@ -266,11 +266,42 @@ COMMAND_HELP: dict[str, CommandHelp] = {
         "Show current Activity stack.",
         "jugg activity-stack",
     ),
-    "ssh-info": CommandHelp(
-        "ssh-info",
-        "Request remote SSH troubleshooting info when remote compile is enabled.",
-        "jugg ssh-info --reason <reason>",
-        (OptionHelp(("--reason",), "Reason for requesting SSH info.", "<reason>", "reason", True),),
+    "remote-command": CommandHelp(
+        "remote-command",
+        "Run one non-interactive shell command in the configured remote project directory (requires explicit user authorization).",
+        "jugg remote-command --command <cmd> --reason <reason> [--confirm true|false] [--timeout-seconds <5..600>]",
+        (
+            OptionHelp(
+                ("--command", "--cmd"),
+                "Non-interactive shell command to run in the configured remote project directory.",
+                "<cmd>",
+                "command",
+                True,
+            ),
+            OptionHelp(
+                ("--reason",),
+                "Why this remote command is needed for troubleshooting.",
+                "<reason>",
+                "reason",
+                True,
+            ),
+            OptionHelp(
+                ("--confirm",),
+                "Explicit confirmation that the user authorized execution. Never pass --confirm true automatically without prior user approval.",
+                "true|false",
+                "confirm",
+            ),
+            OptionHelp(
+                ("--timeout-seconds", "--timeoutSeconds"),
+                "Maximum execution time in seconds (5..600, default 120).",
+                "<seconds>",
+                "timeoutSeconds",
+            ),
+        ),
+        (
+            "jugg remote-command --command 'ls -la build/outputs' --reason 'Inspect remote build outputs'",
+            "jugg remote-command --command 'ls -la build/outputs' --reason 'Inspect remote build outputs' --confirm true",
+        ),
     ),
     "wait-logs": CommandHelp(
         "wait-logs",

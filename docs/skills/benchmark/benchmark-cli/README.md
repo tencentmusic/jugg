@@ -33,7 +33,7 @@ After routing, confirm the target page with `activity-stack` or `layout-dump`. I
 |----------|-------------|
 | Basic status | `version`, `status`, `devices` |
 | Build and deploy | `compile`, `deploy`, `gradle-build`, `clean-reinstall` |
-| Runtime | `restart`, `activity-stack`, `wait-logs`, `ssh-info` |
+| Runtime | `restart`, `activity-stack`, `wait-logs`, `remote-command` |
 | UI observation and interaction | `layout-dump`, `view-locate`, `view-inspect`, `tap` |
 | androidTest | `instrument` |
 
@@ -108,7 +108,7 @@ Blockers:
 
 | File | Coverage |
 |------|----------|
-| `l2_ssh_device_connectivity.md` | `version`, `devices`, `status`, `ssh-info`, and project-directory selection |
+| `l2_ssh_device_connectivity.md` | `version`, `devices`, `status`, `remote-command`, and project-directory selection |
 | `l2_build_deploy.md` | `compile`, `deploy`, `gradle-build`, `clean-reinstall` |
 | `l2_media_observe.md` | `layout-dump`, `view-locate`, `view-inspect`, `activity-stack`, `wait-logs` |
 | `l2_app_interaction.md` | `restart`, three `tap` modes, and safe interaction decisions |

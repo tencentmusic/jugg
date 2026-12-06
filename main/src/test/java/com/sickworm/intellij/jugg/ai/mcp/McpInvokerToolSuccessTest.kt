@@ -41,17 +41,37 @@ class McpInvokerToolSuccessTest : McpInvokerTestBase() {
     @Test
     fun testToolCallLogIncludesArgumentsAndRedactsSensitiveResponseContent() {
         val model = JuggControlPanelModel()
-        val invoker = newToolInvoker(eventModel = model)
+        val sensitiveRegistry = McpToolRegistry(
+            McpToolActionRegistry(
+                listOf(
+                    fakeAction("remote-command", McpToolActionRegistry().getAction("remote-command")!!.definition) { _ ->
+                        McpToolResult(
+                            McpToolStatus.OK,
+                            "remote-command executed successfully (exit code 0).",
+                            mapOf(
+                                "exitCode" to 0,
+                                "password" to "top-secret",
+                            ),
+                            emptyList(),
+                            null,
+                        )
+                    }
+                )
+            )
+        )
+        val invoker = McpToolInvoker("/tmp/projectA", McpRuntimeHolder.runtime, sensitiveRegistry, eventModel = model)
 
         invoker.invokeMcp(
             McpJsonRpcRequest(
                 method = McpJsonRpc.Method.ToolsCall,
                 id = 41,
                 params = mapOf(
-                    "name" to "ssh-info",
+                    "name" to "remote-command",
                     "arguments" to mapOf(
                         "projectDir" to "/tmp/projectA",
+                        "command" to "echo hi",
                         "reason" to "manual troubleshooting",
+                        "confirm" to true,
                     ),
                 ),
             )
@@ -207,17 +227,19 @@ class McpInvokerToolSuccessTest : McpInvokerTestBase() {
     }
 
     @Test
-    fun testRequestRemoteSshInfoToolCallSuccess() {
+    fun testRemoteCommandToolCallSuccess() {
         val invoker = newToolInvoker()
         val response = invoker.invokeMcp(
             McpJsonRpcRequest(
                 method = McpJsonRpc.Method.ToolsCall,
                 id = 82,
                 params = mapOf(
-                    "name" to "ssh-info",
+                    "name" to "remote-command",
                     "arguments" to mapOf(
                         "projectDir" to "/tmp/projectA",
+                        "command" to "pwd",
                         "reason" to "manual troubleshooting",
+                        "confirm" to true,
                     )
                 )
             )

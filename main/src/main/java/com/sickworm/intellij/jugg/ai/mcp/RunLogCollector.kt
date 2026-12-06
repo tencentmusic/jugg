@@ -24,32 +24,33 @@ class RunLogCollector : Logger() {
         return true
     }
 
-    override fun debug(message: String) {
+    override fun debug(message: String?) {
     }
 
     override fun debug(t: Throwable?) {
     }
 
-    override fun debug(message: String, t: Throwable?) {
+    override fun debug(message: String?, t: Throwable?) {
     }
 
-    override fun info(message: String) {
-        addLog("INFO", message)
+    override fun info(message: String?) {
+        addLog("INFO", message.orEmpty())
     }
 
-    override fun info(message: String, t: Throwable?) {
-        addLog("INFO", message, t)
+    override fun info(message: String?, t: Throwable?) {
+        addLog("INFO", message ?: t?.toString().orEmpty(), t)
     }
 
-    override fun warn(message: String, t: Throwable?) {
-        addLog("WARN", message, t)
+    override fun warn(message: String?, t: Throwable?) {
+        addLog("WARN", message ?: t?.toString().orEmpty(), t)
     }
 
-    override fun error(message: String, t: Throwable?, vararg details: String?) {
+    override fun error(message: String?, t: Throwable?, vararg details: String?) {
+        val baseMessage = message ?: t?.toString().orEmpty()
         val fullMessage = if (details.isNotEmpty()) {
-            "$message. Details: ${details.filterNotNull().joinToString(", ")}"
+            "$baseMessage. Details: ${details.filterNotNull().joinToString(", ")}"
         } else {
-            message
+            baseMessage
         }
         addLog("ERROR", fullMessage, t)
     }
