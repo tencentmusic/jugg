@@ -429,7 +429,7 @@ class IdeaCliRunConfigurationManager(
         ).withRemoteOptions(options)
     }
 
-    /** Copies effective IDEA remote settings without changing the confirmed build identity or provenance. */
+    /** Copies effective IDEA remote and custom APK script settings without changing the confirmed build identity or provenance. */
     private fun CliRunConfiguration.withRemoteOptions(options: JuggRunConfigurationOptions): CliRunConfiguration {
         return copy(
             isRemoteCompile = options.isRemoteCompile,
@@ -449,6 +449,10 @@ class IdeaCliRunConfigurationManager(
             environmentVariables = options.environmentVariables.orEmpty(),
             remoteSyncExcludePatterns = options.remoteSyncExcludePatterns.orEmpty(),
             isRemoteSyncExcludePatternsCustomized = options.isRemoteSyncExcludePatternsCustomized,
+            enableCustomApkInstallScript = options.enableCustomApkInstallScript,
+            customApkInstallScript = options.customApkInstallScript.orEmpty(),
+            enableCustomApkSignScript = options.enableCustomApkSignScript,
+            customApkSignScript = options.customApkSignScript.orEmpty(),
         )
     }
 
@@ -486,6 +490,10 @@ class IdeaCliRunConfigurationManager(
         options.enableAndroidTest = buildTarget == BuildTarget.ANDROID_TEST
         options.remoteSyncExcludePatterns = remoteSyncExcludePatterns
         options.isRemoteSyncExcludePatternsCustomized = isRemoteSyncExcludePatternsCustomized
+        options.enableCustomApkInstallScript = enableCustomApkInstallScript
+        options.customApkInstallScript = customApkInstallScript
+        options.enableCustomApkSignScript = enableCustomApkSignScript
+        options.customApkSignScript = customApkSignScript
     }
 
     private fun isUuid(value: String): Boolean {
