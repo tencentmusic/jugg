@@ -780,6 +780,40 @@ class StandaloneRuntimeTest {
         }
     }
 
+    @Test
+    fun `standalone project services share one apply changes executor with deploy environment`() {
+        val projectDir = temporaryFolder.newFolder("shared-executor-project")
+        val sdkDir = temporaryFolder.newFolder("fake-android-sdk")
+        val platformToolsDir = File(sdkDir, "platform-tools").apply { mkdirs() }
+        File(platformToolsDir, "adb").createNewFile()
+        File(platformToolsDir, "adb.exe").createNewFile()
+        File(projectDir, "local.properties").writeText("sdk.dir=${sdkDir.absolutePath.replace("\\", "\\\\")}\n")
+
+        org.mockito.Mockito.mockConstruction(
+            com.sickworm.intellij.jugg.deploy.run.StandaloneDeviceManager::class.java,
+        ) { deviceManager, _ ->
+            org.mockito.Mockito.`when`(deviceManager.adbExecutablePath).thenReturn("adb")
+        }.use {
+            org.mockito.Mockito.mockConstruction(
+                com.sickworm.intellij.jugg.deploy.run.StandaloneApplyChangesExecutor::class.java,
+            ).use { executors ->
+                val services = StandaloneProjectServices(
+                    projectDir = projectDir,
+                    runtimeInfo = RuntimeInfo("standalone", "4.0", "java-17", "build-1"),
+                    activity = StandaloneDaemonActivity(),
+                    resources = StandaloneProjectResources(),
+                )
+                try {
+                    val environment = services.deployEnvironment()
+                    assertEquals(1, executors.constructed().size)
+                    kotlin.test.assertSame(executors.constructed().single(), environment.applyChangesExecutor)
+                } finally {
+                    services.close()
+                }
+            }
+        }
+    }
+
     private fun onProjectCloseLog(action: () -> Unit): Logger {
         return object : DefaultLogger("StandaloneRuntimeTest") {
             override fun info(message: String?) {
