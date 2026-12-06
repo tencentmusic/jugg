@@ -4,6 +4,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.project.runtime.IHostTaskExecutor
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.RuntimeOwnerStore
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
 import com.sickworm.intellij.jugg.server.JuggServer
 import kotlinx.coroutines.CoroutineScope
@@ -94,14 +95,87 @@ class JuggDeploymentCacheStoreTest {
         assertEquals(currentEntry, restored.load("current-device", "package"))
     }
 
-    private fun createStore(pathManager: JuggPathManager): JuggDeploymentCacheStore {
+    @Test
+    fun `constructing store does not block on held project write lock or claim runtime owner`() {
+        val pathManager = JuggPathManager(Files.createTempDirectory("jugg-cache-lazy-init").toFile())
+        val standaloneTaskRunner = createTaskRunnerManager(pathManager, "standalone")
+        val ideaTaskRunner = createTaskRunnerManager(pathManager, "idea")
+        val lockHeld = CountDownLatch(1)
+        val releaseLock = CountDownLatch(1)
+        val constructed = CountDownLatch(1)
+
+        val lockHolder = Thread {
+            standaloneTaskRunner.runProjectWriteLocked("standalone build") {
+                lockHeld.countDown()
+                releaseLock.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val constructorThread = Thread {
+            JuggDeploymentCacheStore(pathManager.deploymentCacheDbFile, ideaTaskRunner)
+            constructed.countDown()
+        }
+
+        lockHolder.start()
+        assertTrue(lockHeld.await(5, TimeUnit.SECONDS))
+        assertEquals("standalone", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+
+        constructorThread.start()
+        val completedWithoutBlocking = try {
+            constructed.await(500, TimeUnit.MILLISECONDS)
+        } finally {
+            releaseLock.countDown()
+            lockHolder.join(5_000)
+            constructorThread.join(5_000)
+        }
+
+        assertTrue(
+            "Constructing JuggDeploymentCacheStore should not block on project write lock",
+            completedWithoutBlocking,
+        )
+        assertEquals("standalone", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+        assertNull(ideaTaskRunner.consumeRuntimeOwnerChange())
+    }
+
+    @Test
+    fun `read-only cache operations preserve existing runtime owner`() {
+        val pathManager = JuggPathManager(Files.createTempDirectory("jugg-cache-read-owner").toFile())
+        val standaloneTaskRunner = createTaskRunnerManager(pathManager, "standalone")
+        val ideaTaskRunner = createTaskRunnerManager(pathManager, "idea")
+        val apkFile = File(pathManager.projectDir, "app.apk").apply { createNewFile() }
+        val entry = cacheEntry(apkFile.path)
+
+        JuggDeploymentCacheStore(pathManager.deploymentCacheDbFile, standaloneTaskRunner)
+            .store("device", "package", entry)
+        assertEquals("standalone", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+
+        val ideaStore = JuggDeploymentCacheStore(pathManager.deploymentCacheDbFile, ideaTaskRunner)
+        ideaStore.preInit()
+        val loaded = ideaStore.load("device", "package")
+        val state = ideaStore.currentState()
+
+        assertEquals(entry, loaded)
+        assertTrue(state.generation.isNotEmpty())
+        assertEquals("standalone", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+        assertNull(ideaTaskRunner.consumeRuntimeOwnerChange())
+
+        standaloneTaskRunner.runProjectWriteLocked("next standalone run") {}
+        assertNull(standaloneTaskRunner.consumeRuntimeOwnerChange())
+    }
+
+    private fun createStore(
+        pathManager: JuggPathManager,
+        runtimeType: String = "idea",
+    ): JuggDeploymentCacheStore {
         return JuggDeploymentCacheStore(
             cacheDbFile = pathManager.deploymentCacheDbFile,
-            taskRunnerManager = createTaskRunnerManager(pathManager),
+            taskRunnerManager = createTaskRunnerManager(pathManager, runtimeType),
         )
     }
 
-    private fun createTaskRunnerManager(pathManager: JuggPathManager): TaskRunnerManager {
+    private fun createTaskRunnerManager(
+        pathManager: JuggPathManager,
+        runtimeType: String = "idea",
+    ): TaskRunnerManager {
         return TaskRunnerManager(
             logger = mock<Logger>(),
             deployStateManager = mock<IDeployStateManager>(),
@@ -114,7 +188,7 @@ class JuggDeploymentCacheStoreTest {
                 }
             },
             pathManager = pathManager,
-            runtimeType = "idea",
+            runtimeType = runtimeType,
             runtimeVersion = "test",
             coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         )
