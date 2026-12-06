@@ -6,14 +6,13 @@ import com.google.gson.JsonParser
 import com.sickworm.intellij.jugg.ai.skills.agents.InstallAgents
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
+import com.sickworm.intellij.jugg.project.runtime.isExecutionLockHeld
 import com.sickworm.intellij.jugg.project.runtime.withGlobalResourceLock
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
-import java.nio.channels.OverlappingFileLockException
 import java.util.zip.ZipInputStream
 
 /**
@@ -342,19 +341,7 @@ object JuggCliAutoUpdater {
     }
 
     internal fun isProjectLockHeld(projectDir: File): Boolean {
-        val lockFile = File(projectDir, "build/jugg/runtime.lock")
-        if (!lockFile.isFile) return false
-        return try {
-            RandomAccessFile(lockFile, "rw").channel.use { channel ->
-                val lock = channel.tryLock() ?: return true
-                lock.release()
-                false
-            }
-        } catch (_: OverlappingFileLockException) {
-            true
-        } catch (_: IOException) {
-            true
-        }
+        return isExecutionLockHeld(File(projectDir, "build/jugg/runtime.lock"))
     }
 
     private fun callMcpTool(port: Int, toolName: String, arguments: Map<String, Any>): JsonObject? {

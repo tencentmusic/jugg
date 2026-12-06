@@ -28,7 +28,9 @@ from hook_common import (
     has_session_write_seen,
     has_pending_files,
     payload_debug_suffix,
+    COMPLETE_FLAG_RELATIVE_PATH,
     PROJECT_CWDS_KEY,
+    PROJECT_ROOT_MARKERS,
     read_hook_state,
     read_json_payload,
     read_status_snapshot,
@@ -121,6 +123,35 @@ def _command_mentions_project(commands: list[str], project_dir: str, base_cwd: s
     return False
 
 
+def _canonical_dir(path: str) -> str:
+    try:
+        return str(Path(path).resolve())
+    except OSError:
+        return path
+
+
+def _is_direct_project_cwd(project_cwd: str) -> bool:
+    """Return True when project_cwd itself has Gradle or Jugg baseline markers."""
+    try:
+        directory = Path(project_cwd).resolve()
+    except OSError:
+        return False
+    if directory.joinpath(*COMPLETE_FLAG_RELATIVE_PATH).is_file():
+        return True
+    return any((directory / marker).exists() for marker in PROJECT_ROOT_MARKERS)
+
+
+def _project_cwd_in_recorded_projects(state: dict[str, Any], project_cwd: str) -> bool:
+    project_cwds = state.get(PROJECT_CWDS_KEY)
+    if not isinstance(project_cwds, list) or not project_cwds:
+        return False
+    resolved_project_cwd = _canonical_dir(project_cwd)
+    return any(
+        isinstance(candidate, str) and candidate and _canonical_dir(candidate) == resolved_project_cwd
+        for candidate in project_cwds
+    )
+
+
 def _candidate_project_cwds(
     state: dict[str, Any],
     project_cwd: str,
@@ -131,14 +162,57 @@ def _candidate_project_cwds(
     project_cwds = state.get(PROJECT_CWDS_KEY)
     if not isinstance(project_cwds, list) or not project_cwds:
         return []
+    resolved_project_cwd = _canonical_dir(project_cwd)
     candidates: list[str] = []
     for candidate in project_cwds:
-        if isinstance(candidate, str) and candidate and candidate != project_cwd and candidate not in candidates:
+        if (
+            isinstance(candidate, str)
+            and candidate
+            and _canonical_dir(candidate) != resolved_project_cwd
+            and candidate not in candidates
+        ):
             candidates.append(candidate)
     if len(candidates) <= 1:
         return candidates
     matched = [candidate for candidate in candidates if _command_mentions_project(commands, candidate, cwd)]
     return matched if matched else candidates
+
+
+def _resolve_status_targets(
+    home: Path,
+    state: dict[str, Any],
+    project_cwd: str,
+    cwd: str,
+    commands: list[str],
+) -> list[tuple[str, dict[str, Any], bool]]:
+    candidates = _candidate_project_cwds(state, project_cwd, cwd, commands)
+    # When project_cwd is a parent/non-project workspace and session writes already identified
+    # nested project roots, query those roots first so CLI unique-child auto-resolution does not
+    # attribute the nested project's status to the parent workspace path.
+    if (
+        candidates
+        and not _project_cwd_in_recorded_projects(state, project_cwd)
+        and not _is_direct_project_cwd(project_cwd)
+    ):
+        targets: list[tuple[str, dict[str, Any], bool]] = []
+        for candidate in candidates:
+            candidate_structured = read_status_snapshot(home, candidate)
+            if candidate_structured is not None:
+                targets.append((candidate, candidate_structured, True))
+        if targets:
+            return targets
+        structured = read_status_snapshot(home, project_cwd)
+        return [(project_cwd, structured, False)] if structured is not None else []
+
+    structured = read_status_snapshot(home, project_cwd)
+    if structured is not None:
+        return [(project_cwd, structured, False)]
+    targets = []
+    for candidate in candidates:
+        candidate_structured = read_status_snapshot(home, candidate)
+        if candidate_structured is not None:
+            targets.append((candidate, candidate_structured, True))
+    return targets
 
 
 def _evaluate_gradle_target(
@@ -153,7 +227,7 @@ def _evaluate_gradle_target(
     session_write_seen = has_session_write_seen(state)
     project_cwds = state.get(PROJECT_CWDS_KEY)
     if client == "antigravity" and isinstance(project_cwds, list) and project_cwds:
-        session_write_seen = session_write_seen and target_project_cwd in project_cwds
+        session_write_seen = session_write_seen and _project_cwd_in_recorded_projects(state, target_project_cwd)
     if not is_remote_compile and not session_write_seen:
         return False, False, "exit: allow raw gradle command because no session write was recorded"
 
@@ -264,19 +338,11 @@ def main() -> int:
         emit_allow(args.client)
         return 0
 
-    structured = read_status_snapshot(home, project_cwd)
-    if structured is not None:
-        targets = [(project_cwd, structured, False)]
-    else:
-        targets = []
-        for candidate in _candidate_project_cwds(state, project_cwd, cwd, commands):
-            candidate_structured = read_status_snapshot(home, candidate)
-            if candidate_structured is not None:
-                targets.append((candidate, candidate_structured, True))
-        if not targets:
-            debug_log("JUGG-COMMAND", "exit: project is not available to jugg")
-            emit_allow(args.client)
-            return 0
+    targets = _resolve_status_targets(home, state, project_cwd, cwd, commands)
+    if not targets:
+        debug_log("JUGG-COMMAND", "exit: project is not available to jugg")
+        emit_allow(args.client)
+        return 0
 
     try:
         block_count = int(state.get("gradleBlockCount", 0) or 0)

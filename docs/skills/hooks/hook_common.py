@@ -298,8 +298,14 @@ def _directory_from_path_value(value: str, base_cwd: str | None = None) -> str |
     path = _path_from_string(value, base_cwd)
     if path is None:
         return None
-    directory = path if path.is_dir() else path.parent
-    return str(directory.resolve()) if directory.exists() else None
+    try:
+        if path.is_dir():
+            return str(path.resolve())
+        if path.is_file():
+            return str(path.parent.resolve())
+    except OSError:
+        return None
+    return None
 
 
 def _find_project_root_from_path(value: str, base_cwd: str | None = None) -> str | None:
@@ -338,7 +344,10 @@ def resolve_project_cwd(state: dict[str, Any], payload: dict[str, Any], fallback
             return resolved_stored
 
     for value in _collect_keyed_strings(payload, PROJECT_CWD_KEYS):
-        project_root = _find_project_root_from_path(value, fallback_cwd)
+        workspace_dir = _directory_from_path_value(value, fallback_cwd)
+        if not workspace_dir:
+            continue
+        project_root = _find_project_root_from_path(workspace_dir)
         if project_root:
             return project_root
 
@@ -428,12 +437,55 @@ def discover_available_projects(workspace_roots: list[str]) -> list[str]:
     return projects
 
 
-def project_cwds_for_files(file_paths: list[str], projects: list[str]) -> tuple[list[str], list[str]]:
+def _normalize_base_cwds(base_cwds: list[str] | None) -> list[str]:
+    if not base_cwds:
+        return []
+    normalized: list[str] = []
+    for base in base_cwds:
+        if not isinstance(base, str) or not base.strip():
+            continue
+        resolved = canonical_path(base, os.getcwd())
+        if resolved and resolved not in normalized:
+            normalized.append(resolved)
+    return normalized
+
+
+def _resolve_file_path(value: str, base_cwds: list[str] | None = None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate or "\n" in candidate:
+        return None
+    if candidate.startswith("file://"):
+        candidate = candidate[7:]
+    if Path(candidate).expanduser().is_absolute():
+        return canonical_path(value)
+    candidates = _normalize_base_cwds(base_cwds)
+    if not candidates:
+        return canonical_path(value, os.getcwd())
+    for base in candidates:
+        resolved = _path_from_string(value, base)
+        if resolved is None:
+            continue
+        try:
+            exists = resolved.exists()
+        except OSError:
+            exists = False
+        if exists:
+            return str(resolved)
+    return canonical_path(value, candidates[0])
+
+
+def project_cwds_for_files(
+    file_paths: list[str],
+    projects: list[str],
+    base_cwds: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
     matched: list[str] = []
     unmatched: list[str] = []
     normalized_projects = sorted((str(Path(project).resolve()) for project in projects), key=len, reverse=True)
     for file_path in file_paths:
-        resolved = canonical_path(file_path, os.getcwd())
+        resolved = _resolve_file_path(file_path, base_cwds)
         if not resolved:
             unmatched.append(file_path)
             continue
@@ -574,16 +626,33 @@ def get_session_write_file_names(state: dict[str, Any]) -> list[str]:
     return names
 
 
-def mark_session_write_seen(state: dict[str, Any], file_paths: list[str] | None = None) -> None:
+def _state_base_cwds(state: dict[str, Any]) -> list[str]:
+    candidates: list[str] = []
+    project_cwd = state.get(PROJECT_CWD_KEY)
+    if isinstance(project_cwd, str) and project_cwd.strip():
+        candidates.append(project_cwd)
+    for key in (PROJECT_CWDS_KEY, AVAILABLE_PROJECTS_KEY, WORKSPACE_ROOTS_KEY):
+        values = state.get(key)
+        if isinstance(values, list):
+            candidates.extend(value for value in values if isinstance(value, str) and value.strip())
+    return candidates
+
+
+def mark_session_write_seen(
+    state: dict[str, Any],
+    file_paths: list[str] | None = None,
+    base_cwds: list[str] | None = None,
+) -> None:
     state[SESSION_WRITE_SEEN_KEY] = True
     state[LAST_WRITE_TIME_MS_KEY] = int(time.time() * 1000)
     if not file_paths:
         return
+    resolved_bases = base_cwds if base_cwds is not None else _state_base_cwds(state)
     paths = state.get(SESSION_WRITE_FILES_KEY)
     if not isinstance(paths, list):
         paths = []
     for path in file_paths:
-        resolved = canonical_path(path, os.getcwd())
+        resolved = _resolve_file_path(path, resolved_bases)
         if resolved and resolved not in paths:
             paths.append(resolved)
     state[SESSION_WRITE_FILES_KEY] = paths

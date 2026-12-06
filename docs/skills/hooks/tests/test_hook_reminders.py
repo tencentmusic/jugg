@@ -31,6 +31,7 @@ def _write_fake_jugg_cli(
     enabled_android_test: bool = False,
     execution_type: str = "local",
     expected_cwd: str | None = None,
+    allowed_cwds: list[str] | None = None,
 ) -> None:
     jugg_bin = Path(home) / ".jugg" / "bin"
     jugg_bin.mkdir(parents=True, exist_ok=True)
@@ -38,10 +39,11 @@ def _write_fake_jugg_cli(
     files_json = json.dumps(files or [])
     enabled_android_test_python = "True" if enabled_android_test else "False"
     cwd_assertion = ""
-    if expected_cwd:
+    accepted_cwds = [expected_cwd] if expected_cwd else (list(allowed_cwds) if allowed_cwds else None)
+    if accepted_cwds:
         cwd_assertion = (
             "import os, sys\n"
-            f"if os.getcwd() != {expected_cwd!r}:\n"
+            f"if os.getcwd() not in {accepted_cwds!r}:\n"
             "    print('wrong cwd: ' + os.getcwd(), file=sys.stderr)\n"
             "    sys.exit(7)\n"
         )
@@ -1042,6 +1044,175 @@ class HookReminderDecisionTest(unittest.TestCase):
         self.assertIn("COMMAND GATE", agy_response.get("reason", ""))
         self.assertEqual(2, claude_cmd.returncode)
         self.assertIn("COMMAND GATE", claude_cmd.stderr)
+
+    def test_command_hook_blocks_nested_project_when_parent_workspace_auto_resolves(self):
+        hooks = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as workspace:
+            workspace_path = Path(workspace).resolve()
+            project = workspace_path / "app"
+            baseline = project / "build/jugg/database/compile_context.db/complete_flag"
+            baseline.parent.mkdir(parents=True)
+            baseline.touch()
+            (project / "settings.gradle.kts").touch()
+            source = project / "src/main/java/HookEdit.kt"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            # Mirror jugglib unique-child auto-resolution: status succeeds from both parent workspace and nested project,
+            # returning project-relative file paths.
+            _write_fake_jugg_cli(
+                home,
+                total=1,
+                files=["src/main/java/HookEdit.kt"],
+                allowed_cwds=[str(workspace_path), str(project)],
+            )
+
+            agy_payload = {
+                "conversationId": "agy-parent-auto-resolve",
+                "cwd": str(workspace_path),
+                "workspacePaths": [str(workspace_path)],
+            }
+            subprocess.run(
+                [sys.executable, str(hooks / "edit.py"), "--client", "antigravity"],
+                input=json.dumps({
+                    **agy_payload,
+                    "toolCall": {"name": "write_to_file", "args": {"filePath": str(source)}},
+                }),
+                capture_output=True,
+                text=True,
+                cwd=home,
+                env=_hook_env(home),
+                check=True,
+            )
+            agy_cmd = subprocess.run(
+                [sys.executable, str(hooks / "command.py"), "--client", "antigravity"],
+                input=json.dumps({
+                    **agy_payload,
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": "cd app && ./gradlew :app:compileDebugKotlin"},
+                    },
+                }),
+                capture_output=True,
+                text=True,
+                cwd=home,
+                env=_hook_env(home),
+                check=True,
+            )
+            agy_response = json.loads(agy_cmd.stdout)
+
+            # Claude from parent workspace must also resolve relative pending paths against the nested project.
+            claude_payload = {"session_id": "claude-parent-auto-resolve", "cwd": str(workspace_path)}
+            subprocess.run(
+                [sys.executable, str(hooks / "edit.py"), "--client", "claude"],
+                input=json.dumps({
+                    **claude_payload,
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": str(source)},
+                }),
+                capture_output=True,
+                text=True,
+                cwd=str(workspace_path),
+                env=_hook_env(home),
+                check=True,
+            )
+            claude_blocked = subprocess.run(
+                [sys.executable, str(hooks / "command.py"), "--client", "claude"],
+                input=json.dumps({
+                    **claude_payload,
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "cd app && ./gradlew :app:compileDebugKotlin"},
+                }),
+                capture_output=True,
+                text=True,
+                cwd=str(workspace_path),
+                env=_hook_env(home),
+                check=False,
+            )
+
+            # Unrelated project-relative pending file must allow rather than failing path lookup against parent workspace.
+            _write_fake_jugg_cli(
+                home,
+                total=1,
+                files=["src/main/java/Unrelated.kt"],
+                allowed_cwds=[str(workspace_path), str(project)],
+            )
+            claude_unrelated = subprocess.run(
+                [sys.executable, str(hooks / "command.py"), "--client", "claude"],
+                input=json.dumps({
+                    **claude_payload,
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "cd app && ./gradlew :app:compileDebugKotlin"},
+                }),
+                capture_output=True,
+                text=True,
+                cwd=str(workspace_path),
+                env=_hook_env(home),
+                check=False,
+            )
+
+        self.assertEqual("deny", agy_response.get("decision"))
+        self.assertIn("COMMAND GATE", agy_response.get("reason", ""))
+        self.assertEqual(2, claude_blocked.returncode)
+        self.assertIn("COMMAND GATE", claude_blocked.stderr)
+        self.assertEqual(0, claude_unrelated.returncode)
+
+    def test_command_hook_allows_unedited_sibling_project_in_antigravity_workspace(self):
+        hooks = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as workspace:
+            workspace_path = Path(workspace).resolve()
+            edited_project = workspace_path / "android"
+            sibling_project = workspace_path / "sibling"
+            for proj in (edited_project, sibling_project):
+                baseline = proj / "build/jugg/database/compile_context.db/complete_flag"
+                baseline.parent.mkdir(parents=True)
+                baseline.touch()
+                (proj / "settings.gradle.kts").touch()
+            source = edited_project / "src/main/java/HookEdit.kt"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            _write_fake_jugg_cli(
+                home,
+                total=1,
+                files=["src/main/java/HookEdit.kt"],
+                allowed_cwds=[str(edited_project), str(sibling_project)],
+            )
+
+            base_payload = {
+                "conversationId": "agy-sibling-project",
+                "workspacePaths": [str(workspace_path)],
+            }
+            subprocess.run(
+                [sys.executable, str(hooks / "edit.py"), "--client", "antigravity"],
+                input=json.dumps({
+                    **base_payload,
+                    "cwd": str(workspace_path),
+                    "toolCall": {"name": "write_to_file", "args": {"filePath": str(source)}},
+                }),
+                capture_output=True,
+                text=True,
+                cwd=home,
+                env=_hook_env(home),
+                check=True,
+            )
+            sibling_cmd = subprocess.run(
+                [sys.executable, str(hooks / "command.py"), "--client", "antigravity"],
+                input=json.dumps({
+                    **base_payload,
+                    "cwd": str(sibling_project),
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {"CommandLine": "./gradlew :app:compileDebugKotlin"},
+                    },
+                }),
+                capture_output=True,
+                text=True,
+                cwd=home,
+                env=_hook_env(home),
+                check=True,
+            )
+            sibling_response = json.loads(sibling_cmd.stdout)
+
+        self.assertEqual("allow", sibling_response.get("decision"))
 
     def test_command_hook_filters_to_mentioned_nested_project(self):
         script = Path(__file__).resolve().parent.parent / "command.py"

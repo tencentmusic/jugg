@@ -2,10 +2,12 @@ package com.sickworm.intellij.jugg.cmdline
 
 import org.junit.Test
 import com.google.gson.JsonParser
+import com.sickworm.intellij.jugg.runtime.PluginInfoReader
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
 import java.util.jar.JarFile
+import java.util.jar.Manifest
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 import javax.tools.ToolProvider
@@ -59,6 +61,36 @@ class CmdLineDistributionArchitectureTest {
             assertTrue(installCmd.contains("StandaloneBundleInstallerMain \"%~dp0.\" %*"))
             assertTrue(posixCli.contains("sys.version_info < (3, 7)"))
             assertTrue(windowsCli.contains("sys.version_info >= (3, 7)"))
+        }
+    }
+
+    @Test
+    fun `standalone bundle and runtime metadata preserve version and release channel`() {
+        val distributionDir = findRepoFile("cmd_line/build/distributions")
+        val bundle = distributionDir.listFiles().orEmpty().single {
+            it.name.startsWith("jugg-standalone-") && it.extension == "zip"
+        }
+        ZipFile(bundle).use { zip ->
+            val manifest = zip.getInputStream(zip.getEntry("standalone_bundle_manifest.json")).reader().use {
+                JsonParser.parseReader(it).asJsonObject
+            }
+            val targetVersion = manifest.get("targetVersion").asString
+            val releaseChannel = manifest.get("releaseChannel").asString
+            assertTrue(targetVersion.isNotBlank(), "targetVersion must not be blank")
+            assertEquals("jugg-standalone-$targetVersion.zip", bundle.name)
+            assertEquals(targetVersion, PluginInfoReader.getPluginVersion())
+
+            val cmdLineJarEntry = zip.entries().asSequence().single {
+                it.name.startsWith("jars/cmd_line-") && it.name.endsWith(".jar")
+            }
+            val packagedRuntimeVersion = zip.getInputStream(cmdLineJarEntry).use { readPackagedRuntimeVersion(it) }
+            assertEquals(targetVersion, packagedRuntimeVersion)
+
+            val explicitPluginVersion = System.getProperty("jugg.test.explicitPluginVersion")
+            if (!explicitPluginVersion.isNullOrBlank()) {
+                assertEquals(explicitPluginVersion, targetVersion)
+            }
+            assertEquals(expectedReleaseChannel(targetVersion), releaseChannel)
         }
     }
 
@@ -153,6 +185,26 @@ class CmdLineDistributionArchitectureTest {
     private fun ZipFile.readText(path: String): String {
         val entry = assertNotNull(getEntry(path), "Missing bundle entry: $path")
         return getInputStream(entry).reader().use { it.readText() }
+    }
+
+    private fun readPackagedRuntimeVersion(input: InputStream): String? {
+        java.util.jar.JarInputStream(input).use { jar ->
+            while (true) {
+                val entry = jar.nextJarEntry ?: return null
+                if (entry.name == "META-INF/JUGG_PLUGIN_INFO.MF") {
+                    return Manifest(jar).mainAttributes.getValue("Version")
+                }
+            }
+        }
+    }
+
+    private fun expectedReleaseChannel(version: String): String {
+        return when {
+            version.contains("SNAPSHOT") -> "snapshot"
+            version.contains("-canary") -> "canary"
+            version.contains("-dev") -> "dev"
+            else -> "stable"
+        }
     }
 
     private companion object {
