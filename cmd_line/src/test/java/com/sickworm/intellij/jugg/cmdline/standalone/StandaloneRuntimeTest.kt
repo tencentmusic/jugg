@@ -490,9 +490,8 @@ class StandaloneRuntimeTest {
         registry = StandaloneProjectRegistry(RuntimeInfo("standalone", "4.0", "java-11", "build-1")).apply {
             initialize(projectA)
         }
-        val apkInfoFile = File(JuggPathManager(projectB).compileContextDbDir, "apks/apks.json")
-        apkInfoFile.parentFile.mkdirs()
-        apkInfoFile.writeText("{")
+        val runtimeLockFile = JuggPathManager(projectB).runtimeLockFile
+        assertTrue(runtimeLockFile.mkdirs())
 
         val failure = runCatching { registry!!.initialize(projectB) }.exceptionOrNull()
 
@@ -500,7 +499,7 @@ class StandaloneRuntimeTest {
         assertFailsWith<IllegalAccessException> {
             JuggLogger.getInstance(projectB.canonicalPath, "StandaloneRuntimeTest")
         }
-        apkInfoFile.delete()
+        assertTrue(runtimeLockFile.delete())
         assertEquals(projectB.canonicalPath, registry!!.initialize(projectB).projectDir)
     }
 
