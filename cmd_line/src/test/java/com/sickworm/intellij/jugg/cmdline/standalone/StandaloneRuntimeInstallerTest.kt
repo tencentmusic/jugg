@@ -1,9 +1,11 @@
 package com.sickworm.intellij.jugg.cmdline.standalone
 
 import com.google.gson.Gson
+import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
 import org.junit.Assume.assumeFalse
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -116,6 +118,46 @@ class StandaloneRuntimeInstallerTest {
     }
 
     @Test
+    fun `install stops lease-backed daemon without bootstrap arguments and spares control invocations`() {
+        val temp = Files.createTempDirectory("jugg-standalone-lease-stop").toFile()
+        val isolatedHome = temp.resolve("user-home").apply { mkdirs() }
+        val juggRoot = temp.resolve("jugg-root").apply { mkdirs() }
+        val foreignRoot = temp.resolve("foreign-root").apply { mkdirs() }
+        val bundleDir = temp.resolve("bundle")
+        bundle(bundleDir, "build-1", "runtime")
+        val targetLeaseDaemon = startLeaseHolder(isolatedHome, "standalone", juggRoot)
+        val foreignLeaseDaemon = startLeaseHolder(isolatedHome, "standalone", foreignRoot)
+        val verifyControl = startFakeStandaloneControl(temp.resolve("control"), juggRoot, "--verify")
+        try {
+            val java = File(System.getProperty("java.home"), "bin/java")
+            val installProcess = ProcessBuilder(
+                java.path,
+                "-Duser.home=${isolatedHome.path}",
+                "-cp",
+                System.getProperty("java.class.path"),
+                StandaloneRuntimeInstallerTest::class.java.name,
+                "install",
+                juggRoot.path,
+                temp.resolve("bin").path,
+                bundleDir.path,
+            ).redirectErrorStream(true).start()
+            assertTrue(installProcess.waitFor(20, TimeUnit.SECONDS), "Isolated installer timed out")
+            val output = installProcess.inputStream.bufferedReader().readText()
+            assertEquals(0, installProcess.exitValue(), output)
+
+            assertTrue(targetLeaseDaemon.waitFor(5, TimeUnit.SECONDS), "Lease-backed daemon should be stopped on install")
+            assertFalse(foreignLeaseDaemon.waitFor(200, TimeUnit.MILLISECONDS), "Foreign-root lease daemon must stay alive")
+            assertFalse(verifyControl.waitFor(200, TimeUnit.MILLISECONDS), "Control --verify process must stay alive")
+        } finally {
+            listOf(targetLeaseDaemon, foreignLeaseDaemon, verifyControl).forEach {
+                it.destroyForcibly()
+                it.waitFor(5, TimeUnit.SECONDS)
+            }
+            temp.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `install can downgrade runtime and change channel`() {
         val root = Files.createTempDirectory("jugg-standalone-takeover").toFile()
         val installer = StandaloneRuntimeInstaller(root.resolve("home"), root.resolve("bin"))
@@ -132,6 +174,178 @@ class StandaloneRuntimeInstallerTest {
 
         assertEquals("build-3", installer.readActiveManifest()?.releaseBuildId)
         assertEquals("beta", installer.readActiveManifest()?.releaseChannel)
+    }
+
+    @Test
+    fun `invalid releaseBuildId is rejected before mutating target directories`() {
+        val root = Files.createTempDirectory("jugg-standalone-invalid-build-id").toFile()
+        val home = root.resolve("home")
+        val binDir = root.resolve("bin")
+        val installer = StandaloneRuntimeInstaller(home, binDir)
+        installer.installValidated(bundle(root.resolve("active"), "build-1", "active"))
+
+        val absEscaped = root.resolve("abs-escaped")
+        val invalidIds = listOf(
+            "../escaped",
+            absEscaped.absolutePath,
+            "build-2&calc",
+            "build-\$(id)",
+            ".",
+            "..",
+            "build-2.",
+        )
+
+        invalidIds.forEachIndexed { index, invalidId ->
+            val invalidBundle = bundle(root.resolve("invalid-$index"), invalidId, "invalid-$index")
+            assertFailsWith<IllegalStateException>("Expected invalid releaseBuildId to fail: $invalidId") {
+                installer.installValidated(invalidBundle)
+            }
+            assertEquals("build-1", installer.readActiveManifest()?.releaseBuildId)
+            assertFalse(
+                installer.storageDir.resolve(invalidBundle.manifest.jarFileNames.single()).exists(),
+                "JAR should not be published for invalid releaseBuildId: $invalidId",
+            )
+            assertFalse(home.resolve("standalone/escaped").exists())
+            assertFalse(absEscaped.exists())
+        }
+    }
+
+    @Test
+    fun `bundle with missing or symlinked cli is rejected before mutating target directories`() {
+        val root = Files.createTempDirectory("jugg-standalone-invalid-cli").toFile()
+        val home = root.resolve("home")
+        val binDir = root.resolve("bin")
+        val installer = StandaloneRuntimeInstaller(home, binDir)
+        installer.installValidated(bundle(root.resolve("active"), "build-1", "active"))
+
+        val missingPythonCli = bundle(root.resolve("missing-py"), "build-2", "missing-py").also {
+            assertTrue(it.rootDir.resolve("cli/jugg.py").delete())
+        }
+        assertFailsWith<IllegalStateException> { installer.installValidated(missingPythonCli) }
+        assertFalse(installer.storageDir.resolve(missingPythonCli.manifest.jarFileNames.single()).exists())
+        assertFalse(home.resolve("standalone/bootstrap/build-2").exists())
+        assertFalse(home.resolve("standalone/releases/build-2").exists())
+        assertEquals("build-1", installer.readActiveManifest()?.releaseBuildId)
+
+        val missingWindowsLauncher = bundle(root.resolve("missing-cmd"), "build-3", "missing-cmd").also {
+            assertTrue(it.rootDir.resolve("cli/jugg.cmd").delete())
+        }
+        assertFailsWith<IllegalStateException> { installer.installValidated(missingWindowsLauncher) }
+        assertFalse(installer.storageDir.resolve(missingWindowsLauncher.manifest.jarFileNames.single()).exists())
+        assertFalse(home.resolve("standalone/bootstrap/build-3").exists())
+        assertFalse(home.resolve("standalone/releases/build-3").exists())
+
+        if (!System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+            val outsideFile = root.resolve("outside.py").apply { writeText("print('outside')") }
+            val symlinkCli = bundle(root.resolve("symlink-cli"), "build-4", "symlink-cli").also {
+                val target = it.rootDir.resolve("cli/jugg.py")
+                assertTrue(target.delete())
+                Files.createSymbolicLink(target.toPath(), outsideFile.toPath())
+            }
+            assertFailsWith<IllegalStateException> { installer.installValidated(symlinkCli) }
+            assertFalse(installer.storageDir.resolve(symlinkCli.manifest.jarFileNames.single()).exists())
+            assertFalse(home.resolve("standalone/bootstrap/build-4").exists())
+            assertFalse(home.resolve("standalone/releases/build-4").exists())
+        }
+    }
+
+    @Test
+    fun `failed python cli replacement preserves existing bin directory`() {
+        assumeFalse(System.getProperty("os.name").startsWith("Windows", ignoreCase = true))
+        val root = Files.createTempDirectory("jugg-standalone-cli-preserve").toFile()
+        val home = root.resolve("home")
+        val binDir = root.resolve("bin")
+        val installer = StandaloneRuntimeInstaller(home, binDir)
+        val firstBundle = bundle(root.resolve("first"), "build-1", "first").also {
+            it.rootDir.resolve("cli/py/jugglib.py").apply {
+                parentFile.mkdirs()
+                writeText("VERSION = 1\n")
+            }
+        }
+        installer.installValidated(firstBundle)
+
+        val secondBundle = bundle(root.resolve("second"), "build-2", "second").also {
+            it.rootDir.resolve("cli/jugg.py").writeText("print('jugg-v2')")
+            it.rootDir.resolve("cli/py/jugglib.py").apply {
+                parentFile.mkdirs()
+                writeText("VERSION = 2\n")
+            }
+        }
+
+        // Simulate a non-removable entry inside bin plus a non-writable parent so replacing home/bin fails.
+        val lockedDir = home.resolve("bin/locked").apply { mkdirs() }
+        val lockedFile = lockedDir.resolve("keep.txt").apply { writeText("locked") }
+        assertTrue(lockedDir.setWritable(false, false))
+        assertTrue(home.setWritable(false, false))
+        assumeFalse("Test requires non-root permissions so read-only directory blocks rename", home.canWrite())
+        try {
+            assertFailsWith<IOException> { installer.installValidated(secondBundle) }
+        } finally {
+            home.setWritable(true, false)
+            lockedDir.setWritable(true, false)
+        }
+
+        assertEquals(POSIX_PYTHON_LAUNCHER, home.resolve("bin/jugg").readText())
+        assertEquals("print('jugg')", home.resolve("bin/jugg.py").readText())
+        assertTrue(home.resolve("bin/jugg.py").canExecute())
+        assertEquals(WINDOWS_PYTHON_LAUNCHER, home.resolve("bin/jugg.cmd").readText())
+        assertEquals("VERSION = 1\n", home.resolve("bin/py/jugglib.py").readText())
+        assertEquals("locked", lockedFile.readText())
+        assertEquals("build-1", installer.readActiveManifest()?.releaseBuildId)
+        val leftoverTempDirs = home.resolve("standalone").listFiles().orEmpty()
+            .filter { it.name.startsWith("stage-cli-") || it.name.startsWith("backup-cli-") }
+        assertEquals(emptyList(), leftoverTempDirs)
+    }
+
+    @Test
+    fun `install replaces launcher scripts atomically without mutating previous inodes`() {
+        val root = Files.createTempDirectory("jugg-standalone-atomic-launchers").toFile()
+        val home = root.resolve("home")
+        val binDir = root.resolve("bin")
+        val installer = StandaloneRuntimeInstaller(home, binDir)
+        val firstBundle = bundle(root.resolve("first"), "build-1", "first").also {
+            it.rootDir.resolve("cli/py/obsolete.py").apply {
+                parentFile.mkdirs()
+                writeText("OBSOLETE = True\n")
+            }
+        }
+        installer.installValidated(firstBundle)
+
+        val snapshotsDir = root.resolve("snapshots").apply { mkdirs() }
+        val launcherNames = listOf("jugg-standalone", "jugg-standalone.cmd", "jugg-standalone.bat")
+        val snapshotFiles = launcherNames.associateWith { name ->
+            val snapshot = snapshotsDir.resolve(name)
+            Files.createLink(snapshot.toPath(), binDir.resolve(name).toPath())
+            snapshot
+        }
+
+        val secondBundle = bundle(root.resolve("second"), "build-2", "second").also {
+            it.rootDir.resolve("cli/jugg.py").writeText("print('jugg-v2')")
+            it.rootDir.resolve("cli/py/jugglib.py").apply {
+                parentFile.mkdirs()
+                writeText("VERSION = 2\n")
+            }
+        }
+        installer.installValidated(secondBundle)
+
+        snapshotFiles.forEach { (name, snapshot) ->
+            val oldContent = snapshot.readText()
+            assertTrue(oldContent.contains("build-1"), "Old inode for $name was overwritten in-place: $oldContent")
+            assertFalse(oldContent.contains("build-2"), "Old inode for $name contains new build: $oldContent")
+            val newContent = binDir.resolve(name).readText()
+            assertTrue(newContent.contains("build-2"), "New launcher $name missing build-2: $newContent")
+        }
+        assertTrue(binDir.resolve("jugg-standalone").canExecute())
+        assertFalse(binDir.listFiles().orEmpty().any { it.name.endsWith(".tmp") })
+        assertEquals("print('jugg-v2')", home.resolve("bin/jugg.py").readText())
+        assertTrue(home.resolve("bin/jugg.py").canExecute())
+        assertTrue(home.resolve("bin/jugg").canExecute())
+        assertEquals(WINDOWS_PYTHON_LAUNCHER, home.resolve("bin/jugg.cmd").readText())
+        assertEquals("VERSION = 2\n", home.resolve("bin/py/jugglib.py").readText())
+        assertFalse(home.resolve("bin/py/obsolete.py").exists())
+        val leftoverTempDirs = home.resolve("standalone").listFiles().orEmpty()
+            .filter { it.name.startsWith("stage-cli-") || it.name.startsWith("backup-cli-") }
+        assertEquals(emptyList(), leftoverTempDirs)
     }
 
     private fun bundle(dir: File, buildId: String, content: String): StandaloneBundle {
@@ -195,9 +409,76 @@ class StandaloneRuntimeInstallerTest {
         error("Fake standalone daemon did not start")
     }
 
-    private companion object {
-        const val POSIX_PYTHON_LAUNCHER = "#!/bin/sh\nbundle-python-launcher\n"
-        const val WINDOWS_PYTHON_SOURCE = "@echo off\nbundle-python-launcher\n"
-        const val WINDOWS_PYTHON_LAUNCHER = "@echo off\r\nbundle-python-launcher\r\n"
+    private fun startFakeStandaloneControl(dir: File, juggRoot: File, controlArg: String): Process {
+        val source = dir.resolve("src/com/sickworm/intellij/jugg/bootstrap/StandaloneBootstrap.java")
+        val classes = dir.resolve("classes").apply { mkdirs() }
+        val readyFile = dir.resolve("ready")
+        source.parentFile.mkdirs()
+        source.writeText("""
+            package com.sickworm.intellij.jugg.bootstrap;
+            public final class StandaloneBootstrap {
+                public static void main(String[] args) throws Exception {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(System.getProperty("fake.ready")), "ready");
+                    Thread.sleep(Long.MAX_VALUE);
+                }
+            }
+        """.trimIndent())
+        val compiler = checkNotNull(ToolProvider.getSystemJavaCompiler())
+        assertEquals(0, compiler.run(null, null, null, "-d", classes.path, source.path))
+        val java = File(System.getProperty("java.home"), "bin/java")
+        val process = ProcessBuilder(
+            java.path,
+            "-Djugg.root.dir=${juggRoot.path}",
+            "-Dfake.ready=${readyFile.path}",
+            "-cp",
+            classes.path,
+            "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap",
+            controlArg,
+        ).start()
+        repeat(100) {
+            if (readyFile.isFile) return process
+            Thread.sleep(20)
+        }
+        process.destroyForcibly()
+        error("Fake standalone control process did not start")
+    }
+
+    private fun startLeaseHolder(isolatedHome: File, type: String, root: File): Process {
+        val java = File(System.getProperty("java.home"), "bin/java")
+        val process = ProcessBuilder(
+            java.path,
+            "-Duser.home=${isolatedHome.path}",
+            "-cp",
+            System.getProperty("java.class.path"),
+            StandaloneRuntimeInstallerTest::class.java.name,
+            "lease",
+            type,
+            root.path,
+        ).redirectErrorStream(true).start()
+        assertEquals("ready", process.inputStream.bufferedReader().readLine())
+        return process
+    }
+
+    companion object {
+        private const val POSIX_PYTHON_LAUNCHER = "#!/bin/sh\nbundle-python-launcher\n"
+        private const val WINDOWS_PYTHON_SOURCE = "@echo off\nbundle-python-launcher\n"
+        private const val WINDOWS_PYTHON_LAUNCHER = "@echo off\r\nbundle-python-launcher\r\n"
+
+        @JvmStatic
+        fun main(args: Array<String>) {
+            when (args[0]) {
+                "lease" -> {
+                    JuggProcessLease.acquire(args[1], File(args[2])).use {
+                        println("ready")
+                        System.`in`.read()
+                    }
+                }
+                "install" -> {
+                    val installer = StandaloneRuntimeInstaller(File(args[1]), File(args[2]))
+                    installer.installValidated(StandaloneBundle.read(File(args[3])))
+                }
+                else -> error("Unknown mode: ${args[0]}")
+            }
+        }
     }
 }

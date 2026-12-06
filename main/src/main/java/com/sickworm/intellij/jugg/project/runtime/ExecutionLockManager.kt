@@ -11,7 +11,9 @@ import java.nio.channels.FileLock
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
@@ -40,6 +42,9 @@ internal interface IExecutionLockManager {
     fun <T : Any> tryWithProjectLock(command: String, action: () -> T): T?
     fun readProjectLockOwner(): ExecutionLockOwner?
 }
+
+/** Probes whether a Jugg execution lock file is currently held without releasing in-JVM POSIX fcntl locks. */
+internal fun isExecutionLockHeld(lockFile: File): Boolean = ExecutionFileLockSupport.isHeld(lockFile)
 
 /**
  * Serializes a resource-owner mutation of Jugg-owned global files across runtime processes.
@@ -223,20 +228,18 @@ private class RuntimeSharedExecutionFileLock(
             logContention(command, owner)
             runtimePermit.acquire()
         }
-        var acquiredLease = openLease(canonicalLockFile, ownerFile, runtimePermit) { channel ->
-            ExecutionFileLockSupport.tryAcquireFileLock(channel)
-        }
-        if (acquiredLease == null) {
-            if (waitStart == null) {
-                waitStart = System.currentTimeMillis()
-                owner = ExecutionFileLockSupport.readOwner(ownerFile)
-                logContention(command, owner)
-            }
-            runtimePermit.acquire()
-            acquiredLease = checkNotNull(openLease(canonicalLockFile, ownerFile, runtimePermit) { channel ->
-                ExecutionFileLockSupport.acquireFileLock(channel)
-            })
-        }
+        val acquiredLease = checkNotNull(
+            openLease(canonicalLockFile, ownerFile, runtimePermit) { channel ->
+                ExecutionFileLockSupport.tryAcquireFileLock(channel) ?: run {
+                    if (waitStart == null) {
+                        waitStart = System.currentTimeMillis()
+                        owner = ExecutionFileLockSupport.readOwner(ownerFile)
+                        logContention(command, owner)
+                    }
+                    ExecutionFileLockSupport.acquireFileLock(channel)
+                }
+            },
+        )
         try {
             ExecutionFileLockSupport.writeOwner(runtimeIdentity, ownerFile, command, scopeDir)
             waitStart?.let { start ->
@@ -451,13 +454,38 @@ private object ExecutionFileLockSupport {
     }
 
     fun isHeld(lockFile: File): Boolean {
-        lockFile.parentFile?.mkdirs()
+        val canonicalLockFile = lockFile.canonicalFile
+        val key = canonicalLockFile.path
+        // Never open/close a probe FD on an inode locked by this JVM: closing any FD releases POSIX fcntl locks.
+        if (jvmLocks[key]?.isLocked == true || runtimePermits[key]?.availablePermits() == 0) {
+            return true
+        }
+        if (!canonicalLockFile.isFile) return false
+        val jvmLock = jvmLock(canonicalLockFile)
+        if (jvmLock.isHeldByCurrentThread || !jvmLock.tryLock()) return true
+        try {
+            val runtimePermit = runtimePermit(canonicalLockFile)
+            if (!runtimePermit.tryAcquire()) return true
+            try {
+                if (!canonicalLockFile.isFile) return false
+                return probeExternalLock(canonicalLockFile)
+            } finally {
+                runtimePermit.release()
+            }
+        } finally {
+            jvmLock.unlock()
+        }
+    }
+
+    private fun probeExternalLock(lockFile: File): Boolean {
         return try {
-            RandomAccessFile(lockFile, "rw").channel.use { channel ->
+            FileChannel.open(lockFile.toPath(), StandardOpenOption.READ, StandardOpenOption.WRITE).use { channel ->
                 val lock = channel.tryLock() ?: return true
                 lock.release()
                 false
             }
+        } catch (_: NoSuchFileException) {
+            false
         } catch (_: OverlappingFileLockException) {
             true
         } catch (_: Exception) {

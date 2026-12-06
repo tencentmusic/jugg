@@ -159,6 +159,19 @@ class JuggSettingsEditorTest {
         assertEquals("https://automatic.example", (result["value"] as JsonElement).asString)
         assertEquals("https://automatic.example", JuggSettings.serverUrl)
         assertTrue(JuggSettings.serverExpireTimeMill > System.currentTimeMillis())
+        assertEquals("https://automatic.example", chooser.availableServerUrl)
+        assertEquals("https://automatic.example/report_issue", chooser.issueReportDestination.uploadUrl)
+        assertFalse(chooser.issueReportDestination.redactLogs)
+    }
+
+    @Test fun `default editor reset uses inherited default server rules`() {
+        JuggSettings.inheritedServerRulesJson = """[{"url":"https://inherited.example"}]"""
+        val editor = JuggSettingsEditor()
+        editor.set("serverUrl", "https://custom.example", confirm = true)
+        val result = editor.reset("serverUrl")
+        assertEquals("https://inherited.example", (result["value"] as JsonElement).asString)
+        assertEquals("https://inherited.example", JuggSettings.serverUrl)
+        assertTrue(JuggSettings.serverExpireTimeMill > System.currentTimeMillis())
     }
 
     @Test fun `empty automatic reset persists an explicit null`() {

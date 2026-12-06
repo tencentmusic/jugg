@@ -113,6 +113,7 @@ class RecordMcpToolActionTest {
     ): SetupResult {
         val device = Mockito.mock(IDevice::class.java)
         Mockito.`when`(device.serialNumber).thenReturn("emulator-5554")
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val adb = FakeDeviceAdb(serial = "emulator-5554")
         PlatformApi.impl = FakePlatformApi()
 

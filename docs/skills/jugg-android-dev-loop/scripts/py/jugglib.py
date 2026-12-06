@@ -6,7 +6,7 @@ Provides: port detection, projectDir resolution, record session management,
 
 from __future__ import annotations
 
-from jugg_paths import global_root
+from jugg_paths import global_root, standalone_project_log_dir
 
 import contextlib
 import hashlib
@@ -24,7 +24,7 @@ import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional, Union
 
 
 # ─── cache paths (overridable via env) ───────────────────────────────────────
@@ -292,13 +292,13 @@ def discover_runtime_endpoints() -> list[RuntimeEndpoint]:
     cached = read_port_cache()
     scan_results = _scan_ports(range(12320, 12330))
     results.update(scan_results)
-    if any(result.retryable for result in results.values()):
+    retry_ports = [
+        port for port, result in results.items()
+        if not result.ok and result.retryable
+    ]
+    if retry_ports:
         time.sleep(0.2)
-        for port in range(12320, 12330):
-            if results.get(port, PortProbeResult(False, "", False)).ok:
-                continue
-            result = _probe_port(port)
-            results[port] = result
+        results.update(_scan_ports(retry_ports))
     ports = [port for port, result in results.items() if result.ok]
     if cached and cached.isdigit() and int(cached) in ports:
         ports.remove(int(cached))
@@ -554,6 +554,36 @@ def _standalone_java_command() -> str:
     return shutil.which("java") or "java"
 
 
+_WINDOWS_CMD_QUOTE_CHARS = frozenset(' \t&<>()@^|,;=!')
+
+
+def _quote_windows_cmd_arg(arg: str) -> str:
+    """Quote one argument for cmd.exe while preserving MSVC backslash escaping."""
+    if arg and not any(ch in _WINDOWS_CMD_QUOTE_CHARS for ch in arg) and '"' not in arg:
+        return arg
+    quoted = subprocess.list2cmdline([arg])
+    if quoted.startswith('"') and quoted.endswith('"'):
+        return quoted
+    # subprocess.list2cmdline only wraps spaces, tabs, or empty strings; add quotes
+    # for cmd metacharacters while keeping trailing backslashes escaped before `"`.
+    trailing_backslashes = len(arg) - len(arg.rstrip("\\"))
+    return '"' + quoted + ("\\" * trailing_backslashes) + '"'
+
+
+def _standalone_launcher_command(launcher: Path, args: list[str]) -> Union[list[str], str]:
+    """Build the subprocess command for invoking the standalone launcher.
+
+    On Windows, batch files (.bat/.cmd) must be passed to subprocess as a single
+    `cmd /d /s /c "..."` string so CreateProcess forwards the outer quotes verbatim,
+    `/d` disables AutoRun interference, and `/s` strips only the outer quote pair.
+    """
+    command = [str(launcher), *args]
+    if sys.platform == "win32" and launcher.suffix.lower() in (".bat", ".cmd"):
+        inner = " ".join(_quote_windows_cmd_arg(arg) for arg in command)
+        return f'cmd /d /s /c "{inner}"'
+    return command
+
+
 def launch_standalone(project_dir: str) -> StandaloneLaunch:
     """Start the installed standalone daemon, optionally with its first project."""
     launcher = _standalone_launcher_path()
@@ -561,12 +591,13 @@ def launch_standalone(project_dir: str) -> StandaloneLaunch:
         print(f"ERROR: Jugg standalone launcher not found: {launcher}", file=sys.stderr)
         print("       Install the standalone runtime or set JUGG_STANDALONE_LAUNCHER.", file=sys.stderr)
         sys.exit(1)
-    command = [str(launcher)] + (["--project-dir", project_dir] if project_dir else [])
-    if sys.platform == "win32" and launcher.suffix.lower() in (".bat", ".cmd"):
-        command = ["cmd", "/c", *command]
-    # The JVM redirects startup output through FileLogger, whose active generation is .0.log.
-    startup_log = (Path(project_dir) / "build" / "jugg" / "log" / "standlone_cli" / "standalone_startup.0.log"
-                   if project_dir else _cache_dir() / "standalone_startup.0.log")
+    launcher_args = ["--project-dir", project_dir] if project_dir else []
+    command = _standalone_launcher_command(launcher, launcher_args)
+    # Write directly to the global log dir so launch never pre-creates the legacy project log symlink path.
+    startup_log = (
+        standalone_project_log_dir(project_dir, root=global_root()) / "standalone_startup.0.log"
+        if project_dir else _cache_dir() / "standalone_startup.0.log"
+    )
     startup_log.parent.mkdir(parents=True, exist_ok=True)
     popen_args = {"stdin": subprocess.DEVNULL, "close_fds": True}
     creation_flags = 0
@@ -577,7 +608,9 @@ def launch_standalone(project_dir: str) -> StandaloneLaunch:
         popen_args["creationflags"] = creation_flags
     else:
         popen_args["start_new_session"] = True
-    with startup_log.open("w", encoding="utf-8") as output:
+    # Truncate before opening in append mode so inherited stdout/stderr never overwrites FileLogger appends.
+    startup_log.write_text("", encoding="utf-8")
+    with startup_log.open("a", encoding="utf-8") as output:
         output.write(f"=== Starting Jugg standalone for {project_dir} ===\n")
         output.write(
             "launcher_diagnostics="
@@ -611,18 +644,26 @@ def _print_standalone_startup_failure(launch: StandaloneLaunch, reason: str) -> 
 
 
 def _standalone_runtime_log_path(project_dir: str) -> Path:
-    return Path(project_dir) / "build" / "jugg" / "log" / "standlone_cli" / "compile_latest.log"
+    return standalone_project_log_dir(project_dir, root=global_root()) / "compile_latest.log"
 
 
 def _latest_standalone_runtime_log_line(project_dir: str) -> str:
-    log_path = _standalone_runtime_log_path(project_dir)
-    try:
-        with log_path.open("rb") as log_file:
-            log_file.seek(0, os.SEEK_END)
-            size = log_file.tell()
-            log_file.seek(max(0, size - _STANDALONE_RUNTIME_LOG_READ_BYTES))
-            content = log_file.read().decode("utf-8", errors="replace")
-    except OSError:
+    candidates = (
+        _standalone_runtime_log_path(project_dir),
+        Path(project_dir) / "build" / "jugg" / "log" / "standlone_cli" / "compile_latest.log",
+    )
+    content = ""
+    for log_path in candidates:
+        try:
+            with log_path.open("rb") as log_file:
+                log_file.seek(0, os.SEEK_END)
+                size = log_file.tell()
+                log_file.seek(max(0, size - _STANDALONE_RUNTIME_LOG_READ_BYTES))
+                content = log_file.read().decode("utf-8", errors="replace")
+            break
+        except OSError:
+            continue
+    if not content:
         return ""
 
     for line in reversed(content.splitlines()):
@@ -718,7 +759,7 @@ def _runtime_discovery_progress(project_dir: str):
         return
 
     stop_event = threading.Event()
-    label = f"Checking Jugg runtime for {project_dir}"
+    label = f"Checking Jugg runtime for {project_dir}" if project_dir else "Checking Jugg runtime"
     if spinner_enabled and sys.stderr.isatty():
         thread = threading.Thread(target=_run_spinner, args=(stop_event, label), daemon=True)
     else:
@@ -782,6 +823,154 @@ def resolve_global_port() -> int:
     if "settings" not in version.get("data", {}).get("capabilities", []):
         print("ERROR: Selected Runtime does not support settings. Update Jugg or select another --runtime.", file=sys.stderr)
         sys.exit(1)
+    return selected.port
+
+
+def _resolve_version_target_project(
+    display_project_dir: str,
+    endpoints: list[RuntimeEndpoint],
+    allow_parent_project: bool,
+) -> Optional[str]:
+    """Return the resolved project dir for `jugg version`, or None outside a single project."""
+    if not display_project_dir:
+        return None
+    if allow_parent_project:
+        return display_project_dir
+    if _has_gradle_settings(Path(display_project_dir)):
+        return display_project_dir
+    runtime_project_dir = normalize_project_dir(display_project_dir)
+    if any(_runtime_owns_project(endpoint, runtime_project_dir, False) for endpoint in endpoints):
+        return display_project_dir
+    endpoint_children = _child_projects_in_endpoints(display_project_dir, endpoints)
+    if len(endpoint_children) == 1:
+        return endpoint_children[0]
+    if len(endpoint_children) > 1:
+        return None
+    disk_children = _discover_child_gradle_projects(Path(display_project_dir))
+    if len(disk_children) == 1:
+        return str(disk_children[0])
+    return None
+
+
+def _select_any_matching_runtime(endpoints: list[RuntimeEndpoint]) -> Optional[RuntimeEndpoint]:
+    """Select any running runtime matching --runtime, preferring IDEA."""
+    eligible = [endpoint for endpoint in endpoints if _matches_runtime_override(endpoint)]
+    if not eligible:
+        return None
+    if runtime_type_override:
+        return eligible[0]
+    return next((endpoint for endpoint in eligible if endpoint.runtime_type == "idea"), eligible[0])
+
+
+def _select_version_runtime(
+    endpoints: list[RuntimeEndpoint],
+    display_project_dir: str,
+    allow_parent_project: bool,
+) -> tuple[Optional[RuntimeEndpoint], Optional[str]]:
+    """Select the runtime for `jugg version` and return (endpoint, target_project_dir)."""
+    target_project = _resolve_version_target_project(
+        display_project_dir,
+        endpoints,
+        allow_parent_project,
+    )
+    if target_project is not None:
+        selected, _ = _select_runtime_or_standalone(
+            endpoints,
+            normalize_project_dir(target_project),
+            allow_parent_project,
+        )
+        return selected, target_project
+    return _select_any_matching_runtime(endpoints), None
+
+
+def resolve_version_port() -> int:
+    """Resolve the runtime for `jugg version` without initializing non-project directories."""
+    display_project_dir = candidate_project_dir()
+    allow_parent_project = bool(project_dir_override.strip())
+    progress_target = (
+        display_project_dir
+        if allow_parent_project or (display_project_dir and _has_gradle_settings(Path(display_project_dir)))
+        else ""
+    )
+    with _runtime_discovery_progress(progress_target) as discovery_reported:
+        endpoints = discover_runtime_endpoints()
+    selected, target_project = _select_version_runtime(
+        endpoints,
+        display_project_dir,
+        allow_parent_project,
+    )
+    if selected is not None and discovery_reported.is_set():
+        _print_progress_heartbeat(f"Using {selected.runtime_type} runtime on port {selected.port}.")
+
+    launch: Optional[StandaloneLaunch] = None
+    if selected is None:
+        if runtime_type_override == "idea":
+            if target_project is not None:
+                print(f"ERROR: No IDEA Runtime owns project '{target_project}'.", file=sys.stderr)
+            else:
+                print("ERROR: No IDEA Runtime is available.", file=sys.stderr)
+            sys.exit(1)
+        try:
+            with _standalone_launch_lock(""):
+                endpoints = discover_runtime_endpoints()
+                selected, _ = _select_version_runtime(
+                    endpoints,
+                    display_project_dir,
+                    allow_parent_project,
+                )
+                if selected is None:
+                    _print_progress_heartbeat(
+                        f"Starting Jugg standalone runtime with {_standalone_java_command()}..."
+                    )
+                    launched = launch_standalone("")
+                    if isinstance(launched, StandaloneLaunch):
+                        launch = launched
+                        _print_progress_heartbeat(
+                            f"Waiting for standalone runtime startup; startup log: {launch.log_path}"
+                        )
+                wait_started_at = time.monotonic()
+                wait_deadline = wait_started_at + _STANDALONE_STARTUP_TIMEOUT_SECONDS
+                while selected is None:
+                    if launch is not None:
+                        exit_code = launch.process.poll()
+                        if exit_code is not None:
+                            _print_standalone_startup_failure(launch, f"failed to start (exit code {exit_code})")
+                            sys.exit(1)
+                    endpoints = discover_runtime_endpoints()
+                    selected, _ = _select_version_runtime(
+                        endpoints,
+                        display_project_dir,
+                        allow_parent_project,
+                    )
+                    if selected is not None:
+                        break
+                    now = time.monotonic()
+                    if now >= wait_deadline:
+                        break
+                    time.sleep(min(_STANDALONE_STARTUP_POLL_INTERVAL_SECONDS, wait_deadline - now))
+        except (OSError, TimeoutError) as error:
+            print(f"ERROR: Failed to coordinate standalone launch: {error}", file=sys.stderr)
+            sys.exit(1)
+
+    if selected is None and launch is not None and launch.process.poll() is None:
+        endpoints = discover_runtime_endpoints()
+        selected, _ = _select_version_runtime(
+            endpoints,
+            display_project_dir,
+            allow_parent_project,
+        )
+
+    if selected is None:
+        if launch is not None:
+            _print_standalone_startup_failure(launch, "startup timed out")
+        _print_runtime_discovery_failure(endpoints)
+        results = _scan_ports(range(12320, 12330))
+        _print_port_probe_failure(results)
+        sys.exit(1)
+
+    write_port_cache(selected.port)
+    if launch is not None:
+        _print_progress_heartbeat(f"Standalone runtime ready on port {selected.port}.")
     return selected.port
 
 

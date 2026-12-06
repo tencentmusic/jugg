@@ -2472,6 +2472,7 @@ class LayoutVerifyMcpToolActionTest {
     private fun buildRuntime(packageName: String?): com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime {
         val projectDir = createTempDir(prefix = "jugg_verify_rt_")
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val adb = FakeDeviceAdb()
         PlatformApi.impl = FakePlatformApi()
         val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
@@ -2486,6 +2487,7 @@ class LayoutVerifyMcpToolActionTest {
 
     private fun setupDevice(projectDir: File, packageName: String): SetupResult {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val adb = FakeDeviceAdb()
         PlatformApi.impl = FakePlatformApi()
         val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)

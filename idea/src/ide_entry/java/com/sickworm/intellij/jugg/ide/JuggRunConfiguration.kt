@@ -36,6 +36,16 @@ class JuggRunConfiguration(
         return JuggRunProfileState(project, state!!, runProfile = this, stateExecutor = executor)
     }
 
+    override fun onNewConfigurationCreated() {
+        super.onNewConfigurationCreated()
+        state?.cliRunConfigurationId = null
+    }
+
+    override fun onConfigurationCopied() {
+        super.onConfigurationCopied()
+        state?.cliRunConfigurationId = null
+    }
+
     override fun <T : Any?> getUserData(key: Key<T>): T? {
         ensureSetAllowSelectDevice() // JuggRunConfiguration creation will invoke here first
         return super.getUserData(key)

@@ -26,13 +26,23 @@ class StandaloneDeployTargetManager(
 
     override fun getSelectedDevices(): List<IDevice> {
         val connectedDevices = getConnectedDevices()
-        val selectedSerial = System.getenv("ANDROID_SERIAL")?.trim().orEmpty()
-        if (selectedSerial.isNotEmpty()) {
-            val selected = connectedDevices.firstOrNull { it.serialNumber == selectedSerial }
-                ?: throw IllegalStateException("Selected device $selectedSerial is not online.")
-            return listOf(selected)
+        val selectedSerial = configuredSelectedSerial() ?: return connectedDevices
+        val selected = connectedDevices.firstOrNull { it.serialNumber == selectedSerial }
+        if (selected == null) {
+            logger.debug("Selected device $selectedSerial is not online.")
+            return emptyList()
         }
-        return connectedDevices
+        return listOf(selected)
+    }
+
+    override fun getSelectedDeviceUnavailableReason(): String? {
+        val selectedSerial = configuredSelectedSerial() ?: return null
+        val isOnline = getConnectedDevices().any { it.serialNumber == selectedSerial }
+        return if (isOnline) null else "Selected device $selectedSerial is not online."
+    }
+
+    private fun configuredSelectedSerial(): String? {
+        return System.getenv("ANDROID_SERIAL")?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     override fun getConnectedDevices(): List<IDevice> {

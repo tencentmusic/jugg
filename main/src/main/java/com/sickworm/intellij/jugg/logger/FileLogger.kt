@@ -228,7 +228,21 @@ class FileLogger(
     companion object {
 
         fun createStartupLogger(dir: File): FileLogger {
-            return FileLogger(dir, 50 * 1024 * 1024, 2, "standalone_startup.%g.log")
+            val patternName = "standalone_startup.%g.log"
+            return FileLogger(
+                dir = dir,
+                limitBytes = DEFAULT_LIMIT_BYTES,
+                fileCount = DEFAULT_FILE_COUNT,
+                patternName = patternName,
+                logger = createLogger(
+                    dir = dir,
+                    patternName = patternName,
+                    limitBytes = DEFAULT_LIMIT_BYTES,
+                    fileCount = DEFAULT_FILE_COUNT,
+                    loggerName = "${dir.absolutePath}#startup",
+                    manageLatestLinks = false,
+                ),
+            )
         }
 
         private const val LATEST_LOG_NAME = "compile_latest.log"
@@ -244,12 +258,19 @@ class FileLogger(
             return "compile_" + SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date()) + ".%g.log"
         }
 
-        private fun createLogger(dir: File, patternName: String, limitBytes: Int, fileCount: Int): Logger {
+        private fun createLogger(
+            dir: File,
+            patternName: String,
+            limitBytes: Int,
+            fileCount: Int,
+            loggerName: String = dir.absolutePath,
+            manageLatestLinks: Boolean = true,
+        ): Logger {
             dir.mkdirs()
-            if (isCreateLastLogLinkFile) {
+            if (manageLatestLinks && isCreateLastLogLinkFile) {
                 findLatestMainLogFile(dir)?.let { updateLastLatestLogFile(dir, it) }
             }
-            return Logger.getLogger(dir.absolutePath).also {
+            return Logger.getLogger(loggerName).also {
                 it.useParentHandlers = false
                 it.level = Level.ALL
                 if (it.handlers.isNotEmpty()) {
@@ -258,8 +279,10 @@ class FileLogger(
                         handler.close()
                     }
                 }
-                it.addHandler(createFileHandler(dir, patternName, limitBytes, fileCount))
-                removeOldLogFiles(dir)
+                it.addHandler(createFileHandler(dir, patternName, limitBytes, fileCount, manageLatestLinks))
+                if (manageLatestLinks) {
+                    removeOldLogFiles(dir)
+                }
             }
         }
 
@@ -268,17 +291,24 @@ class FileLogger(
             patternName: String,
             limitBytes: Int,
             fileCount: Int,
+            manageLatestLinks: Boolean = true,
         ): NoLockRotatingFileHandler {
             val mainLogFile = File(dir, patternName.replace("%g", "0"))
             val loggerHandler = NoLockRotatingFileHandler(
                 pattern = File(dir, patternName).absolutePath,
                 limitBytes = limitBytes,
                 fileCount = fileCount,
-                onActiveFileChanged = { updateLatestLogFile(dir, it) },
+                onActiveFileChanged = {
+                    if (manageLatestLinks) {
+                        updateLatestLogFile(dir, it)
+                    }
+                },
             )
             loggerHandler.level = Level.ALL
             loggerHandler.formatter = createFormatter()
-            updateLatestLogFile(dir, mainLogFile)
+            if (manageLatestLinks) {
+                updateLatestLogFile(dir, mainLogFile)
+            }
             return loggerHandler
         }
 
