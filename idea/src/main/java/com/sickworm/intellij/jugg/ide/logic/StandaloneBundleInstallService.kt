@@ -11,6 +11,7 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
+import javax.tools.ToolProvider
 
 /** Installs the embedded standalone Bundle without adding its JARs to the IDEA classpath. */
 object StandaloneBundleInstallService {
@@ -85,7 +86,8 @@ object StandaloneBundleInstallService {
                 listOf("sh", stageDir.resolve("install.sh").absolutePath, "--managed-by=idea")
             }
             val process = ProcessBuilder(command).apply {
-                // Propagate the IDE's bundled JDK so GUI-launched Android Studio does not fail when JAVA_HOME is unset or incompatible.
+                // Propagate the IDE's bundled JDK only when it is a complete JDK 11+ so GUI-launched Android Studio
+                // works without JAVA_HOME while a JRE-only JBR does not override a valid inherited environment JDK.
                 resolveIdeJavaHome(isWindows)?.let { environment()["JAVA_HOME"] = it }
                 environment()["JAVA_TOOL_OPTIONS"] = listOfNotNull(environment()["JAVA_TOOL_OPTIONS"],
                     "-Djugg.root.dir=\"${JuggGlobalPathManager.rootDir.absolutePath}\"").joinToString(" ")
@@ -99,12 +101,20 @@ object StandaloneBundleInstallService {
     }
 
     private fun resolveIdeJavaHome(isWindows: Boolean): String? {
+        if (Runtime.version().feature() < 11 || ToolProvider.getSystemJavaCompiler() == null) {
+            return null
+        }
         val javaHome = System.getProperty("java.home")?.takeIf { it.isNotBlank() } ?: return null
         val javaExecutable = File(javaHome, if (isWindows) "bin/java.exe" else "bin/java")
-        if (!javaExecutable.isFile || (!isWindows && !javaExecutable.canExecute())) {
+        val javacExecutable = File(javaHome, if (isWindows) "bin/javac.exe" else "bin/javac")
+        if (!isExecutable(javaExecutable, isWindows) || !isExecutable(javacExecutable, isWindows)) {
             return null
         }
         return javaHome
+    }
+
+    private fun isExecutable(file: File, isWindows: Boolean): Boolean {
+        return file.isFile && (isWindows || file.canExecute())
     }
 
     private fun extract(bundle: File, targetDir: File) {

@@ -127,9 +127,69 @@ class StandaloneBundleInstallServiceTest {
         }
     }
 
+    @Test
+    fun `install preserves inherited JAVA_HOME when ide java home lacks javac`() {
+        val workDir = Files.createTempDirectory("jugg-install-jre-only-ide").toFile()
+        try {
+            val inheritedJavaHome = System.getProperty("java.home")
+            val expectedJavaBin = File(inheritedJavaHome, if (isWindows()) "bin/java.exe" else "bin/java").path
+            val jreOnlyHome = createJreOnlyHome(workDir.resolve("jre-only"))
+            val recordFile = workDir.resolve("recorded-env.txt")
+            val result = runInstallInIsolatedProcess(
+                workDir = workDir,
+                recordFile = recordFile,
+                ideJavaHomeOverride = jreOnlyHome,
+                configureEnvironment = { env ->
+                    env["JAVA_HOME"] = inheritedJavaHome
+                    if (!isWindows()) {
+                        env["PATH"] = createMinimalPosixPath(workDir.resolve("minimal-bin")).absolutePath
+                    }
+                },
+            )
+
+            assertEquals(0, result.exitCode, result.output)
+            val recorded = parseRecordedValues(recordFile)
+            assertEquals(inheritedJavaHome, recorded["JAVA_HOME"])
+            assertEquals(expectedJavaBin, recorded["JAVA_CMD"])
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `install preserves inherited JAVA_HOME when ide jvm lacks system java compiler`() {
+        val workDir = Files.createTempDirectory("jugg-install-no-jdk-compiler").toFile()
+        try {
+            val realJavaHome = System.getProperty("java.home")
+            val inheritedJavaHome = File(realJavaHome, ".").path
+            val expectedJavaBin = File(inheritedJavaHome, if (isWindows()) "bin/java.exe" else "bin/java").path
+            val recordFile = workDir.resolve("recorded-env.txt")
+            val result = runInstallInIsolatedProcess(
+                workDir = workDir,
+                recordFile = recordFile,
+                extraJvmArgs = listOf("--limit-modules", "java.base,java.compiler,jdk.unsupported"),
+                configureEnvironment = { env ->
+                    env["JAVA_HOME"] = inheritedJavaHome
+                    if (!isWindows()) {
+                        env["PATH"] = createMinimalPosixPath(workDir.resolve("minimal-bin")).absolutePath
+                    }
+                },
+            )
+
+            assertEquals(0, result.exitCode, result.output)
+            val recorded = parseRecordedValues(recordFile)
+            assertEquals(inheritedJavaHome, recorded["JAVA_HOME"])
+            assertEquals(expectedJavaBin, recorded["JAVA_CMD"])
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
     private fun runInstallInIsolatedProcess(
         workDir: File,
         recordFile: File,
+        extraJvmArgs: List<String> = emptyList(),
+        ideJavaHomeOverride: File? = null,
         configureEnvironment: (MutableMap<String, String>) -> Unit,
     ): ProcessResult {
         val bundle = createBundle(workDir.resolve("jugg-standalone-4.0.0.zip"))
@@ -142,14 +202,16 @@ class StandaloneBundleInstallServiceTest {
             writeText("-cp\n\"$escapedClasspath\"\n")
         }
         val javaBin = File(System.getProperty("java.home"), if (isWindows()) "bin/java.exe" else "bin/java")
-        val command = listOf(
-            javaBin.absolutePath,
-            "-Djugg.root.dir=${juggRootDir.absolutePath}",
-            "@${argFile.absolutePath}",
-            StandaloneBundleInstallServiceTest::class.java.name,
-            bundle.absolutePath,
-            pluginLibDir.absolutePath,
-        )
+        val command = buildList {
+            add(javaBin.absolutePath)
+            addAll(extraJvmArgs)
+            add("-Djugg.root.dir=${juggRootDir.absolutePath}")
+            add("@${argFile.absolutePath}")
+            add(StandaloneBundleInstallServiceTest::class.java.name)
+            add(bundle.absolutePath)
+            add(pluginLibDir.absolutePath)
+            ideJavaHomeOverride?.let { add(it.absolutePath) }
+        }
         val process = ProcessBuilder(command).apply {
             redirectErrorStream(true)
             configureEnvironment(environment())
@@ -246,6 +308,23 @@ class StandaloneBundleInstallServiceTest {
         return jdkDir
     }
 
+    private fun createJreOnlyHome(jreDir: File): File {
+        val binDir = jreDir.resolve("bin").apply { mkdirs() }
+        if (isWindows()) {
+            binDir.resolve("java.exe").writeText("not-a-complete-jdk")
+        } else {
+            binDir.resolve("java").apply {
+                writeText(
+                    "#!/bin/sh\n" +
+                        "echo \"A complete JDK 11+ is required to install Jugg standalone\" >&2\n" +
+                        "exit 1\n",
+                )
+                setExecutable(true)
+            }
+        }
+        return jreDir
+    }
+
     private fun createMinimalPosixPath(dir: File): File {
         dir.mkdirs()
         for (tool in listOf("sh", "dirname")) {
@@ -302,6 +381,11 @@ class StandaloneBundleInstallServiceTest {
 
         @JvmStatic
         fun main(args: Array<String>) {
+            args.getOrNull(2)?.let {
+                // Warm up JDK system module image / Gson before pointing java.home at a synthetic JRE directory.
+                Gson()
+                System.setProperty("java.home", it)
+            }
             StandaloneBundleInstallService.install(File(args[0]), File(args[1]))
         }
     }

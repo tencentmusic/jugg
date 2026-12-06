@@ -48,6 +48,33 @@ Ensure `StandaloneBundleInstallService.install()` passes the IDE's own bundled J
   - `StandaloneRuntimeInstallerTest`: 6/6 passed
   - `:idea:compileKotlin`, `:idea:compileTestKotlin`, `:cmd_line:compileKotlin`: passed
 
+## Pre-merge review follow-up
+
+- **Caught defect**: `resolveIdeJavaHome(isWindows)` only checked whether `bin/java` (or `bin/java.exe`) existed before unconditionally overwriting `ProcessBuilder.environment()["JAVA_HOME"]`. On IntelliJ IDEA's default non-SDK JBR or a custom non-SDK JBR (which provides `bin/java` without `bin/javac` / `jdk.compiler`), this overwrote a valid inherited JDK 11+ `JAVA_HOME` / `PATH` and caused `StandaloneRuntimeInstaller.validateEnvironment()` (`Runtime.version().feature() >= 11 && ToolProvider.getSystemJavaCompiler() != null`) to fail.
+- **Minimal fix**: Guard `resolveIdeJavaHome(isWindows)` with `Runtime.version().feature() >= 11`, `ToolProvider.getSystemJavaCompiler() != null`, and executable `bin/java[.exe]` + `bin/javac[.exe]`; otherwise return `null` so the inherited environment (`JAVA_HOME` / `PATH`) is preserved.
+- **Red (before follow-up fix)**:
+  - Command:
+    ```bash
+    JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home \
+      ./gradlew :idea:test --tests 'com.sickworm.intellij.jugg.ide.logic.StandaloneBundleInstallServiceTest' --no-daemon
+    ```
+  - Result: `10 tests completed, 2 failed`
+    - `install preserves inherited JAVA_HOME when ide java home lacks javac`: failed with `Standalone Bundle installer exited with 1: A complete JDK 11+ is required to install Jugg standalone`
+    - `install preserves inherited JAVA_HOME when ide jvm lacks system java compiler`: failed with `ComparisonFailure: expected:<.../Home[/.]> but was:<.../Home[]>` (overwrote inherited `JAVA_HOME` despite `--limit-modules java.base,java.compiler,jdk.unsupported`)
+- **Green (after follow-up fix)**:
+  - Command:
+    ```bash
+    JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home \
+      ./gradlew :idea:test \
+        --tests 'com.sickworm.intellij.jugg.ide.logic.StandaloneBundleInstallServiceTest' \
+        --tests 'com.sickworm.intellij.jugg.ide.logic.StandaloneEmbeddedBundleTest' \
+        --tests 'com.sickworm.intellij.jugg.ide.logic.MarketplaceCompatibilityArchitectureTest' \
+      :cmd_line:test \
+        --tests 'com.sickworm.intellij.jugg.cmdline.standalone.StandaloneRuntimeInstallerTest' \
+      :idea:compileKotlin :idea:compileTestKotlin :cmd_line:compileKotlin --no-daemon
+    ```
+  - Result: `BUILD SUCCESSFUL` (`StandaloneBundleInstallServiceTest` 10/10, `StandaloneEmbeddedBundleTest` 2/2, `MarketplaceCompatibilityArchitectureTest` 1/1, `StandaloneRuntimeInstallerTest` 6/6, plus `:idea:compileKotlin`, `:idea:compileTestKotlin`, `:cmd_line:compileKotlin`).
+
 ## Remaining Work
 
 None.
