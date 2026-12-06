@@ -99,6 +99,45 @@ class WaitLogsMcpToolActionTest {
     }
 
     @Test
+    fun testOmittedSerialUsesResolvedDeviceDeployBaselineWhenProjectBaselineAbsent() {
+        val deviceOnlyRegistry = LastDeployTimestampRegistry()
+        deviceOnlyRegistry.setTimestamp(projectDir.absolutePath, "04-19 10:05:00.000", adb.serial)
+        adb.mainPids = setOf(1234)
+        adb.enqueueLine("04-19 10:05:01.000  1234  1234 I MyTag: DONE")
+
+        val result = WaitLogsMcpToolAction(deviceOnlyRegistry).execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "DONE",
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("marker", result.dataMap()["stopReason"])
+        assertEquals("04-19 10:05:00.000", adb.lastSinceTime)
+    }
+
+    @Test
+    fun testOmittedSerialPrefersResolvedDeviceBaselineOverProjectBaseline() {
+        registry.setTimestamp(projectDir.absolutePath, "04-19 09:00:00.000")
+        registry.setTimestamp(projectDir.absolutePath, "04-19 10:15:00.000", adb.serial)
+        adb.mainPids = setOf(1234)
+        adb.enqueueLine("04-19 10:15:01.000  1234  1234 I MyTag: DONE")
+
+        val result = WaitLogsMcpToolAction(registry).execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "DONE",
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("04-19 10:15:00.000", adb.lastSinceTime)
+    }
+
+    @Test
     fun testMarkerFromOtherAppIgnored() {
         // PID 9999 does not belong to our package
         adb.packageName = "com.example.app"
@@ -518,6 +557,7 @@ class WaitLogsMcpToolActionTest {
 
     private fun buildRuntime(fakeAdb: IDeviceAdb, dir: File): IMcpRuntime {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(fakeAdb.isOnline)
         PlatformApi.impl = object : IPlatformApi {
             override fun showDialog(
                 title: String,

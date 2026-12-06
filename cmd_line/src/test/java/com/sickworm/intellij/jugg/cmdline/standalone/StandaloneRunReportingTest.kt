@@ -10,6 +10,7 @@ import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.sickworm.intellij.jugg.deploy.run.DeployOptions
 import com.sickworm.intellij.jugg.deploy.run.DeployTaskResult
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployerHelper
+import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import com.sickworm.intellij.jugg.project.runtime.*
 import org.junit.Rule
@@ -126,6 +127,69 @@ class StandaloneRunReportingTest {
         assertFalse(ForceGradleCompileHelper.isCleanAndReinstallNextTime)
     }
 
+    @Test fun `standalone forwards enabled custom apk sign and install scripts to deploy options`() {
+        val fixture = Fixture()
+        val base = fixture.store.loadCurrent()!!
+        val compileOptions = base.toCompileOptions(fixture.paths).copy(
+            enableCustomApkInstallScript = true,
+            customApkInstallScript = "./scripts/install_system_apk.sh",
+            enableCustomApkSignScript = true,
+            customApkSignScript = "./scripts/sign_apk.sh",
+        )
+        val updated = CliRunConfigurationGenerator.fromCompileOptions(
+            base,
+            compileOptions,
+            JuggProjectInfo(emptyMap(), agpR8Classpath = null),
+        )
+        fixture.store.save(updated)
+        fixture.store.select(updated.id)
+
+        val result = fixture.runner.runFirstConfiguration(true, false, false)
+
+        assertTrue(result.isSuccess, result.errorMessage)
+        assertEquals("./scripts/install_system_apk.sh", fixture.deployRequests.single().customApkInstallScript)
+        assertEquals("./scripts/sign_apk.sh", fixture.deployRequests.single().customApkSignScript)
+    }
+
+    @Test fun `standalone omits disabled custom apk scripts from deploy options`() {
+        val fixture = Fixture()
+        val base = fixture.store.loadCurrent()!!
+        val compileOptions = base.toCompileOptions(fixture.paths).copy(
+            enableCustomApkInstallScript = false,
+            customApkInstallScript = "./scripts/install_system_apk.sh",
+            enableCustomApkSignScript = false,
+            customApkSignScript = "./scripts/sign_apk.sh",
+        )
+        val updated = CliRunConfigurationGenerator.fromCompileOptions(
+            base,
+            compileOptions,
+            JuggProjectInfo(emptyMap(), agpR8Classpath = null),
+        )
+        fixture.store.save(updated)
+        fixture.store.select(updated.id)
+
+        val result = fixture.runner.runFirstConfiguration(true, false, false)
+
+        assertTrue(result.isSuccess, result.errorMessage)
+        assertEquals("", fixture.deployRequests.single().customApkInstallScript)
+        assertEquals("", fixture.deployRequests.single().customApkSignScript)
+    }
+
+    @Test fun `standalone rejects invalid customized remote sync exclude patterns before compile`() {
+        val fixture = Fixture()
+        val base = fixture.store.loadCurrent()!!.copy(
+            remoteSyncExcludePatterns = "../escape/**",
+            isRemoteSyncExcludePatternsCustomized = true,
+        )
+        fixture.store.save(base)
+        fixture.store.select(base.id)
+
+        val result = fixture.runner.runFirstConfiguration(true, true, false)
+
+        assertFalse(result.isSuccess)
+        assertTrue(result.errorMessage.orEmpty().contains("Remote sync exclude patterns"), result.errorMessage)
+    }
+
     private inner class Fixture {
         val project: File = temporary.newFolder()
         val source = project.resolve("src/Changed.kt")
@@ -142,8 +206,8 @@ class StandaloneRunReportingTest {
         var deploySuccess = true
         val deployRequests = mutableListOf<DeployOptions>()
         var requestedSerial: String? = null
-        private val paths = JuggPathManager(project)
-        private val store = CliRunConfigurationStore(paths).also {
+        val paths = JuggPathManager(project)
+        val store = CliRunConfigurationStore(paths).also {
             val profile = CliRunConfigurationGenerator.generateForModuleIdentity("app", "app", "debug", "app.apk")
             it.save(profile)
             it.select(profile.id)

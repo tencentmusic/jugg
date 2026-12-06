@@ -121,4 +121,47 @@ class JuggDirectoryMigrationTest {
             assertFailsWith<IllegalArgumentException> { JuggGlobalDirectoryMigration(source, home).prepare(source.resolve("nested")) }
         } finally { home.deleteRecursively() }
     }
+
+    @Test fun cleanupPreviousRootSurvivesMalformedAgentConfigAndRelocatesBomConfig() {
+        val home = Files.createTempDirectory("jugg-migration-malformed-hooks").toFile()
+        try {
+            val source = home.resolve("old").apply { mkdirs() }
+            source.resolve("settings.json").writeText("{\"enabled\":true}")
+            source.resolve("skills/hooks").mkdirs()
+            source.resolve("skills/hooks/start.py").writeText("print('hook-ok')")
+            val target = home.resolve("new")
+
+            val sourcePath = source.absolutePath.replace('\\', '/')
+            val malformedCursorContent = """{"hooks": {"stop": [],}}"""
+            val cursorHooks = home.resolve(".cursor/hooks.json").apply {
+                parentFile.mkdirs()
+                writeText(malformedCursorContent)
+            }
+            val malformedCodexContent = """{"hooks": {"Stop": [{"command": "python3 \"$sourcePath/skills/hooks/stop.py\"",}]}}"""
+            val codexHooks = home.resolve(".codex/hooks.json").apply {
+                parentFile.mkdirs()
+                writeText(malformedCodexContent)
+            }
+            val claudeHooks = home.resolve(".claude/settings.json").apply {
+                parentFile.mkdirs()
+                val hookCommand = "python3 \"$sourcePath/skills/hooks/start.py\""
+                writeText("\uFEFF" + com.google.gson.Gson().toJson(mapOf("command" to hookCommand)))
+            }
+
+            JuggGlobalDirectoryMigration(source, home).prepare(target)
+            val marker = target.resolve(".migration.properties")
+            marker.writeText(marker.readText().replace("pid=${ProcessHandle.current().pid()}", "pid=-1"))
+
+            JuggGlobalDirectoryMigration(target, home).cleanupPreviousRoot()
+
+            assertFalse(source.exists())
+            assertFalse(marker.exists())
+            assertEquals(malformedCursorContent, cursorHooks.readText())
+            assertEquals(malformedCodexContent, codexHooks.readText())
+            val targetPath = target.canonicalPath.replace('\\', '/')
+            val repairedHook = com.google.gson.JsonParser.parseString(claudeHooks.readText()).asJsonObject.get("command").asString
+            assertTrue(repairedHook.contains("$targetPath/skills/hooks/start.py"))
+            assertFalse(repairedHook.contains(sourcePath))
+        } finally { home.deleteRecursively() }
+    }
 }

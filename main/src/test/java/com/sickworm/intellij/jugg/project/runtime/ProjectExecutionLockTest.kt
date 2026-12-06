@@ -40,6 +40,56 @@ class ProjectExecutionLockTest {
     }
 
     @Test
+    fun `reading project lock owner does not release current process kernel lock`() {
+        val projectDir = Files.createTempDirectory("jugg-project-lock-probe").toFile()
+        val pathManager = JuggPathManager(projectDir)
+        val lockManager = FileExecutionLockManager(
+            pathManager = pathManager,
+            runtimeIdentity = RuntimeIdentity("idea", "test"),
+        )
+        val childReady = File(projectDir, "child.ready")
+        var child: Process? = null
+        try {
+            lockManager.withProjectLock("outer") {
+                assertEquals("outer", lockManager.readProjectLockOwner()?.command)
+                child = startLockProcess(projectDir, childReady, holdMillis = 0)
+                Thread.sleep(500)
+                assertFalse("Child process acquired lock while parent still held it", childReady.exists())
+                assertTrue("Child process should remain blocked until parent releases lock", child!!.isAlive)
+            }
+            assertTrue(waitForFile(childReady))
+            assertTrue(child!!.waitFor(5, TimeUnit.SECONDS))
+            assertEquals(0, child!!.exitValue())
+        } finally {
+            child?.destroyForcibly()
+            child?.waitFor(5, TimeUnit.SECONDS)
+            projectDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `reading project lock owner clears stale metadata without creating lock file`() {
+        val projectDir = Files.createTempDirectory("jugg-project-lock-missing-file").toFile()
+        val pathManager = JuggPathManager(projectDir)
+        val lockManager = FileExecutionLockManager(
+            pathManager = pathManager,
+            runtimeIdentity = RuntimeIdentity("idea", "test"),
+        )
+        try {
+            pathManager.runtimeLockOwnerFile.parentFile.mkdirs()
+            pathManager.runtimeLockOwnerFile.writeText(
+                """{"runtimeType":"standalone","pid":999999,"runtimeVersion":"test","jobId":"job-1","command":"stale","acquiredAt":1,"projectDir":"${projectDir.canonicalPath.replace("\\", "\\\\")}"}""",
+            )
+
+            assertNull(lockManager.readProjectLockOwner())
+            assertFalse(pathManager.runtimeLockOwnerFile.exists())
+            assertFalse("Probing missing lock file must not create runtime.lock", pathManager.runtimeLockFile.exists())
+        } finally {
+            projectDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `same runtime shares project lease until its last task finishes`() {
         val projectDir = Files.createTempDirectory("jugg-project-shared-lease").toFile()
         val pathManager = JuggPathManager(projectDir)
