@@ -9,6 +9,7 @@ import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.projectRoots.Sdk
 import com.intellij.openapi.util.BuildNumber
+import com.intellij.util.EnvironmentUtil
 import com.sickworm.intellij.jugg.loader.JuggLoader
 import com.sickworm.intellij.jugg.runtime.PluginInfoReader
 import org.jetbrains.plugins.gradle.settings.GradleProjectSettings
@@ -61,6 +62,39 @@ class IdeaPlatformApiTest {
                 val result = IdeaPlatformApi().getGradleJdkPath(project, logger)
 
                 assertEquals("/ide/jbr-17", result)
+            }
+        }
+    }
+
+    @Test
+    fun `falls back to host java home when gradle JVM and module SDKs are unavailable`() {
+        val project = mock<Project>()
+        val logger = mock<Logger>()
+        val application = mock<Application>()
+        val applicationInfo = mock<ApplicationInfo>()
+        val moduleManager = mock<ModuleManager>()
+        val gradleSettings = mock<GradleSettings>()
+
+        whenever(project.basePath).thenReturn("/project")
+        whenever(project.getService(ModuleManager::class.java)).thenReturn(moduleManager)
+        whenever(project.getService(GradleSettings::class.java)).thenReturn(gradleSettings)
+        whenever(application.getService(ApplicationInfo::class.java)).thenReturn(applicationInfo)
+        whenever(applicationInfo.fullApplicationName).thenReturn("Android Studio")
+        whenever(applicationInfo.build).thenReturn(BuildNumber.fromString("AI-223.7571.182"))
+        whenever(applicationInfo.apiVersion).thenReturn("AI-223.7571.182")
+        whenever(moduleManager.modules).thenReturn(emptyArray())
+        whenever(gradleSettings.linkedProjectsSettings).thenReturn(emptyList())
+
+        mockStatic(ApplicationManager::class.java).use { applicationManager ->
+            applicationManager.`when`<Application> { ApplicationManager.getApplication() }
+                .thenReturn(application)
+            mockStatic(EnvironmentUtil::class.java).use { envUtil ->
+                envUtil.`when`<Map<String, String>> { EnvironmentUtil.getEnvironmentMap() }
+                    .thenReturn(emptyMap())
+                val result = IdeaPlatformApi().getGradleJdkPath(project, logger)
+                val expected = System.getenv("JAVA_HOME")?.takeIf { it.isNotBlank() }
+                    ?: System.getProperty("java.home")
+                assertEquals(expected, result)
             }
         }
     }

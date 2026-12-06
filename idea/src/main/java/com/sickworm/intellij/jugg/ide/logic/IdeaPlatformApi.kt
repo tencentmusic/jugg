@@ -112,9 +112,21 @@ class IdeaPlatformApi : IPlatformApi {
             }
         }
 
-        if (gradleJdkPath == null) {
-            logger.debug("can't find gradleJdkPath in modules, use JAVA_HOME $javaHome instead")
-            gradleJdkPath = javaHome
+        if (gradleJdkPath.isNullOrBlank()) {
+            val envJavaHome = javaHome?.takeIf { it.isNotBlank() }
+                ?: getEnvironmentVariables(logger)["JAVA_HOME"]?.takeIf { it.isNotBlank() }
+            if (envJavaHome != null) {
+                logger.debug("can't find gradleJdkPath in modules, use JAVA_HOME $envJavaHome instead")
+                gradleJdkPath = envJavaHome
+            } else {
+                val ideJavaHome = System.getProperty("java.home")?.takeIf { path ->
+                    path.isNotBlank() && (File(path, "bin/java").exists() || File(path, "bin/java.exe").exists())
+                }
+                if (ideJavaHome != null) {
+                    logger.debug("can't find gradleJdkPath in modules or JAVA_HOME, fallback to IDE java.home: $ideJavaHome")
+                    gradleJdkPath = ideJavaHome
+                }
+            }
         } else {
             logger.debug("final use gradleJdkPath: $gradleJdkPath")
         }

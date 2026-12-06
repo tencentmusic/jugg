@@ -161,9 +161,11 @@ class CmdExecutor(
                 return@synchronized null
             }
             try {
+                // Pass null for an empty env list so Runtime.exec inherits the parent environment
+                // instead of launching the child process with an empty environment.
                 Runtime.getRuntime().exec(
                     commands,
-                    envArray?.toTypedArray(),
+                    envArray?.takeIf { it.isNotEmpty() }?.toTypedArray(),
                     workingDir,
                 ).also { currentRunningProcess = it }
             } finally {

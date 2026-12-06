@@ -141,15 +141,19 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
 
     private fun getModuleCompileOrder(task: CompileTask): Pair<List<ModuleInfo>, Map<String, List<CompileFile>>> {
         val modulesWithOrder = context.modulesWithOrder
-        val fileGroups = linkedMapOf<String, MutableList<CompileFile>>()
+        val resolved = mutableListOf<Pair<ModuleInfo, CompileFile>>()
         val unresolvedFiles = mutableListOf<CompileFile>()
         task.files.forEach { file ->
             val targetModule = resolveCompileModule(file, modulesWithOrder)
             if (targetModule == null) {
                 unresolvedFiles.add(file)
             } else {
-                fileGroups.getOrPut(targetModule.compileIdentityKey) { mutableListOf() }.add(file)
+                resolved.add(targetModule to file)
             }
+        }
+        val fileGroups = linkedMapOf<String, MutableList<CompileFile>>()
+        coalesceSharedAndroidOwners(resolved, modulesWithOrder).forEach { (targetModule, file) ->
+            fileGroups.getOrPut(targetModule.compileIdentityKey) { mutableListOf() }.add(file)
         }
         val moduleCompileOrder = modulesWithOrder.filter {
             it.compileIdentityKey in fileGroups
@@ -162,6 +166,42 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
         }
 
         return moduleCompileOrder to fileGroups
+    }
+
+    /**
+     * Coalesces multiple modules in the same batch that compile under one unique same-root Android
+     * owner (e.g. KMP commonMain + androidMain) so brand-new expect/actual pairs compile together
+     * in one invocation while preserving single-source-set isolation.
+     */
+    private fun coalesceSharedAndroidOwners(
+        resolved: List<Pair<ModuleInfo, CompileFile>>,
+        modulesWithOrder: List<ModuleInfo>,
+    ): List<Pair<ModuleInfo, CompileFile>> {
+        val ownerByModuleKey = linkedMapOf<String, ModuleInfo>()
+        val modulesByOwnerKey = linkedMapOf<String, MutableSet<String>>()
+        resolved.forEach { (module, _) ->
+            val owner = resolveSharedAndroidOwner(module, modulesWithOrder) ?: return@forEach
+            ownerByModuleKey[module.compileIdentityKey] = owner
+            modulesByOwnerKey.getOrPut(owner.compileIdentityKey) { linkedSetOf() }.add(module.compileIdentityKey)
+        }
+        val coalescedOwnerKeys = modulesByOwnerKey.filterValues { it.size > 1 }.keys
+        if (coalescedOwnerKeys.isEmpty()) {
+            return resolved
+        }
+        return resolved.map { (module, file) ->
+            val owner = ownerByModuleKey[module.compileIdentityKey]
+            if (owner != null && owner.compileIdentityKey in coalescedOwnerKeys) owner to file else module to file
+        }
+    }
+
+    private fun resolveSharedAndroidOwner(module: ModuleInfo, modulesWithOrder: List<ModuleInfo>): ModuleInfo? {
+        if (module.isAndroidTestModule) return null
+        if (module.moduleType.isAndroidModule) return module
+        if (module.moduleType != ModuleInfo.Type.Unknown) return null
+        val rootPath = module.normalizedRootPath
+        return modulesWithOrder.filter {
+            !it.isAndroidTestModule && it.moduleType.isAndroidModule && it.normalizedRootPath == rootPath
+        }.distinctBy { it.compileIdentityKey }.singleOrNull()
     }
 
     private fun resolveCompileModule(file: CompileFile, modulesWithOrder: List<ModuleInfo>): ModuleInfo? {

@@ -238,6 +238,51 @@ class BaseCompilerTest {
     }
 
     @Test
+    fun compile_shouldCoalesceKmpSourceSetWithSingleAndroidOwnerWhenBothChangeInSameTask() {
+        val sharedRoot = File(testRoot, "kmpCompose")
+        val commonDir = File(sharedRoot, "src/commonMain/kotlin").apply { mkdirs() }
+        val androidDir = File(sharedRoot, "src/androidMain/kotlin").apply { mkdirs() }
+        val commonFile = File(commonDir, "ExpectApi.kt").apply { writeText("expect fun f(): String") }
+        val androidFile = File(androidDir, "ActualApi.kt").apply { writeText("actual fun f() = \"ok\"") }
+
+        val commonMain = createModule("kmpCompose.commonMain", sharedRoot, "debug")
+            .copy(moduleType = ModuleInfo.Type.Unknown, sourceDirs = listOf(commonDir))
+        val androidOwner = createModule("kmpCompose", sharedRoot, "debug")
+            .copy(moduleType = ModuleInfo.Type.Library, sourceDirs = listOf(androidDir))
+        val compiler = RecordingCompiler(createContext(commonMain, androidOwner))
+
+        // Single source-set compile keeps exact source-set module isolation (#84).
+        compiler.compile(
+            CompileTask(
+                files = listOf(CompileFile(CompileFile.Type.Kotlin, commonFile, commonDir, commonMain)),
+                outputDir = File(testRoot, "staging"),
+                compileStatusHolder = CompileStatusHolder.DEFAULT,
+            )
+        )
+        assertEquals(
+            listOf("kmpCompose.commonMain" to listOf("ExpectApi.kt")),
+            compiler.moduleCompileRecords,
+        )
+
+        // Editing commonMain + androidOwner together coalesces onto the shared Android owner.
+        compiler.moduleCompileRecords.clear()
+        compiler.compile(
+            CompileTask(
+                files = listOf(
+                    CompileFile(CompileFile.Type.Kotlin, commonFile, commonDir, commonMain),
+                    CompileFile(CompileFile.Type.Kotlin, androidFile, androidDir, androidOwner),
+                ),
+                outputDir = File(testRoot, "staging"),
+                compileStatusHolder = CompileStatusHolder.DEFAULT,
+            )
+        )
+        assertEquals(
+            listOf("kmpCompose" to listOf("ExpectApi.kt", "ActualApi.kt")),
+            compiler.moduleCompileRecords,
+        )
+    }
+
+    @Test
     fun splitApkAndCompile_shouldCompileAllBelongsApksForOneModule() {
         val moduleRoot = File(testRoot, "library1")
         val libraryModule = createModule("library1", moduleRoot, "debug")

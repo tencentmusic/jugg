@@ -416,21 +416,22 @@ class LocalGradleCompileClient(
         fun buildCompileEnv(project: Project, logger: Logger): List<String> {
             val gradleJdkPath = PlatformApi.getGradleJdkPath(project, logger)
             val androidHomePath = PlatformApi.getAndroidHomePath(logger)
-            val envArray: MutableList<String> = PlatformApi.getEnvironmentVariables(logger).entries
-                .filter {
-                    it.key != "JAVA_HOME" && it.key != "ANDROID_HOME"
-                }
-                .map {
-                    "${it.key}=${it.value}"
-                }
-                .toMutableList()
-            if (gradleJdkPath != null) {
-                envArray.add("JAVA_HOME=$gradleJdkPath")
+            val envMap = LinkedHashMap(PlatformApi.getEnvironmentVariables(logger))
+            if (!gradleJdkPath.isNullOrBlank()) {
+                envMap["JAVA_HOME"] = gradleJdkPath
+            } else if (envMap["JAVA_HOME"].isNullOrBlank()) {
+                resolveHostJavaHome()?.let { envMap["JAVA_HOME"] = it }
             }
-            if (androidHomePath != null) {
-                envArray.add("ANDROID_HOME=$androidHomePath")
+            if (!androidHomePath.isNullOrBlank()) {
+                envMap["ANDROID_HOME"] = androidHomePath
             }
-            return envArray
+            return envMap.map { (key, value) -> "$key=$value" }
+        }
+
+        private fun resolveHostJavaHome(): String? {
+            val javaHome = System.getProperty("java.home")?.takeIf { it.isNotBlank() } ?: return null
+            val hasJava = File(javaHome, "bin/java").exists() || File(javaHome, "bin/java.exe").exists()
+            return javaHome.takeIf { hasJava }
         }
 
     }
