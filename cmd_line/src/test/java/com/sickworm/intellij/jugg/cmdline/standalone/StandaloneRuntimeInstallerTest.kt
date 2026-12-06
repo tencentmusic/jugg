@@ -348,6 +348,102 @@ class StandaloneRuntimeInstallerTest {
         assertEquals(emptyList(), leftoverTempDirs)
     }
 
+    @Test
+    fun `path traversal, unsupported API versions, and symlinked jars in bundle are rejected`() {
+        val root = Files.createTempDirectory("jugg-standalone-security").toFile()
+        val home = root.resolve("home")
+        val binDir = root.resolve("bin")
+        val installer = StandaloneRuntimeInstaller(home, binDir)
+        installer.installValidated(bundle(root.resolve("active"), "build-1", "active"))
+
+        val badSchema = bundle(root.resolve("bad-schema"), "build-2", "bad-schema").let {
+            StandaloneBundle(it.rootDir, it.manifestFile, it.manifest.copy(schemaVersion = 99))
+        }
+        assertFailsWith<IllegalStateException> { installer.installValidated(badSchema) }
+        val badRuntimeApi = bundle(root.resolve("bad-rt"), "build-3", "bad-rt").let {
+            StandaloneBundle(it.rootDir, it.manifestFile, it.manifest.copy(runtimeApiVersion = 2))
+        }
+        assertFailsWith<IllegalStateException> { installer.installValidated(badRuntimeApi) }
+
+        val traversalJar = bundle(root.resolve("trav-jar"), "build-4", "trav-jar").let {
+            val badName = "../escape.jar"
+            StandaloneBundle(
+                it.rootDir,
+                it.manifestFile,
+                it.manifest.copy(jarFileNames = listOf(badName), jarSha256 = mutableMapOf(badName to "a".repeat(64))),
+            )
+        }
+        assertFailsWith<IllegalStateException> { installer.installValidated(traversalJar) }
+
+        val traversalBootstrap = bundle(root.resolve("trav-boot"), "build-5", "trav-boot").let {
+            val badName = "../escape-boot.jar"
+            StandaloneBundle(
+                it.rootDir,
+                it.manifestFile,
+                it.manifest.copy(bootstrapFileNames = listOf(badName), bootstrapSha256 = mapOf(badName to "a".repeat(64))),
+            )
+        }
+        assertFailsWith<IllegalStateException> { installer.installValidated(traversalBootstrap) }
+
+        if (!System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+            val outsideJar = root.resolve("outside.jar").apply { writeText("symlink-content") }
+            val symlinkBundle = bundle(root.resolve("symlink-jar"), "build-6", "symlink-content").also {
+                val jarFile = it.rootDir.resolve("jars/${it.manifest.jarFileNames.single()}")
+                assertTrue(jarFile.delete())
+                Files.createSymbolicLink(jarFile.toPath(), outsideJar.toPath())
+            }
+            assertFailsWith<IllegalStateException> { installer.installValidated(symlinkBundle) }
+        }
+
+        assertEquals("build-1", installer.readActiveManifest()?.releaseBuildId)
+    }
+
+    @Test
+    fun `immutable jar conflict with tampered or symlinked existing storage file aborts install`() {
+        val root = Files.createTempDirectory("jugg-standalone-immutable").toFile()
+        val home = root.resolve("home")
+        val binDir = root.resolve("bin")
+        val installer = StandaloneRuntimeInstaller(home, binDir)
+        installer.installValidated(bundle(root.resolve("active"), "build-1", "active"))
+
+        val incoming = bundle(root.resolve("incoming"), "build-2", "real-content")
+        val targetJar = installer.storageDir.resolve(incoming.manifest.jarFileNames.single())
+        targetJar.writeText("tampered-content")
+
+        val mismatchEx = assertFailsWith<IllegalStateException> { installer.installValidated(incoming) }
+        assertTrue(mismatchEx.message!!.contains("conflicts with existing file"))
+        assertEquals("build-1", installer.readActiveManifest()?.releaseBuildId)
+
+        if (!System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) {
+            val externalTarget = root.resolve("external-real.jar").apply { writeText("real-content") }
+            assertTrue(targetJar.delete())
+            Files.createSymbolicLink(targetJar.toPath(), externalTarget.toPath())
+
+            val symlinkEx = assertFailsWith<IllegalStateException> { installer.installValidated(incoming) }
+            assertTrue(symlinkEx.message!!.contains("conflicts with existing file"))
+            assertEquals("build-1", installer.readActiveManifest()?.releaseBuildId)
+        }
+    }
+
+    @Test
+    fun `legacy runtime resource cleanup unlinks symlink without deleting external target directory contents`() {
+        assumeFalse(System.getProperty("os.name").startsWith("Windows", ignoreCase = true))
+        val root = Files.createTempDirectory("jugg-standalone-legacy-symlink").toFile()
+        val juggRoot = root.resolve("home")
+        val externalDir = root.resolve("external-precious").apply { mkdirs() }
+        val preciousFile = externalDir.resolve("keep.txt").apply { writeText("do-not-delete") }
+
+        val runtimeDir = juggRoot.resolve("runtime").apply { mkdirs() }
+        Files.createSymbolicLink(runtimeDir.resolve("linked-external").toPath(), externalDir.toPath())
+
+        StandaloneRuntimeInstaller(juggRoot, root.resolve("bin"))
+            .installValidated(bundle(root.resolve("bundle"), "build-1", "runtime"))
+
+        assertFalse(runtimeDir.exists())
+        assertTrue(preciousFile.exists(), "External symlink target must stay intact")
+        assertEquals("do-not-delete", preciousFile.readText())
+    }
+
     private fun bundle(dir: File, buildId: String, content: String): StandaloneBundle {
         val jarsDir = dir.resolve("jars").apply { mkdirs() }
         dir.resolve("cli").apply {
