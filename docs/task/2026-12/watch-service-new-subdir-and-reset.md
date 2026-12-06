@@ -40,6 +40,29 @@ Fix three P1 defects (`M1-05` / `FIX-11`) in `WatchServiceFileChangeMonitor`:
     `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :main:compileKotlin :idea:compileKotlin :cmd_line:compileKotlin --no-daemon`
   - Result: **BUILD SUCCESSFUL**.
 
+## Pre-merge review follow-up
+
+- **Caught defect**: `registerTree` previously caught and silently skipped all `IOException` / `DirectoryIteratorException` errors for non-root directories. When FD/inotify exhaustion (`EMFILE` / `ENOSPC`) occurred on a subdirectory during `startListen()`, the error was swallowed instead of propagating to `FileChangeManager.start()`, breaking `fe1b4931e`'s Git polling fallback and leaking already-registered `WatchService` file descriptors. At runtime (`ENTRY_CREATE`), a watch-limit `IOException` was also silently skipped without reconciling via overflow.
+- **Minimal fix**:
+  - Narrowed silent per-subdirectory skipping in `WatchServiceFileChangeMonitor.registerTree` to explicit transient/permission exceptions (`NoSuchFileException`, `AccessDeniedException`, `NotDirectoryException`, including when wrapped in `DirectoryIteratorException`).
+  - For any other `IOException` (such as `EMFILE` / `ENOSPC`):
+    - During initial startup registration (`!emitExistingFiles` or `path == rootPath`): propagate the exception out of `registerTree` and close `WatchServiceFileChangeMonitor` inside `startListen()`'s failure handler so file descriptors and scheduler resources are released immediately and `FileChangeManager.start()` falls back to Git polling.
+    - During runtime `ENTRY_CREATE` (`emitExistingFiles == true`): log a warning, trigger `listener?.onOverflow()` for Git reconciliation, and return cleanly from `registerTree` so `processKey`'s `finally { key.reset() }` still keeps the parent watch alive.
+- **TDD Verification**:
+  - **Phase A — RED (before follow-up fix)**:
+    - Command: `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/corretto-17.0.17/Contents/Home ./gradlew :main:test --tests 'com.sickworm.intellij.jugg.project.change.WatchServiceFileChangeMonitorTest' --no-daemon`
+    - Result: 8 tests run, 3 failed (the 3 new regression tests):
+      - `watch service startup should propagate non-transient register IOException and close watcher for git fallback`: `AssertionError: Expected startup to propagate EMFILE IOException instead of swallowing it`
+      - `watch service startup should propagate non-transient directory scan and iterator IOException`: `AssertionError: Expected startup to propagate directory scan EMFILE IOException`
+      - `watch service should trigger overflow and keep watching parent when new subdirectory hits watch limit`: `AssertionError: Expected runtime watch-limit IOException to trigger overflow reconcile, warnings=[]`
+  - **Phase B — GREEN (after follow-up fix)**:
+    - Live WatchService + package suite (`corretto-17.0.17`):
+      `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/corretto-17.0.17/Contents/Home ./gradlew :main:test --tests 'com.sickworm.intellij.jugg.project.change.*' --no-daemon` -> **27/27 passed** (`WatchServiceFileChangeMonitorTest`: 8/8, `FileChangeManagerTest`: 6/6, `GitFileChangesDetectorTest`: 13/13).
+    - Startup/manager/git tests on JBR (`jbr-17.0.12`):
+      `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :main:test --tests 'com.sickworm.intellij.jugg.project.change.FileChangeManagerTest' --tests 'com.sickworm.intellij.jugg.project.change.GitFileChangesDetectorTest' --tests 'com.sickworm.intellij.jugg.project.change.WatchServiceFileChangeMonitorTest.watch service startup*' --no-daemon` -> **BUILD SUCCESSFUL**.
+    - Cross-module compilation (`jbr-17.0.12`):
+      `JAVA_HOME=/Users/wormchen/Library/Java/JavaVirtualMachines/jbr-17.0.12/Contents/Home ./gradlew :main:compileKotlin :idea:compileKotlin :cmd_line:compileKotlin --no-daemon` -> **BUILD SUCCESSFUL**.
+
 ## Remaining Work
 
-None. All scoped fixes, unit tests, and cross-module compilation checks are complete.
+None. All scoped fixes, pre-merge review follow-up, unit tests, and cross-module compilation checks are complete.
