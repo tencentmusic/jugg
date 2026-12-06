@@ -775,6 +775,8 @@ class TapMcpToolActionTest {
     fun testTapMultipleDevicesRequiresExplicitSerial() {
         val first = Mockito.mock(IDevice::class.java)
         val second = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(first.isOnline).thenReturn(true)
+        Mockito.`when`(second.isOnline).thenReturn(true)
         PlatformApi.impl = FakePlatformApi()
         val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
         Mockito.`when`(deployTargetManager.getSelectedDevices()).thenReturn(listOf(first, second))
@@ -878,6 +880,7 @@ class TapMcpToolActionTest {
         commandBehavior: ((String, Int) -> String?)? = null,
     ): Pair<TapMcpToolAction, FakeDeviceAdb> {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val adb = FakeDeviceAdb(shellOutputs, commandBehavior)
         PlatformApi.impl = FakePlatformApi()
 

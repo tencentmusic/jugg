@@ -2,14 +2,16 @@ package com.sickworm.intellij.jugg.cmdline.standalone
 
 import com.sickworm.intellij.jugg.ai.mcp.McpLocalServer
 import com.sickworm.intellij.jugg.deploy.run.StandaloneDeployerResources
+import com.sickworm.intellij.jugg.logger.FileLogger
+import com.sickworm.intellij.jugg.logger.LoggerPrintStream
+import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import com.sickworm.intellij.jugg.runtime.PluginInfoReader
 import java.io.File
-import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
-import com.sickworm.intellij.jugg.logger.FileLogger
-import com.sickworm.intellij.jugg.logger.LoggerPrintStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.logging.Level
 
 private const val DEFAULT_IDLE_TIMEOUT_MILLIS = 4 * 60 * 60 * 1000L
 private const val DEFAULT_IDLE_RECHECK_MILLIS = 60 * 1000L
@@ -29,13 +31,18 @@ class JuggDaemon(
     private val idleTimer = DaemonIdleTimer(activity, idleTimeoutMillis, idleRecheckMillis, ::close)
 
     fun start(projectDirs: List<File>): Int {
-        processLease = JuggProcessLease.acquire("standalone")
-        StandaloneDeployerResources.prepare()
-        projectDirs.forEach(registry::initialize)
-        McpLocalServer.start(idleTimer::recordExternalActivity)
-        check(McpLocalServer.isRunning()) { "Failed to start standalone MCP server" }
-        idleTimer.start()
-        return McpLocalServer.getPort()
+        return try {
+            processLease = JuggProcessLease.acquire("standalone")
+            StandaloneDeployerResources.prepare()
+            projectDirs.forEach(registry::initialize)
+            McpLocalServer.start(idleTimer::recordExternalActivity)
+            check(McpLocalServer.isRunning()) { "Failed to start standalone MCP server" }
+            idleTimer.start()
+            McpLocalServer.getPort()
+        } catch (error: Throwable) {
+            runCatching { close() }.exceptionOrNull()?.let(error::addSuppressed)
+            throw error
+        }
     }
 
     fun awaitTermination() {
@@ -81,24 +88,73 @@ fun main(args: Array<String>) {
 
 internal fun runStandaloneDaemon(args: Array<String>) {
     val projectDirs = parseProjectDirs(args)
+    val originalOut = System.out
+    val originalErr = System.err
     val startupLogger = projectDirs.firstOrNull()?.let { projectDir ->
-        FileLogger.createStartupLogger(com.sickworm.intellij.jugg.project.runtime.JuggPathManager(projectDir).standaloneCliLogDir)
+        val canonicalProjectDir = runCatching { projectDir.canonicalFile }.getOrDefault(projectDir.absoluteFile)
+        FileLogger.createStartupLogger(JuggPathManager(canonicalProjectDir).standaloneCliLogDir)
     }
-    startupLogger?.let {
-        System.setOut(LoggerPrintStream(it.logger))
-        System.setErr(LoggerPrintStream(it.logger))
+    val startupOut = startupLogger?.let { LoggerPrintStream(it.logger) }
+    val startupErr = startupLogger?.let { LoggerPrintStream(it.logger) }
+    val startupLoggerDisposed = AtomicBoolean()
+    fun disposeStartupLogger() {
+        if (startupLogger == null || !startupLoggerDisposed.compareAndSet(false, true)) return
+        runCatching { startupOut?.flush() }
+        runCatching { startupErr?.flush() }
+        System.setOut(originalOut)
+        System.setErr(originalErr)
+        runCatching { startupLogger.dispose() }
     }
-    val daemon = JuggDaemon()
-    Runtime.getRuntime().addShutdownHook(Thread({
-        daemon.close()
-        startupLogger?.dispose()
-    }, "jugg-standalone-shutdown"))
+    if (startupOut != null && startupErr != null) {
+        System.setOut(startupOut)
+        System.setErr(startupErr)
+    }
+    var daemon: JuggDaemon? = null
+    var shutdownHook: Thread? = null
+    val shutdownHookFinished = CountDownLatch(1)
+    var shutdownHookRegistered = false
     try {
-        val port = daemon.start(projectDirs)
+        val createdDaemon = JuggDaemon()
+        daemon = createdDaemon
+        val hook = Thread({
+            try {
+                runCatching { createdDaemon.close() }
+                disposeStartupLogger()
+            } finally {
+                shutdownHookFinished.countDown()
+            }
+        }, "jugg-standalone-shutdown")
+        shutdownHook = hook
+        Runtime.getRuntime().addShutdownHook(hook)
+        shutdownHookRegistered = true
+
+        val port = createdDaemon.start(projectDirs)
         println("Jugg standalone daemon started on port $port")
-        daemon.awaitTermination()
+        createdDaemon.awaitTermination()
+    } catch (error: Throwable) {
+        if (startupLogger != null) {
+            runCatching {
+                startupOut?.flush()
+                startupErr?.flush()
+                startupLogger.logger.log(Level.SEVERE, "Jugg standalone daemon failed", error)
+                startupLogger.logger.handlers.forEach { it.flush() }
+            }
+        }
+        throw error
     } finally {
-        startupLogger?.dispose()
+        runCatching { daemon?.close() }
+        if (shutdownHookRegistered && shutdownHook != null) {
+            val removed = try {
+                Runtime.getRuntime().removeShutdownHook(shutdownHook)
+                true
+            } catch (_: IllegalStateException) {
+                false
+            }
+            if (!removed) {
+                runCatching { shutdownHookFinished.await() }
+            }
+        }
+        disposeStartupLogger()
     }
 }
 

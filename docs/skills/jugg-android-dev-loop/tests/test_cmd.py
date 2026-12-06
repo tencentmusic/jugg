@@ -43,6 +43,46 @@ class StopCommandTest(unittest.TestCase):
             self.assertEqual([str(launcher), "--stop-all"], run.call_args.args[0])
             self.assertIn("Stopped all Jugg standalone runtimes.", output.getvalue())
 
+    def test_windows_batch_launcher_uses_cmd_s_outer_quoting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            launcher_dir = Path(temp) / "Program Files (x86)" / "Jugg & Tools"
+            launcher_dir.mkdir(parents=True)
+            launcher = launcher_dir / "jugg-standalone.bat"
+            launcher.write_text("@echo off\n")
+            completed = subprocess.CompletedProcess([], 0, "Stopped all Jugg standalone runtimes.\n", "")
+            output = io.StringIO()
+
+            with patch.object(self.command.jugglib, "_standalone_launcher_path", return_value=launcher), \
+                 patch.object(self.command.jugglib.sys, "platform", "win32"), \
+                 patch.object(self.command.subprocess, "run", return_value=completed) as run, \
+                 contextlib.redirect_stdout(output):
+                self.command.cmd_stop([])
+
+            command = run.call_args.args[0]
+            self.assertIsInstance(command, str)
+            self.assertEqual(f'cmd /d /s /c ""{launcher}" --stop-all"', command)
+            self.assertFalse(run.call_args.kwargs.get("shell", False))
+
+    def test_windows_batch_launcher_quotes_unspaced_metacharacters(self):
+        with tempfile.TemporaryDirectory() as temp:
+            launcher_dir = Path(temp) / "A&B"
+            launcher_dir.mkdir(parents=True)
+            launcher = launcher_dir / "jugg-standalone.cmd"
+            launcher.write_text("@echo off\n")
+            completed = subprocess.CompletedProcess([], 0, "Stopped all Jugg standalone runtimes.\n", "")
+            output = io.StringIO()
+
+            with patch.object(self.command.jugglib, "_standalone_launcher_path", return_value=launcher), \
+                 patch.object(self.command.jugglib.sys, "platform", "win32"), \
+                 patch.object(self.command.subprocess, "run", return_value=completed) as run, \
+                 contextlib.redirect_stdout(output):
+                self.command.cmd_stop([])
+
+            command = run.call_args.args[0]
+            self.assertIsInstance(command, str)
+            self.assertEqual(f'cmd /d /s /c ""{launcher}" --stop-all"', command)
+            self.assertFalse(run.call_args.kwargs.get("shell", False))
+
     def test_rejects_idea_runtime(self):
         self.command.jugglib.runtime_type_override = "idea"
         error = io.StringIO()
@@ -104,9 +144,39 @@ class TapBuildParamsTest(unittest.TestCase):
         self.assertEqual(result["text"], "Login")
 
     def test_coordinate_mode(self):
-        result = self.build(["--x", "540", "--y", "960"])
-        self.assertEqual(result["x"], 540.0)
-        self.assertEqual(result["y"], 960.0)
+        for unit in ("dp", "px"):
+            with self.subTest(unit=unit):
+                result = self.build(["--x", "540", "--y", "960", "--unit", unit])
+                self.assertEqual(result["action"], "tap")
+                self.assertEqual(result["x"], 540.0)
+                self.assertEqual(result["y"], 960.0)
+                self.assertEqual(result["unit"], unit)
+
+    def test_coordinate_mode_without_unit_fails(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.build(["--x", "540", "--y", "960"])
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("Absolute coordinates require --unit dp or px", error.getvalue())
+
+    def test_coordinate_mode_invalid_unit_fails(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.build(["--x", "540", "--y", "960", "--unit", "sp"])
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("Absolute coordinates require --unit dp or px", error.getvalue())
+
+    def test_unit_without_absolute_coords_fails(self):
+        for args in (
+            ["--text", "Login", "--unit", "dp"],
+            ["--xPercent", "50", "--yPercent", "80", "--unit", "px"],
+        ):
+            with self.subTest(args=args):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+                    self.build(args)
+                self.assertEqual(1, raised.exception.code)
+                self.assertIn("--unit requires absolute --x and --y coordinates", error.getvalue())
 
     def test_percent_mode(self):
         result = self.build(["--xPercent", "50", "--yPercent", "80"])
@@ -114,16 +184,22 @@ class TapBuildParamsTest(unittest.TestCase):
         self.assertEqual(result["yPercent"], 80.0)
 
     def test_swipe_without_end_coords_fails(self):
-        with self.assertRaises(SystemExit):
-            self.build(["--x", "540", "--y", "960", "--action", "swipe"])
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.build(["--x", "540", "--y", "960", "--unit", "px", "--action", "swipe"])
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("swipe requires --endX and --endY", error.getvalue())
 
     def test_swipe_with_full_coords(self):
         result = self.build([
-            "--x", "540", "--y", "960",
+            "--x", "540", "--y", "960", "--unit", "px",
             "--endX", "540", "--endY", "200",
             "--action", "swipe",
         ])
         self.assertEqual(result["action"], "swipe")
+        self.assertEqual(result["x"], 540.0)
+        self.assertEqual(result["y"], 960.0)
+        self.assertEqual(result["unit"], "px")
         self.assertEqual(result["endX"], 540.0)
         self.assertEqual(result["endY"], 200.0)
 

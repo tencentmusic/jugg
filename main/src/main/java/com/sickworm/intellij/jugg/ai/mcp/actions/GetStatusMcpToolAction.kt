@@ -170,7 +170,15 @@ class GetStatusMcpToolAction(
                 ideDeployState = com.sickworm.intellij.jugg.deploy.run.IdeDeployState.ok,
             )
         } else if (updateDeployState) {
-            deployStateManager?.updateDeployState()
+            try {
+                deployStateManager?.updateDeployState()
+            } catch (e: Exception) {
+                JuggDeployState(
+                    state = JuggDeployState.State.NOTHING_CAN_DO,
+                    msg = e.message ?: "Selected device is not online.",
+                    ideDeployState = com.sickworm.intellij.jugg.deploy.run.IdeDeployState.ok,
+                )
+            }
         } else {
             deployStateManager?.deployState
         })
@@ -223,11 +231,21 @@ class GetStatusMcpToolAction(
         val enabledAndroidTest = projectDir?.let { isAndroidTestEnabledAtLastFullBuild(it) } ?: false
         val hasBeenFullCompiled = projectDir?.let { hasBeenFullCompiled(File(it)) } ?: false
 
+        var selectedDeviceError: String? = null
+        val hasDevice = if (targetDeviceSerial == null) {
+            runCatching { runtime.deployTargetManager.hasDevice }
+                .onFailure { selectedDeviceError = it.message ?: "Selected device is not online." }
+                .getOrDefault(false)
+        } else {
+            targetDevice != null
+        }
+        val stateMessage = selectedDeviceError ?: deployState.msg
+
         val data: Map<String, Any> = mapOf(
-            "hasDevice" to if (targetDeviceSerial == null) runtime.deployTargetManager.hasDevice else targetDevice != null,
+            "hasDevice" to hasDevice,
             "needFallback" to needFallback,
             "executionType" to runtime.forceGradleCompileHelper.resolveExecutionType(),
-            "stateMessage" to deployState.msg,
+            "stateMessage" to stateMessage,
             "pendingModifiedFiles" to pendingModifiedFiles,
             "files" to files,
             "detail" to detail,

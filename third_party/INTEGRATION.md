@@ -7,7 +7,7 @@ This document records how Jugg integrates components of legal interest and where
 | Component | License selected by Jugg | Actual integration | Shares Jugg's address space? | Technical conclusion |
 |---|---|---|---|---|
 | Checker Qual 3.33.0 | MIT | Embedded in the official R8 8.4.21 JAR and loaded by the JVM | Yes | Does not rely on process isolation. The version's `checker-qual/LICENSE.txt` explicitly offers the MIT License; the distribution inventory and SBOM both select MIT. |
-| Checker Qual 3.5.0 | MIT | A transitive dependency of Guava 30.1-jre in `cmd_line`, loaded by the JVM | Yes | Does not rely on process isolation. The version's `checker-qual/LICENSE.txt` explicitly offers the MIT License; the distribution inventory and SBOM both select MIT. |
+| Checker Qual 3.5.0 | MIT | Historical inventory entry: previously a transitive dependency of Guava 30.1-jre in `cmd_line`, no longer distributed after standalone migrated to Guava 33.4.8-jre (which depends on Apache-2.0 JSpecify instead of Checker Qual) | No (not currently distributed) | Retained in `components.csv` to preserve SPDX package identifiers. The version's `checker-qual/LICENSE.txt` explicitly offers the MIT License; the inventory and SBOM select MIT. |
 | OpenJDK JVMTI header | GPL-2.0-only WITH Classpath-exception-2.0 | The modified `jvmti.h` is compiled into the native JVMTI agent | Yes | This is not process-isolated. Jugg uses the header under the Classpath Exception and supplies the upstream baseline, modified source, and patch. Legal review must decide whether this treatment of the exception is acceptable. |
 | rsync 3.4.1 | GPL-3.0-or-later | The macOS executable is started by a shell command and interacts via arguments, stdin/stdout/stderr, and the file system | No | Runs as a separate OS process; it is neither statically nor dynamically linked with the IDE plugin JVM and does not share its address space. |
 | sshpass 1.10 | GPL-2.0-or-later | The macOS arm64 executable is started by a shell command as an SSH command prefix and interacts via the command line and process I/O | No | Runs as a separate OS process; it is neither statically nor dynamically linked with the IDE plugin JVM and does not share its address space. |
@@ -29,7 +29,7 @@ These six component categories cannot all be described as isolated through IPC o
 - OpenJDK modified baseline and patch: `third_party/sources/openjdk-jvmti-header/`.
 - License selections and usage relationships: `third_party/components.csv`, `THIRD_PARTY_NOTICES.md`, `third_party/sbom/jugg-third-party.spdx.json`.
 - Corresponding source and checksums: `third_party/sources/README.md`, `third_party/sources/SHA256SUMS`.
-- Plugin distribution boundary: `jugg/lib/` and `jugg/third_party/` in `idea/build/distributions/*.zip`.
+- Plugin distribution boundary: `jugg/lib/`, `jugg/standalone/jugg-standalone-*.zip`, and `jugg/third_party/` in `idea/build/distributions/*.zip`.
 
 ## 4. Items for legal review
 
