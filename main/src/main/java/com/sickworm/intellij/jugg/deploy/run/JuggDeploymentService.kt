@@ -26,7 +26,7 @@ class JuggDeploymentService(
 
     val deploymentCacheDbFile = pathManager.deploymentCacheDbFile
     private val memoryCache = ConcurrentHashMap<String, RuntimeCacheEntry>()
-    private var memoryCacheGeneration = deploymentCacheStore.currentState().generation
+    private var memoryCacheGeneration: String? = null
 
     fun preInit(logger: Logger) {
         val costTime = measureTimeMillis {
@@ -38,6 +38,7 @@ class JuggDeploymentService(
     /** Drops host-local deployment objects after another Runtime owned the project. */
     fun invalidateMemoryCache() {
         memoryCache.clear()
+        memoryCacheGeneration = null
     }
 
     override fun storeEntry(

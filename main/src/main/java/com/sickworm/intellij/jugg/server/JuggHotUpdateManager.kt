@@ -35,9 +35,16 @@ class JuggHotUpdateManager(
     fun prepareUpdate(data: HotUpdateData): JuggHotUpdateResult {
         require(data.isNeedUpdate) { "Hot update data does not require an update" }
         if (!data.isNeedReinstall) require(loadBaseBuildTime.isNotBlank()) { "Runtime build time is required for compatible hot update" }
+        val standaloneJarFileInfos = data.standaloneJarFileInfos.orEmpty()
+        if (standaloneJarFileInfos.isNotEmpty() || data.standaloneBundleFileInfo != null) {
+            val releaseBuildId = requireNotNull(data.releaseBuildId) {
+                "releaseBuildId is required for standalone hot update"
+            }
+            validateBuildId(releaseBuildId)
+        }
         logger.debug("Prepare hot update start: targetVersion=${data.targetVersion}, isNeedReinstall=${data.isNeedReinstall}, storageDir=$storageDir")
         val stageDir = File(hotUpdateDir, ".prepare-${UUID.randomUUID()}")
-        val preparedJars = createPreparedJars(data.jarFileInfos.orEmpty() + data.standaloneJarFileInfos.orEmpty(), stageDir)
+        val preparedJars = createPreparedJars(data.jarFileInfos.orEmpty() + standaloneJarFileInfos, stageDir)
         try {
             val baseData = snapshotCachedJars(preparedJars.values)
             preparedJars.values.filterNot { it.stageFile.isFile }.forEach(::downloadJar)
@@ -136,9 +143,39 @@ class JuggHotUpdateManager(
             logger.debug("Skip load manifest for reinstall hot update")
             return
         }
+        val loadManifest = jarFiles.takeIf { it.isNotEmpty() }?.let {
+            HotUpdateLoadManifest(loadBaseBuildTime, it.map(File::getName))
+        }
+        val standaloneManifest = standaloneJarFiles.takeIf { it.isNotEmpty() }?.let {
+            buildStandaloneLoadManifest(data, it)
+        }
+        if (loadManifest == null) {
+            standaloneManifest?.let { writeJsonAtomically(standaloneLoadManifestFile, it) }
+            return
+        }
+        val previousLoadManifestBytes = loadManifestFile.takeIf(File::isFile)?.readBytes()
         logger.debug("Publish hot update load manifest: $loadManifestFile")
-        publishLoadManifest(HotUpdateLoadManifest(loadBaseBuildTime, jarFiles.map(File::getName)))
-        if (standaloneJarFiles.isNotEmpty()) publishStandaloneLoadManifest(data, standaloneJarFiles)
+        publishLoadManifest(loadManifest)
+        if (standaloneManifest != null) {
+            try {
+                writeJsonAtomically(standaloneLoadManifestFile, standaloneManifest)
+            } catch (error: Throwable) {
+                restoreLoadManifest(previousLoadManifestBytes)
+                throw error
+            }
+        }
+    }
+
+    private fun restoreLoadManifest(previousBytes: ByteArray?) {
+        runCatching {
+            if (previousBytes == null) {
+                loadManifestFile.delete()
+            } else {
+                writeBytesAtomically(loadManifestFile, previousBytes)
+            }
+        }.onFailure { restoreError ->
+            logger.warn("Failed to restore load manifest after standalone manifest publish failure", restoreError)
+        }
     }
 
     private fun cleanupPreparedUpdateJars(jarFiles: List<File>, standaloneJarFiles: List<File>) {
@@ -176,16 +213,23 @@ class JuggHotUpdateManager(
     internal fun resolveStandaloneLoadManifest(): StandaloneHotUpdateManifest? = readStandaloneManifest(standaloneLoadManifestFile)
 
     fun activateReinstallCandidate(activePluginBuildId: String): Boolean {
+        validateBuildId(activePluginBuildId)
         return withGlobalResourceLock("Activate standalone reinstall candidate") {
             val data = readHotUpdateData() ?: return@withGlobalResourceLock false
             if (!data.isNeedReinstall || data.releaseBuildId != activePluginBuildId) return@withGlobalResourceLock false
+            val current = resolveStandaloneLoadManifest()
+            if (current == null || current.managedBy == "external") {
+                candidatesDir.resolve(activePluginBuildId).deleteRecursively()
+                return@withGlobalResourceLock false
+            }
             val jarFiles = data.standaloneJarFileInfos.orEmpty().map { info ->
                 validateUniqueName(info.uniqueName)
                 storageDir.resolve(info.uniqueName).takeIf { it.isFile && it.md5() == info.md5 }
                     ?: return@withGlobalResourceLock false
             }
             if (jarFiles.isEmpty()) return@withGlobalResourceLock false
-            publishStandaloneLoadManifest(data, jarFiles)
+            val manifest = buildStandaloneLoadManifest(data, jarFiles, current) ?: return@withGlobalResourceLock false
+            writeJsonAtomically(standaloneLoadManifestFile, manifest)
             candidatesDir.resolve(activePluginBuildId).deleteRecursively()
             true
         }
@@ -231,22 +275,29 @@ class JuggHotUpdateManager(
         }
     }
 
-    private fun publishStandaloneLoadManifest(data: HotUpdateData, jarFiles: List<File>) {
+    private fun buildStandaloneLoadManifest(
+        data: HotUpdateData,
+        jarFiles: List<File>,
+        current: StandaloneHotUpdateManifest? = resolveStandaloneLoadManifest(),
+    ): StandaloneHotUpdateManifest? {
         val buildId = requireNotNull(data.releaseBuildId) { "releaseBuildId is required for standalone hot update" }
-        val current = resolveStandaloneLoadManifest()
-        val manifest = StandaloneHotUpdateManifest(
+        validateBuildId(buildId)
+        if (current == null || current.managedBy == "external") {
+            logger.debug("Skip standalone load manifest publish: managedBy=${current?.managedBy ?: "uninstalled"}")
+            return null
+        }
+        return StandaloneHotUpdateManifest(
             schemaVersion = 1,
             runtimeApiVersion = 1,
             bootstrapApiVersion = 1,
             targetVersion = data.targetVersion,
             releaseBuildId = buildId,
             releaseChannel = data.releaseChannel ?: "stable",
-            toolingReleaseBuildId = current?.toolingReleaseBuildId ?: loadBaseBuildTime,
-            managedBy = "idea",
+            toolingReleaseBuildId = current.toolingReleaseBuildId,
+            managedBy = current.managedBy,
             jarFileNames = jarFiles.map(File::getName),
             jarSha256 = jarFiles.associate { it.name to it.sha256() },
         )
-        writeJsonAtomically(standaloneLoadManifestFile, manifest)
     }
 
     private fun downloadBundleCandidate(data: HotUpdateData, stageDir: File): PreparedBundleCandidate? {
@@ -262,20 +313,26 @@ class JuggHotUpdateManager(
 
     private fun publishBundleCandidate(prepared: PreparedBundleCandidate): File {
         val buildId = prepared.buildId
-        candidatesDir.listFiles().orEmpty().filter { it.isDirectory && it.name != buildId }.forEach(File::deleteRecursively)
+        validateBuildId(buildId)
+        check(prepared.stageFile.isFile && prepared.stageFile.md5() == prepared.info.md5) {
+            "Standalone Bundle candidate failed verification"
+        }
         val candidateDir = candidatesDir.resolve(buildId)
+        val existedBefore = candidateDir.exists()
         val target = candidateDir.resolve("standalone.zip")
         candidateDir.mkdirs()
         try {
-            check(prepared.stageFile.isFile && prepared.stageFile.md5() == prepared.info.md5) {
-                "Standalone Bundle candidate failed verification"
-            }
             replaceFile(prepared.stageFile, target)
-            return target
         } catch (error: Throwable) {
-            candidateDir.deleteRecursively()
+            if (!existedBefore) {
+                candidateDir.deleteRecursively()
+            }
             throw error
         }
+        candidatesDir.listFiles().orEmpty()
+            .filter { it.isDirectory && it.name != buildId }
+            .forEach(File::deleteRecursively)
+        return target
     }
 
     private fun readStandaloneManifest(file: File): StandaloneHotUpdateManifest? {
@@ -303,10 +360,14 @@ class JuggHotUpdateManager(
     }
 
     private fun writeJsonAtomically(target: File, value: Any) {
+        writeBytesAtomically(target, Gson().toJson(value).toByteArray(Charsets.UTF_8))
+    }
+
+    private fun writeBytesAtomically(target: File, bytes: ByteArray) {
         target.parentFile?.mkdirs()
         val tempFile = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
         try {
-            tempFile.writeText(Gson().toJson(value))
+            tempFile.writeBytes(bytes)
             replaceFile(tempFile, target)
         } finally {
             tempFile.delete()
@@ -356,7 +417,7 @@ class JuggHotUpdateManager(
     }
 
     private fun validateBuildId(buildId: String) {
-        require(buildId.isNotBlank() && buildId.none(Char::isISOControl) && !buildId.contains('/') &&
+        require(buildId.isNotBlank() && buildId != "." && buildId.none(Char::isISOControl) && !buildId.contains('/') &&
                 !buildId.contains('\\') && !buildId.contains("..")) { "Invalid releaseBuildId: $buildId" }
     }
 

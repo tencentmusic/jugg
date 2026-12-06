@@ -30,6 +30,7 @@ class RuntimeObserveMcpToolActionTest {
     fun testLayoutDumpReturnsErrorWhenPackageMissing() {
         val projectDir = createTempDir(prefix = "jugg_mcp_layout_dump_")
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val adb = FakeDeviceAdb()
         PlatformApi.impl = FakePlatformApi()
 

@@ -101,13 +101,15 @@ class McpResultMapper {
     }
 
     fun toolSuccess(id: Any?, toolResult: McpToolResult): McpJsonRpcResponse {
-        val structured = mapOf(
+        val structured = linkedMapOf<String, Any?>(
             "status" to toolResult.status,
             "message" to toolResult.message,
             "data" to toolResult.data,
             "artifacts" to toolResult.artifacts,
-            "errorCode" to toolResult.errorCode,
         )
+        if (toolResult.errorCode != null) {
+            structured["errorCode"] = toolResult.errorCode
+        }
         return McpJsonRpcResponse(
             id = normalizeId(id),
             result = McpToolCallResult(

@@ -12,6 +12,7 @@ import com.sickworm.intellij.jugg.ide.JuggRunConfigurationOptions
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.ide.bean.SyncMode
+import com.sickworm.intellij.jugg.ide.logic.toCompileOptions
 import com.sickworm.intellij.jugg.ide.logic.toRunConfigurationTemplate
 import com.sickworm.intellij.jugg.mock.TestGlobal
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
@@ -748,6 +749,288 @@ class IdeaCliRunConfigurationFlowTest {
         assertEquals(stored.isRemoteSyncExcludePatternsCustomized, createdOptions.isRemoteSyncExcludePatternsCustomized)
         assertEquals(stored.remoteSyncExcludePatterns, createdOptions.remoteSyncExcludePatterns.orEmpty())
         assertEquals(stored.id, createdOptions.cliRunConfigurationId)
+    }
+
+    @Test
+    fun `copied configuration with duplicate cli id gets a fresh id without overwriting original profile`() {
+        val fixture = fixture("duplicate_cli_id_change")
+        val originalOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val original = juggSettings("app debug", originalOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(original)
+        assertTrue(fixture.manager.ensureConfiguration())
+        val originalId = originalOptions.cliRunConfigurationId!!
+
+        val copyOptions = ideaOptions("./gradlew :app:assembleRelease", "app/build/outputs/apk/release/*.apk").apply {
+            cliRunConfigurationId = originalId
+        }
+        val copy = juggSettings("app debug (1)", copyOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original, copy))
+
+        fixture.manager.onRunConfigurationChanged(copy)
+
+        val copyId = copyOptions.cliRunConfigurationId!!
+        assertEquals(originalId, originalOptions.cliRunConfigurationId)
+        assertNotEquals(originalId, copyId)
+        val storedOriginal = fixture.store.load(originalId)!!
+        assertEquals("app debug", storedOriginal.name)
+        assertEquals("./gradlew :app:assembleDebug", storedOriginal.compileCommand)
+        assertEquals("debug", storedOriginal.variant)
+        val storedCopy = fixture.store.load(copyId)!!
+        assertEquals("app debug (1)", storedCopy.name)
+        assertEquals("./gradlew :app:assembleRelease", storedCopy.compileCommand)
+        assertEquals("release", storedCopy.variant)
+        assertEquals(originalId, fixture.store.loadCurrent()!!.id)
+    }
+
+    @Test
+    fun `active variant reconciliation deduplicates cloned cli id and switches to original generated target`() {
+        val fixture = fixture("duplicate_cli_id_active_variant", appVariant = "release", includePaid = false)
+        val debugOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val debug = juggSettings("app debug", debugOptions)
+        val releaseSuggestion = suggestion("app", "release")
+        val expectedReleaseId = CliRunConfigurationGenerator.generateForModuleIdentity(
+            modulePath = ":app",
+            moduleName = "app",
+            variant = "release",
+            outputApkName = releaseSuggestion.outputApkPath,
+        ).id
+        val releaseOptions = ideaOptions(releaseSuggestion.compileCommand, releaseSuggestion.outputApkPath).apply {
+            cliRunConfigurationId = expectedReleaseId
+        }
+        val release = juggSettings("app release", releaseOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(debug, release))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(debug)
+        assertTrue(fixture.manager.ensureConfiguration())
+
+        val duplicateReleaseOptions = ideaOptions(releaseSuggestion.compileCommand, releaseSuggestion.outputApkPath).apply {
+            cliRunConfigurationId = expectedReleaseId
+            isRemoteCompile = true
+        }
+        val duplicateRelease = juggSettings("app release (1)", duplicateReleaseOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(debug, duplicateRelease, release))
+
+        val configurations = fixture.manager.reconcileActiveBuildVariants(listOf(releaseSuggestion))
+
+        val duplicateId = duplicateReleaseOptions.cliRunConfigurationId!!
+        assertEquals(expectedReleaseId, releaseOptions.cliRunConfigurationId)
+        assertNotEquals(expectedReleaseId, duplicateId)
+        assertEquals(3, configurations.map { it.id }.distinct().size)
+        val storedOriginal = fixture.store.load(expectedReleaseId)!!
+        assertEquals("app release", storedOriginal.name)
+        assertFalse(storedOriginal.isRemoteCompile)
+        val storedDuplicate = fixture.store.load(duplicateId)!!
+        assertEquals("app release (1)", storedDuplicate.name)
+        assertTrue(storedDuplicate.isRemoteCompile)
+        verify(fixture.runManager).selectedConfiguration = release
+        assertEquals(expectedReleaseId, fixture.store.loadCurrent()!!.id)
+    }
+
+    @Test
+    fun `copied custom configuration with duplicate cli id does not inherit original stored identity`() {
+        val fixture = fixture("duplicate_cli_id_custom", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+        val originalOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val original = juggSettings("app debug", originalOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(original)
+        assertTrue(fixture.manager.ensureConfiguration())
+        val originalId = originalOptions.cliRunConfigurationId!!
+
+        val customCopyOptions = ideaOptions("./gradlew customTask", "artifacts/custom.apk").apply {
+            cliRunConfigurationId = originalId
+        }
+        val customCopy = juggSettings("custom copy", customCopyOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original, customCopy))
+
+        fixture.manager.onRunConfigurationChanged(customCopy)
+
+        val customCopyId = customCopyOptions.cliRunConfigurationId!!
+        assertEquals(originalId, originalOptions.cliRunConfigurationId)
+        assertNotEquals(originalId, customCopyId)
+        assertEquals("./gradlew :app:assembleDebug", fixture.store.load(originalId)!!.compileCommand)
+        assertNull(fixture.store.load(customCopyId))
+    }
+
+    @Test
+    fun `copied jugg run configuration clears cli id on copy callback while clone preserves snapshot state`() {
+        val project = com.intellij.mock.MockProject(null, {})
+        val factory = com.sickworm.intellij.jugg.ide.JuggConfigurationType().configurationFactories[0]
+        val template = factory.createTemplateConfiguration(project)
+        val original = factory.createConfiguration("jugg:app", template) as JuggRunConfiguration
+        val originalId = java.util.UUID.randomUUID().toString()
+        original.state!!.cliRunConfigurationId = originalId
+        original.state!!.compileCommand = "./gradlew :app:assembleDebug"
+
+        val snapshot = original.clone() as JuggRunConfiguration
+        assertEquals(originalId, snapshot.state!!.cliRunConfigurationId)
+
+        val copied = original.clone() as JuggRunConfiguration
+        copied.onConfigurationCopied()
+
+        assertNull(copied.state!!.cliRunConfigurationId)
+        assertEquals("./gradlew :app:assembleDebug", copied.state!!.compileCommand)
+        assertEquals(originalId, original.state!!.cliRunConfigurationId)
+    }
+
+    @Test
+    fun `startup import deduplicates shared cli id and updates selected pointer to duplicate fresh id`() {
+        val fixture = fixture("duplicate_cli_id_startup_import")
+        val originalOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val original = juggSettings("app debug", originalOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(original)
+        assertTrue(fixture.manager.ensureConfiguration())
+        val originalId = originalOptions.cliRunConfigurationId!!
+
+        val copyOptions = ideaOptions("./gradlew :app:assembleRelease", "app/build/outputs/apk/release/*.apk").apply {
+            cliRunConfigurationId = originalId
+        }
+        val copy = juggSettings("app release copy", copyOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(copy, original))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(copy)
+
+        assertTrue(fixture.manager.ensureConfiguration())
+
+        val copyId = copyOptions.cliRunConfigurationId!!
+        assertEquals(originalId, originalOptions.cliRunConfigurationId)
+        assertNotEquals(originalId, copyId)
+        assertEquals("./gradlew :app:assembleDebug", fixture.store.load(originalId)!!.compileCommand)
+        assertEquals("./gradlew :app:assembleRelease", fixture.store.load(copyId)!!.compileCommand)
+        assertEquals(copyId, fixture.store.loadCurrent()!!.id)
+    }
+
+    @Test
+    fun `idea import and edit sync custom apk scripts and multiline exclude patterns to shared profile`() {
+        val fixture = fixture("custom_scripts_and_multiline_excludes", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+        val options = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk").apply {
+            remoteSyncExcludePatterns = "# comment\nlocal-temp/**\n**/*.keystore, extra/"
+            isRemoteSyncExcludePatternsCustomized = true
+            enableCustomApkInstallScript = true
+            customApkInstallScript = "./scripts/install_system_apk.sh"
+            enableCustomApkSignScript = true
+            customApkSignScript = "./scripts/sign_apk.sh"
+        }
+        val settings = juggSettings("jugg:app:debug", options)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(settings))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(settings)
+
+        assertTrue(fixture.manager.ensureConfiguration())
+
+        val storedCompileOptions = fixture.store.loadCurrent()!!.toCompileOptions(fixture.pathManager)
+        val ideaCompileOptions = options.toCompileOptions(fixture.pathManager)
+        assertEquals(ideaCompileOptions.remoteSyncExcludePatterns, storedCompileOptions.remoteSyncExcludePatterns)
+        assertTrue(storedCompileOptions.enableCustomApkInstallScript)
+        assertEquals("./scripts/install_system_apk.sh", storedCompileOptions.customApkInstallScript)
+        assertTrue(storedCompileOptions.enableCustomApkSignScript)
+        assertEquals("./scripts/sign_apk.sh", storedCompileOptions.customApkSignScript)
+
+        options.enableCustomApkInstallScript = false
+        options.customApkSignScript = "./scripts/sign_release.sh"
+        fixture.manager.onRunConfigurationChanged(settings)
+
+        val updatedCompileOptions = fixture.store.loadCurrent()!!.toCompileOptions(fixture.pathManager)
+        assertFalse(updatedCompileOptions.enableCustomApkInstallScript)
+        assertEquals("./scripts/install_system_apk.sh", updatedCompileOptions.customApkInstallScript)
+        assertTrue(updatedCompileOptions.enableCustomApkSignScript)
+        assertEquals("./scripts/sign_release.sh", updatedCompileOptions.customApkSignScript)
+    }
+
+    @Test
+    fun `created configuration applies custom apk script defaults to idea options`() {
+        val fixture = fixture("apply_custom_scripts_defaults", includePaid = false)
+        val createdOptions = ideaOptions("", "").apply {
+            enableCustomApkInstallScript = true
+            customApkInstallScript = "./scripts/stale_install.sh"
+            enableCustomApkSignScript = true
+            customApkSignScript = "./scripts/stale_sign.sh"
+        }
+        val created = juggSettings("app debug", createdOptions)
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenReturn(created)
+
+        assertTrue(fixture.manager.ensureFallbackConfiguration())
+
+        assertFalse(createdOptions.enableCustomApkInstallScript)
+        assertEquals("", createdOptions.customApkInstallScript.orEmpty())
+        assertFalse(createdOptions.enableCustomApkSignScript)
+        assertEquals("", createdOptions.customApkSignScript.orEmpty())
+    }
+
+    @Test
+    fun `startup creates suggestion configuration for underscore build variants`() {
+        val fixture = fixture("underscore_suggestion", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+        val createdOptions = ideaOptions("", "")
+        val created = juggSettings("jugg:feature_home", createdOptions)
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenReturn(created)
+
+        assertTrue(fixture.manager.ensureConfiguration(listOf(suggestion("feature_home", "cn_storeDebug"))))
+
+        verify(fixture.runManager).createConfiguration(eq("jugg:feature_home"), any<ConfigurationFactory>())
+        verify(fixture.runManager).addConfiguration(created)
+        verify(fixture.runManager).selectedConfiguration = created
+        val stored = fixture.store.loadCurrent()!!
+        assertEquals("jugg:feature_home", stored.name)
+        assertEquals("feature_home", stored.moduleName)
+        assertEquals("cn_storeDebug", stored.variant)
+        assertEquals("./gradlew :feature_home:assembleCn_storeDebug", stored.compileCommand)
+        assertEquals("feature_home/build/outputs/apk/cn_store/debug/*.apk", stored.outputApkName)
+        assertEquals(stored.id, createdOptions.cliRunConfigurationId)
+    }
+
+    @Test
+    fun `active variant reconciliation switches between underscore build variants`() {
+        val fixture = fixture("underscore_active_variant", appVariant = "app_v2Release", includePaid = false)
+        val currentOptions = ideaOptions(
+            "./gradlew :app:assembleCn_storeDebug",
+            "app/build/outputs/apk/cn_store/debug/*.apk",
+        )
+        val current = juggSettings("jugg:app", currentOptions)
+        val targetOptions = ideaOptions("", "")
+        val target = juggSettings("jugg:app:app_v2Release", targetOptions)
+        val factory = current.configuration.factory!!
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(current))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(current)
+        whenever(fixture.runManager.createConfiguration("jugg:app:app_v2Release", factory)).thenReturn(target)
+
+        val configurations = fixture.manager.reconcileActiveBuildVariants(listOf(suggestion("app", "app_v2Release")))
+
+        assertTrue(configurations.any { it.moduleName == "app" && it.variant == "app_v2Release" })
+        assertEquals("./gradlew :app:assembleApp_v2Release", targetOptions.compileCommand)
+        assertEquals("app/build/outputs/apk/app_v2/release/*.apk", targetOptions.outputApkName)
+        verify(fixture.runManager).addConfiguration(target)
+        verify(fixture.runManager).selectedConfiguration = target
+        val stored = fixture.store.loadCurrent()!!
+        assertEquals(targetOptions.cliRunConfigurationId, stored.id)
+        assertEquals("app_v2Release", stored.variant)
+    }
+
+    @Test
+    fun `underscore variant matching still rejects missing module paths and invalid shell characters`() {
+        val fixture = fixture("underscore_invalid_commands", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+
+        val created = fixture.manager.ensureConfiguration(
+            listOf(
+                suggestion("app", "cn_storeDebug").copy(compileCommand = "./gradlew assembleCn_storeDebug"),
+                suggestion("app", "cn_storeDebug").copy(compileCommand = "./gradlew :app:assembleCn_storeDebug --offline"),
+                suggestion("app", "cn_storeDebug").copy(compileCommand = "./gradlew :app:assembleCn_storeDebug;id"),
+            ),
+        )
+
+        assertFalse(created)
+        verify(fixture.runManager, org.mockito.kotlin.never()).createConfiguration(
+            any<String>(),
+            any<ConfigurationFactory>(),
+        )
+        assertTrue(fixture.store.loadAll().isEmpty())
     }
 
     private fun remoteTemplate(): RunConfigurationTemplate {

@@ -205,7 +205,14 @@ class ApkFileModifier(
                             newApkStream.putNextEntry(newEntry)
                             writeInsertFile(newApkStream, replaceFile)
                         } else {
-                            newApkStream.putNextEntry(ZipEntry(entry))
+                            // Clear compressedSize for recompressed entries so JDK 11 ZipOutputStream recomputes it
+                            // instead of asserting the original local-header compressed size matches the new Deflater output.
+                            val copiedEntry = ZipEntry(entry).apply {
+                                if (method != ZipEntry.STORED) {
+                                    compressedSize = -1L
+                                }
+                            }
+                            newApkStream.putNextEntry(copiedEntry)
                             var len: Int
                             while ((oldApkStream.read(buf).also { len = it }) > 0) {
                                 newApkStream.write(buf, 0, len)
