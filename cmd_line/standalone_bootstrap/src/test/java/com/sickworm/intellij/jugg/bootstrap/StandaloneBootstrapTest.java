@@ -1,12 +1,15 @@
 package com.sickworm.intellij.jugg.bootstrap;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
 import java.util.stream.Collectors;
 import javax.tools.ToolProvider;
 import org.junit.Test;
@@ -218,6 +221,79 @@ public class StandaloneBootstrapTest {
             if (previousRoot == null) System.clearProperty("jugg.root.dir");
             else System.setProperty("jugg.root.dir", previousRoot);
         }
+    }
+
+    @Test
+    public void launchKeepsRuntimeClassLoaderOpenForShutdownHooksOnExit() throws Exception {
+        Path temp = Files.createTempDirectory("jugg-bootstrap-shutdown-hook");
+        Path root = Files.createDirectories(temp.resolve("root"));
+        Path hotUpdate = Files.createDirectories(root.resolve("hot_update"));
+        Path jarsDir = Files.createDirectories(hotUpdate.resolve("jars"));
+        Path runtimeJar = buildShutdownHookRuntimeJar(temp, jarsDir.resolve("runtime.jar"));
+        Files.writeString(hotUpdate.resolve("standalone_load_manifest.json"), manifest("shutdown-hook-build"));
+        Path markerFile = temp.resolve("shutdown.marker");
+
+        File java = new File(System.getProperty("java.home"), "bin/java");
+        Process process = new ProcessBuilder(
+                java.getPath(),
+                "-Djugg.root.dir=" + root,
+                "-Dfake.shutdown.marker=" + markerFile,
+                "-cp",
+                System.getProperty("java.class.path"),
+                "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap"
+        ).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes());
+        assertTrue("Bootstrap child process did not exit in time: " + output, process.waitFor(10, TimeUnit.SECONDS));
+        assertTrue(
+                "Shutdown hook must still load classes from runtime JAR " + runtimeJar + "; output: " + output,
+                markerFile.toFile().isFile() && "shutdown-hook-loaded-class".equals(Files.readString(markerFile))
+        );
+    }
+
+    private Path buildShutdownHookRuntimeJar(Path temp, Path targetJar) throws Exception {
+        Path srcDir = temp.resolve("runtime-src");
+        Path classesDir = Files.createDirectories(temp.resolve("runtime-classes"));
+        Path helperSource = srcDir.resolve("com/sickworm/intellij/jugg/cmdline/standalone/ShutdownHookAction.java");
+        Path daemonSource = srcDir.resolve("com/sickworm/intellij/jugg/cmdline/standalone/JuggDaemonKt.java");
+        Files.createDirectories(daemonSource.getParent());
+        Files.writeString(helperSource,
+                "package com.sickworm.intellij.jugg.cmdline.standalone;\n" +
+                "import java.nio.file.Files;\n" +
+                "import java.nio.file.Path;\n" +
+                "public final class ShutdownHookAction {\n" +
+                "    public static void mark(Path marker) throws Exception {\n" +
+                "        Files.writeString(marker, \"shutdown-hook-loaded-class\");\n" +
+                "    }\n" +
+                "}\n");
+        Files.writeString(daemonSource,
+                "package com.sickworm.intellij.jugg.cmdline.standalone;\n" +
+                "import java.nio.file.Path;\n" +
+                "public final class JuggDaemonKt {\n" +
+                "    public static void main(String[] args) {\n" +
+                "        Path marker = Path.of(System.getProperty(\"fake.shutdown.marker\"));\n" +
+                "        Runtime.getRuntime().addShutdownHook(new Thread(() -> {\n" +
+                "            try {\n" +
+                "                ShutdownHookAction.mark(marker);\n" +
+                "            } catch (Throwable error) {\n" +
+                "                error.printStackTrace();\n" +
+                "            }\n" +
+                "        }));\n" +
+                "        throw new RuntimeException(\"simulated startup failure\");\n" +
+                "    }\n" +
+                "}\n");
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(
+                null, null, null, "-d", classesDir.toString(), helperSource.toString(), daemonSource.toString()));
+        try (JarOutputStream jar = new JarOutputStream(new FileOutputStream(targetJar.toFile()))) {
+            for (String entryName : List.of(
+                    "com/sickworm/intellij/jugg/cmdline/standalone/ShutdownHookAction.class",
+                    "com/sickworm/intellij/jugg/cmdline/standalone/JuggDaemonKt.class"
+            )) {
+                jar.putNextEntry(new JarEntry(entryName));
+                jar.write(Files.readAllBytes(classesDir.resolve(entryName)));
+                jar.closeEntry();
+            }
+        }
+        return targetJar;
     }
 
     private Path compileFakeStandaloneBootstrap(Path temp) throws Exception {

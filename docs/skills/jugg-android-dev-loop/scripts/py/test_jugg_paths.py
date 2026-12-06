@@ -1,7 +1,9 @@
+import hashlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
-from jugg_paths import global_root
+from jugg_paths import global_root, standalone_project_log_dir
 
 
 class GlobalRootTest(unittest.TestCase):
@@ -18,6 +20,65 @@ class GlobalRootTest(unittest.TestCase):
             self.assertEqual(target, global_root(home))
             locator.write_bytes(b"\xff")
             self.assertEqual(home / ".jugg", global_root(home))
+
+    def test_standalone_project_log_dir_matches_canonical_project_hash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / ".jugg"
+            project = Path(directory) / "demo_app"
+            project.mkdir()
+
+            resolved = project.resolve()
+            digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
+            expected = root / "log" / f"{resolved.name}_{digest}" / "standlone_cli"
+
+            self.assertEqual(expected, standalone_project_log_dir(project, root=root))
+
+    def test_standalone_project_log_dir_follows_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / ".jugg"
+            project = Path(directory) / "demo_app"
+            project.mkdir()
+            alias = Path(directory) / "demo_alias"
+            try:
+                alias.symlink_to(project)
+            except OSError as exc:
+                self.skipTest(f"symlink creation unavailable: {exc}")
+
+            self.assertEqual(
+                standalone_project_log_dir(project, root=root),
+                standalone_project_log_dir(alias, root=root),
+            )
+
+    def test_standalone_project_log_dir_resolves_true_case_on_case_insensitive_fs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / ".jugg"
+            project = Path(directory) / "CaseTestApp" / "SubProject"
+            project.mkdir(parents=True)
+            wrong_case = str(project).lower()
+            if not (os.path.exists(wrong_case) and os.path.samefile(project, wrong_case)):
+                self.skipTest("filesystem is case-sensitive")
+
+            expected_true_dir = standalone_project_log_dir(project, root=root)
+            resolved = project.resolve()
+            expected_digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
+            expected = root / "log" / f"SubProject_{expected_digest}" / "standlone_cli"
+
+            self.assertEqual(expected, expected_true_dir)
+            self.assertEqual(expected, standalone_project_log_dir(wrong_case, root=root))
+
+            wrong_case_leaf = os.path.join(wrong_case, "MissingLeaf", "Nested")
+            expected_leaf_path = resolved / "MissingLeaf" / "Nested"
+            leaf_digest = hashlib.sha256(str(expected_leaf_path).encode("utf-8")).hexdigest()[:8]
+            expected_leaf = root / "log" / f"Nested_{leaf_digest}" / "standlone_cli"
+            self.assertEqual(expected_leaf, standalone_project_log_dir(wrong_case_leaf, root=root))
+
+            alias = Path(directory) / "CaseAlias"
+            try:
+                alias.symlink_to(project)
+            except OSError:
+                alias = None
+            if alias is not None:
+                self.assertEqual(expected, standalone_project_log_dir(str(alias).lower(), root=root))
 
 
 if __name__ == "__main__":

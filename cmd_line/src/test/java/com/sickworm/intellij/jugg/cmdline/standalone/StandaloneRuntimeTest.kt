@@ -612,6 +612,49 @@ class StandaloneRuntimeTest {
         assertFailsWith<java.io.IOException> { environment.clearAppData(device, "com.example.offline", testLogger) }
         assertFailsWith<java.io.IOException> { environment.uninstall(device, "com.example.offline", testLogger) }
     }
+
+    @Test
+    fun `runStandaloneDaemon logs startup failure restores stdio and releases lease`() {
+        val projectDir = temporaryFolder.newFolder("broken-startup-project")
+        val canonicalProjectDir = projectDir.canonicalFile
+        val runtimeLockFile = JuggPathManager(canonicalProjectDir).runtimeLockFile
+        assertTrue(runtimeLockFile.mkdirs())
+
+        val originalOut = System.out
+        val originalErr = System.err
+        val outAfterRun: java.io.PrintStream
+        val errAfterRun: java.io.PrintStream
+        val failure = try {
+            runCatching {
+                runStandaloneDaemon(arrayOf("--project-dir", projectDir.absolutePath))
+            }.exceptionOrNull()
+        } finally {
+            outAfterRun = System.out
+            errAfterRun = System.err
+            System.setOut(originalOut)
+            System.setErr(originalErr)
+        }
+
+        assertTrue(failure != null, "Expected standalone daemon startup to fail when runtime.lock is a directory")
+        assertTrue(outAfterRun === originalOut, "System.out must be restored after daemon exit")
+        assertTrue(errAfterRun === originalErr, "System.err must be restored after daemon exit")
+
+        val startupLogFile = JuggPathManager(canonicalProjectDir).standaloneCliLogDir.resolve("standalone_startup.0.log")
+        assertTrue(startupLogFile.isFile, "Expected startup log file at $startupLogFile")
+        val startupLogText = startupLogFile.readText()
+        assertTrue(
+            startupLogText.contains(failure.javaClass.simpleName),
+            "Startup log must record uncaught startup exception before disposal, got: $startupLogText",
+        )
+        assertFalse(
+            ProcessHandle.current().pid() in com.sickworm.intellij.jugg.project.runtime.JuggProcessLease.liveProcesses(
+                "standalone",
+                com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager.rootDir,
+            ),
+            "Standalone process lease must be released when startup fails",
+        )
+    }
+
     private fun call(toolName: String, arguments: Map<String, Any?> = emptyMap()): McpToolCallResult {
         val response = registry!!.invokeMcp(
             McpJsonRpcRequest(
