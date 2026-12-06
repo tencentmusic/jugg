@@ -423,6 +423,68 @@ class CliRunConfigurationTest {
     }
 
     @Test
+    fun `build identity resolves generated commands with underscore variants`() {
+        val projectDir = temporaryFolder.newFolder("identity_underscore_variants")
+        val appProjectInfo = projectInfo(applicationModule(projectDir, "app", "debug"))
+        val unknownProjectInfo = projectInfo(
+            ModuleInfo.virtualModule.copy(
+                name = "app",
+                moduleType = ModuleInfo.Type.Unknown,
+                projectRootDir = projectDir,
+                moduleRootDir = File(projectDir, "app"),
+                buildVariant = "debug",
+            ),
+        )
+
+        assertEquals(
+            "feature_home" to "cn_storeDebug",
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                appProjectInfo,
+                "./gradlew :feature_home:assembleCn_storeDebug",
+            ),
+        )
+        assertEquals(
+            "app" to "app_v2Release",
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                appProjectInfo,
+                "./gradlew :app:assembleApp_v2Release",
+            ),
+        )
+        assertEquals(
+            "feature_home" to "cn_storeDebug",
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew :feature_home:assembleCn_storeDebug",
+            ),
+        )
+        assertEquals(
+            "app" to "pro_v2Release",
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew :app:assemblePro_v2Release",
+            ),
+        )
+        assertNull(
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew assembleCn_storeDebug",
+            ),
+        )
+        assertNull(
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew :app:assembleCn_storeDebug --offline",
+            ),
+        )
+        assertNull(
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew :app:assembleCn_storeDebug;id",
+            ),
+        )
+    }
+
+    @Test
     fun `safe description never exposes remote password`() {
         val configuration = configuration(id = "014f6d67-28c7-4a25-bd8d-7bd467cb9a84", moduleName = "app", variant = "debug")
         val pathManager = JuggPathManager(temporaryFolder.newFolder("safe_description"))

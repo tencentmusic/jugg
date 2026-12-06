@@ -808,6 +808,74 @@ class IdeaCliRunConfigurationFlowTest {
         assertEquals("", createdOptions.customApkSignScript.orEmpty())
     }
 
+    @Test
+    fun `startup creates suggestion configuration for underscore build variants`() {
+        val fixture = fixture("underscore_suggestion", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+        val createdOptions = ideaOptions("", "")
+        val created = juggSettings("jugg:feature_home", createdOptions)
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenReturn(created)
+
+        assertTrue(fixture.manager.ensureConfiguration(listOf(suggestion("feature_home", "cn_storeDebug"))))
+
+        verify(fixture.runManager).createConfiguration(eq("jugg:feature_home"), any<ConfigurationFactory>())
+        verify(fixture.runManager).addConfiguration(created)
+        verify(fixture.runManager).selectedConfiguration = created
+        val stored = fixture.store.loadCurrent()!!
+        assertEquals("jugg:feature_home", stored.name)
+        assertEquals("feature_home", stored.moduleName)
+        assertEquals("cn_storeDebug", stored.variant)
+        assertEquals("./gradlew :feature_home:assembleCn_storeDebug", stored.compileCommand)
+        assertEquals("feature_home/build/outputs/apk/cn_store/debug/*.apk", stored.outputApkName)
+        assertEquals(stored.id, createdOptions.cliRunConfigurationId)
+    }
+
+    @Test
+    fun `active variant reconciliation switches between underscore build variants`() {
+        val fixture = fixture("underscore_active_variant", appVariant = "app_v2Release", includePaid = false)
+        val currentOptions = ideaOptions(
+            "./gradlew :app:assembleCn_storeDebug",
+            "app/build/outputs/apk/cn_store/debug/*.apk",
+        )
+        val current = juggSettings("jugg:app", currentOptions)
+        val targetOptions = ideaOptions("", "")
+        val target = juggSettings("jugg:app:app_v2Release", targetOptions)
+        val factory = current.configuration.factory!!
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(current))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(current)
+        whenever(fixture.runManager.createConfiguration("jugg:app:app_v2Release", factory)).thenReturn(target)
+
+        val configurations = fixture.manager.reconcileActiveBuildVariants(listOf(suggestion("app", "app_v2Release")))
+
+        assertTrue(configurations.any { it.moduleName == "app" && it.variant == "app_v2Release" })
+        assertEquals("./gradlew :app:assembleApp_v2Release", targetOptions.compileCommand)
+        assertEquals("app/build/outputs/apk/app_v2/release/*.apk", targetOptions.outputApkName)
+        verify(fixture.runManager).addConfiguration(target)
+        verify(fixture.runManager).selectedConfiguration = target
+        val stored = fixture.store.loadCurrent()!!
+        assertEquals(targetOptions.cliRunConfigurationId, stored.id)
+        assertEquals("app_v2Release", stored.variant)
+    }
+
+    @Test
+    fun `underscore variant matching still rejects missing module paths and invalid shell characters`() {
+        val fixture = fixture("underscore_invalid_commands", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+
+        val created = fixture.manager.ensureConfiguration(
+            listOf(
+                suggestion("app", "cn_storeDebug").copy(compileCommand = "./gradlew assembleCn_storeDebug"),
+                suggestion("app", "cn_storeDebug").copy(compileCommand = "./gradlew :app:assembleCn_storeDebug --offline"),
+                suggestion("app", "cn_storeDebug").copy(compileCommand = "./gradlew :app:assembleCn_storeDebug;id"),
+            ),
+        )
+
+        assertFalse(created)
+        verify(fixture.runManager, org.mockito.kotlin.never()).createConfiguration(
+            any<String>(),
+            any<ConfigurationFactory>(),
+        )
+        assertTrue(fixture.store.loadAll().isEmpty())
+    }
     private fun remoteTemplate(): RunConfigurationTemplate {
         return RunConfigurationTemplate.default.copy(
             isRemoteCompile = true,

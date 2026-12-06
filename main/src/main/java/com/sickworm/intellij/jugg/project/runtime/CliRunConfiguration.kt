@@ -195,7 +195,7 @@ object CliRunConfigurationGenerator {
 
     /** Parses an exact single-task `./gradlew :modulePath:assembleVariant` command into its identity. */
     private fun generatedIdentity(compileCommand: String): Pair<String, String>? {
-        val match = Regex("^\\./gradlew\\s+(:[^\\s:]+(?::[^\\s:]+)*):assemble([A-Z][A-Za-z0-9]*)$")
+        val match = Regex("^\\./gradlew\\s+(:[^\\s:]+(?::[^\\s:]+)*):assemble([A-Z][A-Za-z0-9_]*)$")
             .matchEntire(compileCommand.trim()) ?: return null
         val moduleName = match.groupValues[1].trim(':').replace(':', '.')
         if (moduleName.isEmpty()) {
