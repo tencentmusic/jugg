@@ -55,3 +55,9 @@ This changelog lists every redistributed third-party component marked as modifie
 - License: BSD-3-Clause
 - Change summary: Distributed with the plugin as three repackaged JARs; org.objectweb.asm was relocated into a Jugg-private package, and module-info.class was additionally removed from asm-commons.
 - Upstream reference: https://repo1.maven.org/maven2/org/ow2/asm/asm/9.8/asm-9.8.jar
+
+## Android Studio Deployer source (Quail 1) AI-261.23567.138.2611.15503007
+
+- License: Apache-2.0
+- Change summary: Reconstructed from Android Studio Quail 1 (AI-261.23567.138.2611.15503007) sdk-tools.jar, libjava_sites.jar, and libjava_version.jar and compiled into standalone_deployer JAR in the standalone runtime bundle; reduced to the install and Apply Changes closure, replacing adblib with ddmlib and disabling optional Perfetto tracing; modified source and NOTICE.txt remain in deploy_compat/standalone_deployer.
+- Upstream reference: https://android.googlesource.com/platform/tools/base/+/refs/heads/studio-main/deploy/deployer/

@@ -73,13 +73,17 @@ def prepareStandaloneBundle = tasks.register('prepareStandaloneBundle') {
             jarHashes[targetName] = hash
             targetName
         }
+        def resolvedPluginVersion = rootProject.pluginVersion.toString()
+        def resolvedReleaseChannel = resolvedPluginVersion.contains('SNAPSHOT') ? 'snapshot'
+                : (resolvedPluginVersion.contains('-canary') ? 'canary'
+                : (resolvedPluginVersion.contains('-dev') ? 'dev' : 'stable'))
         def manifest = [
                 schemaVersion      : 1,
                 runtimeApiVersion  : 1,
                 bootstrapApiVersion: 1,
-                targetVersion      : rootProject.pluginVersion,
+                targetVersion      : resolvedPluginVersion,
                 releaseBuildId     : rootProject.releaseBuildId,
-                releaseChannel     : rootProject.pluginVersion.contains('SNAPSHOT') ? 'snapshot' : 'stable',
+                releaseChannel     : resolvedReleaseChannel,
                 toolingReleaseBuildId: rootProject.releaseBuildId,
                 managedBy          : 'external',
                 jarFileNames       : jarFileNames,

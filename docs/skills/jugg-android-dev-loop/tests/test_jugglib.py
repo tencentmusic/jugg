@@ -11,6 +11,7 @@ import threading
 import time
 import types
 import urllib.error
+import urllib.parse
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -90,11 +91,13 @@ class ResolvePortTest(unittest.TestCase):
 
     def test_launch_standalone_hides_the_windows_console(self):
         project_dir = os.path.join(self.tmp, "project")
+        fake_root = Path(self.tmp) / ".jugg"
         launcher = Path(self.tmp) / "jugg-standalone.bat"
         launcher.write_text("@echo off\n")
         process = object()
 
-        with patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
+        with patch.object(jugglib, "global_root", return_value=fake_root), \
+             patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
              patch.object(jugglib.sys, "platform", "win32"), \
              patch.object(jugglib.subprocess, "Popen", return_value=process) as mock_popen:
             launch = jugglib.launch_standalone(project_dir)
@@ -106,6 +109,116 @@ class ResolvePortTest(unittest.TestCase):
         self.assertIs(process, launch.process)
         self.assertTrue(launch.log_path.is_file())
 
+    def test_launch_standalone_uses_global_log_dir_without_creating_legacy_project_log_dir(self):
+        import hashlib
+        project_dir = os.path.join(self.tmp, "project")
+        os.makedirs(project_dir)
+        fake_root = Path(self.tmp) / ".jugg"
+        launcher = Path(self.tmp) / "jugg-standalone"
+        launcher.write_text("#!/bin/sh\n")
+        process = object()
+        stdout_modes = []
+
+        def fake_popen(*_args, **kwargs):
+            stdout_modes.append(kwargs["stdout"].mode)
+            return process
+
+        with patch.object(jugglib, "global_root", return_value=fake_root), \
+             patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
+             patch.object(jugglib.subprocess, "Popen", side_effect=fake_popen):
+            launch = jugglib.launch_standalone(project_dir)
+
+        resolved = Path(project_dir).resolve()
+        digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
+        expected_log = fake_root / "log" / f"{resolved.name}_{digest}" / "standlone_cli" / "standalone_startup.0.log"
+        self.assertEqual(expected_log, launch.log_path)
+        self.assertTrue(expected_log.is_file())
+        self.assertEqual(["a"], stdout_modes)
+        self.assertFalse((Path(project_dir) / "build" / "jugg" / "log").exists())
+
+    def test_latest_standalone_runtime_log_line_reads_global_log_dir_without_legacy_symlink(self):
+        import hashlib
+        project_dir = os.path.join(self.tmp, "project")
+        os.makedirs(project_dir)
+        fake_root = Path(self.tmp) / ".jugg"
+        resolved = Path(project_dir).resolve()
+        digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
+        runtime_log = fake_root / "log" / f"{resolved.name}_{digest}" / "standlone_cli" / "compile_latest.log"
+        runtime_log.parent.mkdir(parents=True)
+        runtime_log.write_text(
+            "[2026-08-30 21:53:49.685] [INFO   ] [StandaloneProjectRuntime] Start Init Jugg standalone\n",
+            encoding="utf-8",
+        )
+
+        with patch.object(jugglib, "global_root", return_value=fake_root):
+            latest = jugglib._latest_standalone_runtime_log_line(project_dir)
+
+        self.assertEqual("[StandaloneProjectRuntime] Start Init Jugg standalone", latest)
+        self.assertFalse((Path(project_dir) / "build" / "jugg" / "log").exists())
+
+    def test_launch_standalone_preserves_windows_quotes_for_spaced_and_meta_paths(self):
+        project_dir = os.path.join(self.tmp, "Users", "John Doe", "My App")
+        fake_root = Path(self.tmp) / ".jugg"
+        launcher_dir = Path(self.tmp) / "Users" / "John Doe (Work)" / ".jugg" / "standalone" / "bin"
+        launcher_dir.mkdir(parents=True)
+        launcher = launcher_dir / "jugg-standalone.bat"
+        launcher.write_text("@echo off\n")
+        process = object()
+
+        with patch.object(jugglib, "global_root", return_value=fake_root), \
+             patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
+             patch.object(jugglib.sys, "platform", "win32"), \
+             patch.object(jugglib.subprocess, "Popen", return_value=process) as mock_popen:
+            jugglib.launch_standalone(project_dir)
+
+        command = mock_popen.call_args.args[0]
+        self.assertIsInstance(command, str)
+        self.assertEqual(
+            f'cmd /d /s /c ""{launcher}" --project-dir "{project_dir}""',
+            command,
+        )
+        self.assertFalse(mock_popen.call_args.kwargs.get("shell", False))
+
+    def test_launch_standalone_quotes_windows_metacharacters_without_spaces(self):
+        project_dir = os.path.join(self.tmp, "work", "R&D", "App(1)") + "\\"
+        fake_root = Path(self.tmp) / ".jugg"
+        launcher_dir = Path(self.tmp) / "A&B"
+        launcher_dir.mkdir(parents=True)
+        launcher = launcher_dir / "jugg-standalone.cmd"
+        launcher.write_text("@echo off\n")
+        process = object()
+
+        with patch.object(jugglib, "global_root", return_value=fake_root), \
+             patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
+             patch.object(jugglib.sys, "platform", "win32"), \
+             patch.object(jugglib.subprocess, "Popen", return_value=process) as mock_popen:
+            jugglib.launch_standalone(project_dir)
+
+        command = mock_popen.call_args.args[0]
+        self.assertIsInstance(command, str)
+        self.assertEqual(
+            f'cmd /d /s /c ""{launcher}" --project-dir "{project_dir}\\""',
+            command,
+        )
+        self.assertFalse(mock_popen.call_args.kwargs.get("shell", False))
+
+    def test_launch_standalone_keeps_list_command_for_non_batch_windows_launcher(self):
+        project_dir = os.path.join(self.tmp, "My App")
+        fake_root = Path(self.tmp) / ".jugg"
+        launcher = Path(self.tmp) / "jugg-standalone.exe"
+        launcher.write_text("binary")
+        process = object()
+
+        with patch.object(jugglib, "global_root", return_value=fake_root), \
+             patch.object(jugglib, "_standalone_launcher_path", return_value=launcher), \
+             patch.object(jugglib.sys, "platform", "win32"), \
+             patch.object(jugglib.subprocess, "Popen", return_value=process) as mock_popen:
+            jugglib.launch_standalone(project_dir)
+
+        self.assertEqual(
+            [str(launcher), "--project-dir", project_dir],
+            mock_popen.call_args.args[0],
+        )
     def test_hook_does_not_retry_or_launch_for_closed_ports_without_baseline(self):
         refused = urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
 
@@ -158,6 +271,94 @@ class ResolvePortTest(unittest.TestCase):
 
         self.assertEqual(ports, list(results.keys()))
         self.assertTrue(all(result.summary == "timed out" for result in results.values()))
+
+    def test_discover_runtime_endpoints_does_not_retry_connection_refused_ports(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return b'{"jsonrpc":"2.0","result":{}}'
+
+        lock = threading.Lock()
+        probe_counts = {port: 0 for port in range(12320, 12330)}
+
+        def fake_urlopen(req, timeout=1):
+            port = urllib.parse.urlparse(req.full_url).port
+            with lock:
+                probe_counts[port] += 1
+                attempt = probe_counts[port]
+            if port == 12320:
+                return FakeResponse()
+            if port == 12321:
+                if attempt == 1:
+                    raise TimeoutError("timed out")
+                return FakeResponse()
+            if port == 12322:
+                raise urllib.error.URLError(OSError(111, "Connection refused"))
+            raise urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+
+        with patch.object(jugglib.urllib.request, "urlopen", side_effect=fake_urlopen), \
+             patch.object(
+                 jugglib,
+                 "_read_runtime_endpoint",
+                 side_effect=lambda port: jugglib.RuntimeEndpoint(port, "standalone", []),
+             ), \
+             patch.object(jugglib.time, "sleep") as mock_sleep:
+            endpoints = jugglib.discover_runtime_endpoints()
+
+        self.assertEqual([12320, 12321], [endpoint.port for endpoint in endpoints])
+        self.assertEqual(
+            {port: 2 if port == 12321 else 1 for port in range(12320, 12330)},
+            probe_counts,
+        )
+        mock_sleep.assert_called_once_with(0.2)
+
+    def test_discover_runtime_endpoints_retries_retryable_ports_in_parallel(self):
+        retryable_ports = {12321, 12323, 12325}
+        retry_barrier = threading.Barrier(len(retryable_ports), timeout=0.5)
+        lock = threading.Lock()
+        probe_counts = {port: 0 for port in range(12320, 12330)}
+        retried_ports = []
+
+        def probe(port):
+            with lock:
+                probe_counts[port] += 1
+                attempt = probe_counts[port]
+            if attempt == 1:
+                if port == 12323:
+                    return jugglib.PortProbeResult(False, "http 503", True)
+                if port in retryable_ports:
+                    return jugglib.PortProbeResult(False, "timed out", True)
+                return jugglib.PortProbeResult(False, "connection refused", False)
+            with lock:
+                retried_ports.append(port)
+            if port in retryable_ports:
+                retry_barrier.wait()
+            if port == 12323:
+                return jugglib.PortProbeResult(True, "ok", False)
+            return jugglib.PortProbeResult(False, "timed out", True)
+
+        with patch.object(jugglib, "_probe_port", side_effect=probe), \
+             patch.object(
+                 jugglib,
+                 "_read_runtime_endpoint",
+                 side_effect=lambda port: jugglib.RuntimeEndpoint(port, "standalone", []),
+             ), \
+             patch.object(jugglib.time, "sleep") as mock_sleep:
+            endpoints = jugglib.discover_runtime_endpoints()
+
+        self.assertEqual([12323], [endpoint.port for endpoint in endpoints])
+        self.assertEqual(retryable_ports, set(retried_ports))
+        self.assertEqual(len(retryable_ports), len(retried_ports))
+        self.assertEqual(
+            {port: 2 if port in retryable_ports else 1 for port in range(12320, 12330)},
+            probe_counts,
+        )
+        mock_sleep.assert_called_once_with(0.2)
 
     def test_resolve_port_keeps_fast_existing_runtime_discovery_silent(self):
         project_dir = os.path.join(self.tmp, "project")
@@ -670,6 +871,127 @@ class ResolvePortTest(unittest.TestCase):
             selected = jugglib._select_global_runtime([standalone_ep, idea_ep])
 
         self.assertEqual(idea_ep, selected)
+
+    def test_resolve_version_port_outside_project_prefers_running_idea_over_standalone(self):
+        non_project_dir = os.path.join(self.tmp, "home")
+        other_a = os.path.join(self.tmp, "other_a")
+        other_b = os.path.join(self.tmp, "other_b")
+        os.makedirs(non_project_dir)
+        standalone_ep = jugglib.RuntimeEndpoint(12321, "standalone", [other_a])
+        idea_ep = jugglib.RuntimeEndpoint(12320, "idea", [other_b])
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=non_project_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[standalone_ep, idea_ep]), \
+             patch.object(jugglib, "launch_standalone", side_effect=AssertionError("must not launch")):
+            self.assertEqual(12320, jugglib.resolve_version_port())
+
+            jugglib.set_runtime_type_override("standalone")
+            self.assertEqual(12321, jugglib.resolve_version_port())
+
+    def test_resolve_version_port_outside_project_handles_ambiguous_endpoint_and_disk_children(self):
+        parent_dir = os.path.join(self.tmp, "projects")
+        app_a = os.path.join(parent_dir, "app_a")
+        app_b = os.path.join(parent_dir, "app_b")
+        os.makedirs(app_a)
+        os.makedirs(app_b)
+        Path(app_a, "settings.gradle").write_text("")
+        Path(app_b, "settings.gradle.kts").write_text("")
+        lock_file = os.path.join(self.tmp, "standalone.launch.lock")
+
+        idea_multi = jugglib.RuntimeEndpoint(12320, "idea", [app_a, app_b])
+        with patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[idea_multi]):
+            self.assertEqual(12320, jugglib.resolve_version_port())
+
+        class RunningProcess:
+            def poll(self):
+                return None
+
+        standalone_ep = jugglib.RuntimeEndpoint(12324, "standalone", [])
+        launch = jugglib.StandaloneLaunch(RunningProcess(), Path(self.tmp, "standalone_startup.0.log"))
+        with patch.dict(os.environ, {"JUGG_STANDALONE_LAUNCH_LOCK": lock_file}), \
+             patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", side_effect=[[], [], [standalone_ep]]), \
+             patch.object(jugglib, "launch_standalone", return_value=launch) as mock_launch, \
+             contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(12324, jugglib.resolve_version_port())
+
+        mock_launch.assert_called_once_with("")
+        self.assertFalse((Path(parent_dir) / "build").exists())
+
+    def test_resolve_version_port_outside_project_fails_when_explicit_idea_runtime_missing(self):
+        non_project_dir = os.path.join(self.tmp, "home")
+        os.makedirs(non_project_dir)
+        jugglib.set_runtime_type_override("idea")
+        standalone_ep = jugglib.RuntimeEndpoint(12321, "standalone", [])
+        stderr = io.StringIO()
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=non_project_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[standalone_ep]), \
+             patch.object(jugglib, "launch_standalone") as mock_launch, \
+             contextlib.redirect_stderr(stderr), \
+             self.assertRaises(SystemExit) as raised:
+            jugglib.resolve_version_port()
+
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("No IDEA Runtime is available.", stderr.getvalue())
+        mock_launch.assert_not_called()
+
+    def test_resolve_version_port_inside_gradle_project_preserves_project_runtime_fidelity(self):
+        my_app = os.path.join(self.tmp, "my_app")
+        other_app = os.path.join(self.tmp, "other_app")
+        os.makedirs(my_app)
+        os.makedirs(other_app)
+        Path(my_app, "settings.gradle.kts").write_text("")
+
+        owning_idea = jugglib.RuntimeEndpoint(12320, "idea", [my_app])
+        other_idea = jugglib.RuntimeEndpoint(12322, "idea", [other_app])
+        standalone_ep = jugglib.RuntimeEndpoint(12321, "standalone", [other_app])
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=my_app), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[standalone_ep, owning_idea]):
+            self.assertEqual(12320, jugglib.resolve_version_port())
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=my_app), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[other_idea, standalone_ep]):
+            self.assertEqual(12321, jugglib.resolve_version_port())
+
+        jugglib.set_runtime_type_override("idea")
+        stderr = io.StringIO()
+        with patch.object(jugglib, "candidate_project_dir", return_value=my_app), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[other_idea]), \
+             contextlib.redirect_stderr(stderr), \
+             self.assertRaises(SystemExit) as raised:
+            jugglib.resolve_version_port()
+
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn(f"No IDEA Runtime owns project '{my_app}'.", stderr.getvalue())
+
+    def test_resolve_version_port_respects_unique_child_project_and_explicit_project_dir(self):
+        parent_dir = os.path.join(self.tmp, "workspace")
+        android_dir = os.path.join(parent_dir, "android")
+        other_app = os.path.join(self.tmp, "other_app")
+        os.makedirs(android_dir)
+        os.makedirs(other_app)
+        Path(android_dir, "settings.gradle.kts").write_text("")
+
+        owning_idea = jugglib.RuntimeEndpoint(12320, "idea", [android_dir])
+        other_idea = jugglib.RuntimeEndpoint(12322, "idea", [other_app])
+        standalone_ep = jugglib.RuntimeEndpoint(12321, "standalone", [other_app])
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[standalone_ep, owning_idea]):
+            self.assertEqual(12320, jugglib.resolve_version_port())
+
+        with patch.object(jugglib, "candidate_project_dir", return_value=parent_dir), \
+             patch.object(jugglib, "discover_runtime_endpoints", return_value=[other_idea, standalone_ep]):
+            self.assertEqual(12321, jugglib.resolve_version_port())
+
+        nested_module = os.path.join(android_dir, "app")
+        os.makedirs(nested_module)
+        jugglib.set_project_dir_override(nested_module)
+        with patch.object(jugglib, "discover_runtime_endpoints", return_value=[standalone_ep, owning_idea]):
+            self.assertEqual(12320, jugglib.resolve_version_port())
 
     def test_same_project_selection_prefers_idea_over_last_standalone_owner(self):
         project_dir = os.path.join(self.tmp, "project")

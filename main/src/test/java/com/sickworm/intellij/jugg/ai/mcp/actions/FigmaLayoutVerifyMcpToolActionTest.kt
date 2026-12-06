@@ -174,6 +174,7 @@ class FigmaLayoutVerifyMcpToolActionTest {
         isAppReadyProvider: () -> Boolean = { true },
     ): SetupResult {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(true)
         val adb = FakeDeviceAdb()
         PlatformApi.impl = FakePlatformApi()
 

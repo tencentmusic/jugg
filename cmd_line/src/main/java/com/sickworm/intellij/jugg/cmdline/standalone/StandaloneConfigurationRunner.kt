@@ -181,7 +181,7 @@ internal class StandaloneConfigurationRunner(
                         isNeedResetHasRun = true), true)
                     break
                 }
-                val deployOutcome = deploy(compiled, handler, request.androidTestRunSpec, request.isCleanReinstall, allowFallback)
+                val deployOutcome = deploy(options, compiled, handler, request.androidTestRunSpec, request.isCleanReinstall, allowFallback)
                 if (deployOutcome == null) {
                     allowFallback = false
                     handler.isForceGradleCompile = true
@@ -246,6 +246,7 @@ internal class StandaloneConfigurationRunner(
     }
 
     private fun deploy(
+        options: JuggGradleCompileOptions,
         compileResult: CompileTaskResult,
         handler: StandaloneCompileUiHandler,
         androidTestRunSpec: AndroidTestRunSpec?,
@@ -257,7 +258,8 @@ internal class StandaloneConfigurationRunner(
             val deployAction = if (compileResult.isGradleCompile) "installing" else "deploying"
             val failedReason = handler.targetDeviceSerial?.let {
                 "Device $it is not connected. Stop $deployAction."
-            } ?: "No device found. Stop $deployAction."
+            } ?: services.deployTargetManager.getSelectedDeviceUnavailableReason()
+                ?: "No device found. Stop $deployAction."
             services.logger.warn(failedReason)
             val runResult = RunResult(
                 compileResult.isGradleCompile, true, false, handler.isCanceled,
@@ -271,7 +273,14 @@ internal class StandaloneConfigurationRunner(
             services.deployerHelper.deploy(DeployOptions(
                 device = device, isLastDevice = index == devices.lastIndex, isMultipleDevices = devices.size > 1,
                 processHandler = handler.processHandler, progress = DeployProgress(handler::updateIndicatorText),
-                isInstall = compileResult.isGradleCompile, compileUiHandler = handler, androidTestRunSpec = androidTestRunSpec,
+                isInstall = compileResult.isGradleCompile, compileUiHandler = handler,
+                customApkInstallScript = options.customApkInstallScript.takeIf {
+                    options.enableCustomApkInstallScript
+                }.orEmpty(),
+                customApkSignScript = options.customApkSignScript.takeIf {
+                    options.enableCustomApkSignScript
+                }.orEmpty(),
+                androidTestRunSpec = androidTestRunSpec,
                 isCleanReinstall = isCleanReinstall,
             ))
         }

@@ -583,6 +583,36 @@ class GetStatusMcpToolActionTest {
         Assert.assertTrue("detail should also include truncation note", detail.contains("20") && detail.contains("25"))
     }
 
+    @Test
+    fun testStatusReturnsHasDeviceFalseWhenSelectedDeviceThrows() {
+        val throwingTargetManager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(throwingTargetManager.hasDevice)
+            .thenThrow(IllegalStateException("Selected device dev-offline is not online."))
+        val throwingStateManager = Mockito.mock(IDeployStateManager::class.java)
+        Mockito.`when`(throwingStateManager.updateDeployState())
+            .thenThrow(IllegalStateException("Selected device dev-offline is not online."))
+        Mockito.`when`(throwingStateManager.deployState).thenReturn(JuggDeployState.READY)
+
+        for (isCompiling in listOf(false, true)) {
+            val runtime = runtimeWithManagers(
+                deployTargetManager = throwingTargetManager,
+                deployStateManager = throwingStateManager,
+                isCompiling = isCompiling,
+            )
+
+            val result = GetStatusMcpToolAction().execute(emptyMap(), runtime)
+
+            Assert.assertEquals("isCompiling=$isCompiling", McpToolStatus.OK, result.status)
+            @Suppress("UNCHECKED_CAST")
+            val data = result.data as Map<String, Any>
+            Assert.assertEquals("isCompiling=$isCompiling", false, data["hasDevice"])
+            Assert.assertTrue(
+                "isCompiling=$isCompiling stateMessage=${data["stateMessage"]}",
+                (data["stateMessage"] as String).contains("dev-offline"),
+            )
+        }
+    }
+
     private fun runtimeWith(
         deployState: JuggDeployState,
         hasDevice: Boolean,
@@ -604,12 +634,38 @@ class GetStatusMcpToolActionTest {
         val mockDeployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
         Mockito.`when`(mockDeployTargetManager.hasDevice).thenReturn(hasDevice)
 
+        return runtimeWithManagers(
+            deployTargetManager = mockDeployTargetManager,
+            deployStateManager = deployStateManager,
+            deployFileManager = mockDeployFileManager,
+            fallbackChecker = fallbackChecker,
+            statusRefresh = statusRefresh,
+            onProjectStateLock = onProjectStateLock,
+            projectStateLockAvailable = projectStateLockAvailable,
+            isCompiling = isCompiling,
+            executionType = executionType,
+        )
+    }
+
+    private fun runtimeWithManagers(
+        deployTargetManager: IDeployTargetManager,
+        deployStateManager: IDeployStateManager,
+        deployFileManager: DeployFileManager = Mockito.mock(DeployFileManager::class.java).also {
+            Mockito.`when`(it.getUncompiledFiles()).thenReturn(emptyList())
+        },
+        fallbackChecker: IIncrementalCompileFallbackChecker? = null,
+        statusRefresh: () -> Unit = {},
+        onProjectStateLock: () -> Unit = {},
+        projectStateLockAvailable: Boolean = true,
+        isCompiling: Boolean = false,
+        executionType: String = "local",
+    ): IMcpRuntime {
         return object : com.sickworm.intellij.jugg.ai.mcp.TestMcpRuntime() {
             override val logger: Logger
                 get() = Logger.getInstance("TestMcpRuntime")
-            override val deployTargetManager: IDeployTargetManager = mockDeployTargetManager
+            override val deployTargetManager: IDeployTargetManager = deployTargetManager
             override val deployStateManager: IDeployStateManager = deployStateManager
-            override val deployFileManager: DeployFileManager = mockDeployFileManager
+            override val deployFileManager: DeployFileManager = deployFileManager
             override val forceGradleCompileHelper: ForceGradleCompileHelper = object : ForceGradleCompileHelper() {
                 override fun executeGradleCompile(autoConfirm: Boolean, useCleanAndReinstall: Boolean) =
                     throw UnsupportedOperationException("not used in this test")

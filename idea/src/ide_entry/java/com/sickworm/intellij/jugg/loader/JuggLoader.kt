@@ -1,12 +1,22 @@
 package com.sickworm.intellij.jugg.loader
 
 import com.intellij.openapi.project.Project
+import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.ide.*
 import com.sickworm.intellij.jugg.ide.logic.IdeaPlatformApi
 import com.sickworm.intellij.jugg.platform.IPlatformApi
 import com.sickworm.intellij.jugg.platform.PlatformApi
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
+import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
 import java.io.File
+import java.lang.reflect.GenericArrayType
+import java.lang.reflect.Modifier
+import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Proxy
+import java.lang.reflect.Type
+import java.lang.reflect.TypeVariable
+import java.lang.reflect.WildcardType
+import java.util.ArrayDeque
 
 /**
  * Init JuggManager by loading Jugg classes from JAR files.
@@ -28,6 +38,7 @@ class JuggLoader(val project: Project, val projectDir: File) {
             createInstance(project, projectDir)
         } catch (e: Exception) {
             // oops, use embedded jars directly
+            activeClassLoader = getOriginClassLoader()
             val juggManagerCreator = JuggManagerCreator(project, projectDir, "embedded_directly")
             this.juggManagerCreator = juggManagerCreator
             juggManager = juggManagerCreator.create()
@@ -36,16 +47,9 @@ class JuggLoader(val project: Project, val projectDir: File) {
     }
 
     private fun createInstance(project: Project, projectDir: File) {
-        val classLoader: ClassLoader
-        val creatorName: String
         val jarFileNames = JuggHotUpdateBootstrap.activeJarFileNames
-        if (jarFileNames.isNotEmpty()) {
-            classLoader = getHotUpdateClassLoader(jarFileNames)
-            creatorName = "hot_update"
-        } else {
-            classLoader = getOriginClassLoader()
-            creatorName = "embedded"
-        }
+        val classLoader = resolveActiveClassLoader(jarFileNames, JuggHotUpdateBootstrap.storageDir)
+        val creatorName = if (jarFileNames.isNotEmpty()) "hot_update" else "embedded"
 
         val juggCreatorObj = classLoader
             .loadClass(JuggManagerCreator::class.java.name)
@@ -71,22 +75,32 @@ class JuggLoader(val project: Project, val projectDir: File) {
         } as IJuggManagerCaller
     }
 
-    private fun getHotUpdateClassLoader(jarFileNames: Array<String>): ClassLoader {
-        val currentCacheKey = getCacheKey(jarFileNames)
+    internal fun resolveActiveClassLoader(jarFileNames: Array<String>, storageDir: File): ClassLoader {
+        val classLoader = if (jarFileNames.isNotEmpty()) {
+            getHotUpdateClassLoader(jarFileNames, storageDir)
+        } else {
+            getOriginClassLoader()
+        }
+        activeClassLoader = classLoader
+        return classLoader
+    }
+
+    private fun getHotUpdateClassLoader(jarFileNames: Array<String>, storageDir: File): ClassLoader {
+        val currentCacheKey = getCacheKey(jarFileNames, storageDir)
         if (cacheHotUpdateClassLoader != null) {
             if (cacheKey == currentCacheKey) {
                 return cacheHotUpdateClassLoader!!
             }
         }
 
-        cacheHotUpdateClassLoader = createHotUpdateClassLoader(jarFileNames)
+        cacheHotUpdateClassLoader = createHotUpdateClassLoader(jarFileNames, storageDir)
         cacheKey = currentCacheKey
         return cacheHotUpdateClassLoader!!
     }
 
-    private fun createHotUpdateClassLoader(jarFileNames: Array<String>): ClassLoader {
+    private fun createHotUpdateClassLoader(jarFileNames: Array<String>, storageDir: File): ClassLoader {
         val jarFiles = jarFileNames.map { jarFileName ->
-            val jarFile = JuggHotUpdateBootstrap.storageDir.resolve(jarFileName)
+            val jarFile = storageDir.resolve(jarFileName)
             if (!jarFile.exists()) {
                 throw IllegalStateException("Jugg hot update jar file not found: $jarFile")
             }
@@ -97,18 +111,8 @@ class JuggLoader(val project: Project, val projectDir: File) {
         return JuggPriorityURLClassLoader(
             jarFiles.map { it.toURI().toURL() }.toTypedArray(),
             getOriginClassLoader(),
-        ) isUseOriginClassLoader@{ className ->
-            // using origin class loader to load classes in canNotHotUpdatePackage except JuggManagerCreator
-            // package in loader and ide is unable to hot update because these classes will initialized by Idea.
-            if (className == JuggManagerCreator::class.java.name) {
-                return@isUseOriginClassLoader false
-            }
-            if (canNotHotUpdateClass.any { className.startsWith(it) }) {
-                return@isUseOriginClassLoader true
-            }
-            val packageName = className.substring(0, className.lastIndexOf('.'))
-            return@isUseOriginClassLoader canNotHotUpdatePackage.contains(packageName)
-        }
+            ::shouldUseOriginClassLoader,
+        )
     }
 
     private fun getOriginClassLoader(): ClassLoader {
@@ -124,46 +128,143 @@ class JuggLoader(val project: Project, val projectDir: File) {
             "com.sickworm.intellij.jugg.loader",
             "com.sickworm.intellij.jugg.ide",
             "com.intellij",
-            )
+        )
 
-        // The host implementation and every direct Jugg type in its interface descriptor must use one classloader.
-        private val hostPlatformBridgeClassNames = buildSet {
-            add(PlatformApi::class.java.name)
-            add(IPlatformApi::class.java.name)
-            add(IdeaPlatformApi::class.java.name)
-            IPlatformApi::class.java.methods.forEach { method ->
-                addHostPlatformBridgeClass(this, method.returnType)
-                method.parameterTypes.forEach { addHostPlatformBridgeClass(this, it) }
-            }
-        }
+        private val hostBridgeRoots = listOf(
+            PlatformApi::class.java,
+            IPlatformApi::class.java,
+            IdeaPlatformApi::class.java,
+            IJuggManagerCaller::class.java,
+            IJuggManagerCreator::class.java,
+            AndroidTestRunSpec::class.java,
+            JuggGlobalPathManager::class.java,
+            JuggProcessLease::class.java,
+        )
+
+        // Pin the host bridge roots and their full transitive Jugg/Kotlin signature closure to one classloader.
+        private val hostPlatformBridgeClassNames = collectHostBridgeClassNames(hostBridgeRoots)
 
         val canNotHotUpdateClass = setOf(
-            "com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager",
-            "com.sickworm.intellij.jugg.project.runtime.JuggProcessLease",
             // com.intellij.ui.components.DropDownLink.<init>(java.lang.Object, java.util.List, java.util.function.Consumer, int, kotlin.jvm.internal.DefaultConstructorMarker)
             // com.intellij.ui.components.DropDownLink.<init>(java.lang.Object, kotlin.jvm.functions.Function1)
             "kotlin.jvm.internal.DefaultConstructorMarker",
             "kotlin.jvm.functions.Function1",
-            "com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec",
         ) + hostPlatformBridgeClassNames
 
         private var cacheKey: String? = null
         private var cacheHotUpdateClassLoader: ClassLoader? = null
+        @Volatile
+        private var activeClassLoader: ClassLoader? = null
 
-        private fun getCacheKey(jarFileNames: Array<String>): String {
-            return "${JuggHotUpdateBootstrap.currentEmbeddedBuildTime}:${jarFileNames.joinToString(",")}"
+        @JvmStatic
+        fun getClassLoader(): ClassLoader {
+            return activeClassLoader ?: JuggLoader::class.java.classLoader
         }
 
-        private fun addHostPlatformBridgeClass(classNames: MutableSet<String>, type: Class<*>) {
-            var componentType = type
-            while (componentType.isArray) {
-                componentType = componentType.componentType
+        internal fun shouldUseOriginClassLoader(className: String): Boolean {
+            // Use the origin classloader for host packages except JuggManagerCreator, which bootstraps hot-update code.
+            if (className == JuggManagerCreator::class.java.name) {
+                return false
             }
-            if (!componentType.isPrimitive && componentType.name.startsWith(JUGG_PACKAGE_PREFIX)) {
-                classNames.add(componentType.name)
+            if (canNotHotUpdateClass.any { className == it || className.startsWith("$it\$") }) {
+                return true
             }
+            val packageName = className.substringBeforeLast('.', "")
+            return canNotHotUpdatePackage.contains(packageName)
+        }
+
+        private fun getCacheKey(jarFileNames: Array<String>, storageDir: File): String {
+            return "${JuggHotUpdateBootstrap.currentEmbeddedBuildTime}:${storageDir.absolutePath}:${jarFileNames.joinToString(",")}"
+        }
+
+        private fun collectHostBridgeClassNames(roots: List<Class<*>>): Set<String> {
+            val visited = linkedSetOf<Class<*>>()
+            val visitedTypes = hashSetOf<Type>()
+            val queue = ArrayDeque<Class<*>>()
+
+            fun enqueueClass(rawType: Class<*>) {
+                var componentType = rawType
+                while (componentType.isArray) {
+                    componentType = componentType.componentType
+                }
+                if (componentType.isPrimitive || componentType == Void.TYPE) {
+                    return
+                }
+                if (!isBridgeManagedClass(componentType.name)) {
+                    return
+                }
+                if (visited.add(componentType)) {
+                    queue.add(componentType)
+                }
+            }
+
+            fun enqueueType(type: Type?) {
+                if (type == null || !visitedTypes.add(type)) {
+                    return
+                }
+                when (type) {
+                    is Class<*> -> enqueueClass(type)
+                    is ParameterizedType -> {
+                        enqueueType(type.rawType)
+                        enqueueType(type.ownerType)
+                        type.actualTypeArguments.forEach(::enqueueType)
+                    }
+                    is GenericArrayType -> enqueueType(type.genericComponentType)
+                    is WildcardType -> {
+                        type.upperBounds.forEach(::enqueueType)
+                        type.lowerBounds.forEach(::enqueueType)
+                    }
+                    is TypeVariable<*> -> type.bounds.forEach(::enqueueType)
+                }
+            }
+
+            roots.forEach(::enqueueClass)
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                enqueueType(current.genericSuperclass)
+                current.genericInterfaces.forEach(::enqueueType)
+                current.declaringClass?.let(::enqueueClass)
+                current.declaredClasses
+                    .filter { isCrossLoaderAccessible(it.modifiers) }
+                    .forEach(::enqueueClass)
+                current.declaredFields
+                    .filter { isCrossLoaderAccessible(it.modifiers) && !it.isSynthetic }
+                    .forEach { enqueueType(it.genericType) }
+                current.declaredConstructors
+                    .filter { isCrossLoaderAccessible(it.modifiers) }
+                    .forEach { ctor ->
+                        ctor.genericParameterTypes.forEach(::enqueueType)
+                        ctor.genericExceptionTypes.forEach(::enqueueType)
+                    }
+                current.methods.forEach { method ->
+                    enqueueType(method.genericReturnType)
+                    method.genericParameterTypes.forEach(::enqueueType)
+                    method.genericExceptionTypes.forEach(::enqueueType)
+                }
+                current.declaredMethods
+                    .filter { isCrossLoaderAccessible(it.modifiers) }
+                    .forEach { method ->
+                        enqueueType(method.genericReturnType)
+                        method.genericParameterTypes.forEach(::enqueueType)
+                        method.genericExceptionTypes.forEach(::enqueueType)
+                    }
+            }
+
+            return visited
+                .map(Class<*>::getName)
+                .filterNot { className -> canNotHotUpdatePackage.contains(className.substringBeforeLast('.', "")) }
+                .toSet()
+        }
+
+        private fun isCrossLoaderAccessible(modifiers: Int): Boolean {
+            return Modifier.isPublic(modifiers) || Modifier.isProtected(modifiers)
+        }
+
+        private fun isBridgeManagedClass(className: String): Boolean {
+            return className.startsWith(JUGG_PACKAGE_PREFIX) || className.startsWith(KOTLIN_PACKAGE_PREFIX)
         }
 
         private const val JUGG_PACKAGE_PREFIX = "com.sickworm.intellij.jugg."
+        private const val KOTLIN_PACKAGE_PREFIX = "kotlin."
     }
 }

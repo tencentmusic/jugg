@@ -46,6 +46,44 @@ class DeviceSerialActionTest {
     }
 
     @Test
+    fun testDevicesReturnsNoDeviceForOfflineExplicitSerial() {
+        val online = device("device-1", isOnline = true)
+        val offline = device("device-offline", isOnline = false)
+        val manager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(manager.getConnectedDevices()).thenReturn(listOf(online, offline))
+
+        val result = DeviceListMcpToolAction().execute(
+            mapOf("projectDir" to "/project", "serial" to "device-offline"), runtime(manager),
+        )
+
+        assertEquals(McpToolStatus.ERROR, result.status)
+        assertEquals(McpErrorCode.NO_DEVICE, result.errorCode)
+        @Suppress("UNCHECKED_CAST")
+        val devices = (result.data as Map<String, Any>)["devices"] as List<Map<String, Any>>
+        assertEquals(emptyList<Map<String, Any>>(), devices)
+    }
+
+    @Test
+    fun testDevicesWithoutSerialListsBothOnlineAndOfflineDevices() {
+        val online = device("device-1", isOnline = true)
+        val offline = device("device-offline", isOnline = false)
+        val manager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(manager.getSelectedDevices()).thenReturn(listOf(online))
+        Mockito.`when`(manager.getConnectedDevices()).thenReturn(listOf(online, offline))
+
+        val result = DeviceListMcpToolAction().execute(
+            mapOf("projectDir" to "/project"), runtime(manager),
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        @Suppress("UNCHECKED_CAST")
+        val devices = (result.data as Map<String, Any>)["devices"] as List<Map<String, Any>>
+        assertEquals(listOf("device-1", "device-offline"), devices.map { it["serial"] })
+        assertEquals(listOf(true, false), devices.map { it["isOnline"] })
+        assertEquals(listOf(true, false), devices.map { it["isSelected"] })
+    }
+
+    @Test
     fun testDevicesListsConnectedDevicesWhenSelectedDeviceIsUnavailable() {
         val device = device("device-1")
         val manager = Mockito.mock(IDeployTargetManager::class.java)
@@ -103,11 +141,11 @@ class DeviceSerialActionTest {
         }
     }
 
-    private fun device(serial: String): IDevice {
+    private fun device(serial: String, isOnline: Boolean = true): IDevice {
         return Mockito.mock(IDevice::class.java).also {
             Mockito.`when`(it.serialNumber).thenReturn(serial)
             Mockito.`when`(it.name).thenReturn(serial)
-            Mockito.`when`(it.isOnline).thenReturn(true)
+            Mockito.`when`(it.isOnline).thenReturn(isOnline)
             Mockito.`when`(it.version).thenReturn(AndroidVersion(34))
         }
     }
