@@ -22,6 +22,7 @@ class JuggDaemon(
     idleTimeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS,
     idleRecheckMillis: Long = DEFAULT_IDLE_RECHECK_MILLIS,
 ) : AutoCloseable {
+    @Volatile
     private var processLease: JuggProcessLease? = null
     private val activity = StandaloneDaemonActivity()
     private val registry = StandaloneProjectRegistry(runtimeInfo, activity)
@@ -51,11 +52,19 @@ class JuggDaemon(
     override fun close() {
         if (!stopped.compareAndSet(false, true)) return
         val errors = mutableListOf<Throwable>()
-        runCatching { idleTimer.close() }.exceptionOrNull()?.let(errors::add)
-        runCatching { McpLocalServer.stop() }.exceptionOrNull()?.let(errors::add)
-        runCatching { registry.close() }.exceptionOrNull()?.let(errors::add)
-        runCatching { processLease?.close() }.exceptionOrNull()?.let(errors::add)
-        stoppedLatch.countDown()
+        try {
+            runCatching { idleTimer.close() }.exceptionOrNull()?.let(errors::add)
+            runCatching { McpLocalServer.stop() }.exceptionOrNull()?.let(errors::add)
+            runCatching { registry.close() }.exceptionOrNull()?.let(errors::add)
+        } finally {
+            try {
+                val lease = processLease
+                processLease = null
+                runCatching { lease?.close() }.exceptionOrNull()?.let(errors::add)
+            } finally {
+                stoppedLatch.countDown()
+            }
+        }
         if (errors.isNotEmpty()) {
             throw errors.first().also { first -> errors.drop(1).forEach(first::addSuppressed) }
         }
