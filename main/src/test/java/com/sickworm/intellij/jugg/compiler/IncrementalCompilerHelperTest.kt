@@ -910,6 +910,104 @@ class IncrementalCompilerHelperTest {
         verify(fixture.compiler, Mockito.times(1)).compile(any())
     }
 
+    @Test
+    fun `compile returns fallback-eligible failure when compiler throws unexpected exception`() {
+        val tempDir = Files.createTempDirectory("jugg-inc-helper-exc").toFile()
+        val triggerFile = File(tempDir, "A.kt").apply { writeText("class A") }
+        val triggerChanged = changedFile(triggerFile, tempDir)
+
+        val compiler: JuggCompiler = mock()
+        val compileContext: ICompileContext = mock()
+        val pathManager: JuggPathManager = mock()
+        val deployStateManager: IDeployStateManager = mock()
+        val deployFileManager: DeployFileManager = mock()
+        val fileChangesHandler: IFileChangesHandler = mock()
+        val retryResolver: IIncrementalCompileRetryResolver = mock()
+        whenever(compiler.context).thenReturn(compileContext)
+        whenever(pathManager.stagingDir).thenReturn(File(tempDir, "staging"))
+        whenever(compiler.compile(any())).thenThrow(RuntimeException("boom"))
+
+        val helper = buildHelper(compiler, pathManager, deployStateManager, deployFileManager, fileChangesHandler, retryResolver)
+        val result = helper.compile(listOf(triggerChanged), CompileUiHandler.DEFAULT, CompileStatusHolder.DEFAULT)
+
+        assertFalse(result.isSuccess)
+        assertTrue(result.isCanFallback)
+        assertTrue(result.failedReason.orEmpty().contains("boom"))
+    }
+
+    @Test
+    fun `compile rolls back original files and clears staging when recursive round is canceled`() {
+        val tempDir = Files.createTempDirectory("jugg-inc-helper-cancel-recursive").toFile()
+        val triggerFile = File(tempDir, "A.kt").apply { writeText("class A") }
+        val effectedFile = File(tempDir, "B.kt").apply { writeText("class B") }
+        val triggerChanged = changedFile(triggerFile, tempDir)
+        val deployData = deployDataWithSourceEffects(
+            listOf(
+                EffectedClassNode(
+                    className = "Lcom/example/B;",
+                    sourceFileName = "B.kt",
+                    effectedByClasses = listOf("Lcom/example/A;"),
+                    effectedType = EffectedClassNode.EffectedType.SOURCE,
+                ),
+            ),
+        )
+
+        val compiler: JuggCompiler = mock()
+        val compileContext: ICompileContext = mock()
+        val pathManager: JuggPathManager = mock()
+        val deployStateManager: IDeployStateManager = mock()
+        val deployFileManager: DeployFileManager = mock()
+        val fileChangesHandler: IFileChangesHandler = mock()
+        val retryResolver: IIncrementalCompileRetryResolver = mock()
+        val statusHolder = object : CompileStatusHolder {
+            override var isShouldCancel: Boolean = false
+            override fun setCompileFiles(files: List<CompileFile>) = Unit
+            override fun onFilesCompiled(files: List<CompileFile>) = Unit
+            override fun cancel() { isShouldCancel = true }
+        }
+
+        whenever(compiler.context).thenReturn(compileContext)
+        whenever(compileContext.mappingFile).thenReturn(null)
+        whenever(compileContext.isMinified).thenReturn(false)
+        whenever(pathManager.stagingDir).thenReturn(File(tempDir, "staging"))
+        var round = 0
+        whenever(compiler.compile(any())).thenAnswer { invocation ->
+            val task = invocation.getArgument<CompileTask>(0)
+            round++
+            if (round == 2) {
+                statusHolder.cancel()
+            }
+            CompileResult(
+                task = CompileTask(task.files, File(tempDir, "task_out_$round"), CompileStatusHolder.DEFAULT),
+                details = task.files.map { Result.success(it) },
+                outputs = emptyList(),
+            )
+        }
+        whenever(fileChangesHandler.filter(any())).thenAnswer { invocation ->
+            invocation.getArgument<List<File>>(0).map { file -> changedFile(file, tempDir) }
+        }
+        whenever(deployStateManager.updateDeployState()).thenReturn(JuggDeployState.READY)
+        doNothing().whenever(deployFileManager).updateUncompiledFiles(any(), any())
+        doNothing().whenever(deployFileManager).addStagingFiles(any())
+        doNothing().whenever(deployFileManager).awaitConstRefAnalysis(any())
+        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull())).thenReturn(
+            RecompileFiles(
+                effectedSourceFiles = listOf(effectedFile),
+                redexClasses = emptyList(),
+                juggDeployData = deployData,
+            ),
+        )
+
+        val helper = buildHelper(compiler, pathManager, deployStateManager, deployFileManager, fileChangesHandler, retryResolver)
+        val result = helper.compile(listOf(triggerChanged), CompileUiHandler.DEFAULT, statusHolder)
+
+        assertFalse(result.isSuccess)
+        assertFalse(result.isCanFallback)
+        assertEquals("Compile canceled", result.failedReason)
+        verify(deployFileManager, Mockito.times(1)).rollbackChangedFile(listOf(triggerChanged))
+        verify(deployFileManager, Mockito.times(1)).clearStagingFiles()
+    }
+
     private fun continueCompileTooManyFixture(): ContinueCompileTooManyFixture {
         val tempDir = Files.createTempDirectory("inc_compile_too_many_changes").toFile()
         val triggerFile = File(tempDir, "src/Trigger.kt").apply {
