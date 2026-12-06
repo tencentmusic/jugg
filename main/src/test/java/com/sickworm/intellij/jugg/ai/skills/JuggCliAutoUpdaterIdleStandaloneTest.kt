@@ -1,7 +1,13 @@
 package com.sickworm.intellij.jugg.ai.skills
 
 import com.google.gson.JsonParser
+import com.sickworm.intellij.jugg.project.runtime.FileExecutionLockManager
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
+import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.ProjectLockProcessMain
+import com.sickworm.intellij.jugg.project.runtime.RuntimeIdentity
 import com.sun.net.httpserver.HttpServer
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,6 +18,7 @@ import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.Optional
+import java.util.concurrent.TimeUnit
 
 class JuggCliAutoUpdaterIdleStandaloneTest {
 
@@ -86,6 +93,49 @@ class JuggCliAutoUpdaterIdleStandaloneTest {
             } finally {
                 lock.release()
             }
+        }
+    }
+
+    @Test
+    fun isProjectLockHeld_doesNotReleaseCurrentProcessKernelLock() {
+        val projectDir = Files.createTempDirectory("jugg-cli-updater-lock-probe").toFile()
+        val pathManager = JuggPathManager(projectDir)
+        val lockManager = FileExecutionLockManager(pathManager, RuntimeIdentity("idea", "test"))
+        val childReady = File(projectDir, "child.ready")
+        var child: Process? = null
+        try {
+            lockManager.withProjectLock("idea-compile") {
+                assertTrue(JuggCliAutoUpdater.isProjectLockHeld(projectDir))
+                child = ProcessBuilder(
+                    File(System.getProperty("java.home"), "bin/java").absolutePath,
+                    "-Djugg.root.dir=${JuggGlobalPathManager.rootDir}",
+                    "-cp",
+                    System.getProperty("java.class.path"),
+                    ProjectLockProcessMain::class.java.name,
+                    projectDir.absolutePath,
+                    childReady.absolutePath,
+                    "0",
+                ).redirectErrorStream(true).start()
+                Thread.sleep(500)
+                assertFalse("Child process acquired lock after isProjectLockHeld probe", childReady.exists())
+                assertTrue("Child process should stay blocked while parent holds project lock", child!!.isAlive)
+            }
+            var waited = false
+            repeat(100) {
+                if (childReady.exists()) {
+                    waited = true
+                    return@repeat
+                }
+                Thread.sleep(50)
+            }
+            assertTrue(waited)
+            assertTrue(child!!.waitFor(5, TimeUnit.SECONDS))
+            assertEquals(0, child!!.exitValue())
+            assertFalse(JuggCliAutoUpdater.isProjectLockHeld(projectDir))
+        } finally {
+            child?.destroyForcibly()
+            child?.waitFor(5, TimeUnit.SECONDS)
+            projectDir.deleteRecursively()
         }
     }
 

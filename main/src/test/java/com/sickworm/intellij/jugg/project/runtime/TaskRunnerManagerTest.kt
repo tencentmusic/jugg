@@ -30,6 +30,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class TaskRunnerManagerTest {
 
@@ -401,12 +402,83 @@ class TaskRunnerManagerTest {
         val hostTaskExecutor = QueuedHostTaskExecutor()
         val manager = newManager(ImmediateExecutionLockManager(), hostTaskExecutor = hostTaskExecutor)
         val executed = AtomicBoolean()
+        val finishedCount = AtomicInteger()
 
-        manager.runTaskSafe("queued", Runnable { executed.set(true) })
+        manager.runTaskSafe(
+            jobName = "queued",
+            action = Runnable { executed.set(true) },
+            onFinished = Runnable { finishedCount.incrementAndGet() },
+        )
         manager.dispose()
         hostTaskExecutor.runQueuedTask()
 
         assertFalse(executed.get())
+        assertEquals(1, finishedCount.get())
+    }
+
+    @Test
+    fun `disposed manager runs onFinished callback when task is skipped`() {
+        val manager = newManager(ImmediateExecutionLockManager())
+        val executed = AtomicBoolean()
+        val finishedCount = AtomicInteger()
+
+        manager.dispose()
+        manager.runTaskSafe(
+            jobName = "skipped after dispose",
+            action = Runnable { executed.set(true) },
+            onFinished = Runnable { finishedCount.incrementAndGet() },
+        )
+
+        assertFalse(executed.get())
+        assertEquals(1, finishedCount.get())
+    }
+
+    @Test
+    fun `onFinished runs when project lock acquisition fails before action starts`() {
+        val failingLockManager = object : IExecutionLockManager {
+            override fun <T> withProjectLock(command: String, action: () -> T): T {
+                throw InterruptedException("lock wait interrupted")
+            }
+
+            override fun <T : Any> tryWithProjectLock(command: String, action: () -> T): T? = null
+
+            override fun readProjectLockOwner(): ExecutionLockOwner? = null
+        }
+        val manager = newManager(failingLockManager)
+        val executed = AtomicBoolean()
+        val finishedCount = AtomicInteger()
+
+        manager.runTaskSafe(
+            jobName = "lock failure",
+            action = Runnable { executed.set(true) },
+            isBlockIncrementalCompile = false,
+            onFinished = Runnable { finishedCount.incrementAndGet() },
+        )
+
+        assertFalse(executed.get())
+        assertEquals(1, finishedCount.get())
+    }
+
+    @Test
+    fun `onFinished runs once when host executor submit throws`() {
+        val failingExecutor = object : IHostTaskExecutor {
+            override val isOnEdt: Boolean = false
+            override fun submit(title: String, cancelText: String, showIndicator: Boolean, action: Runnable) {
+                throw IllegalStateException("submit rejected")
+            }
+        }
+        val manager = newManager(ImmediateExecutionLockManager(), hostTaskExecutor = failingExecutor)
+        val finishedCount = AtomicInteger()
+
+        assertThrows(IllegalStateException::class.java) {
+            manager.runTaskSafe(
+                jobName = "submit failure",
+                action = Runnable {},
+                onFinished = Runnable { finishedCount.incrementAndGet() },
+            )
+        }
+
+        assertEquals(1, finishedCount.get())
     }
 
     private fun newManager(

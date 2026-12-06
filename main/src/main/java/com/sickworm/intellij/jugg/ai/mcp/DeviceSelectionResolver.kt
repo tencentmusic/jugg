@@ -18,7 +18,16 @@ class DeviceSelectionResolver {
             return DeviceSelectionResult.Selected(selectedDevice)
         }
 
-        val selectedDevices = deployTargetManager.getSelectedDevices()
+        val selectedDevices = try {
+            deployTargetManager.getSelectedDevices()
+        } catch (e: Exception) {
+            return DeviceSelectionResult.NoDevice(e.message ?: "Selected device is not online.")
+        }
+        if (selectedDevices.isEmpty()) {
+            deployTargetManager.getSelectedDeviceUnavailableReason()?.let { reason ->
+                return DeviceSelectionResult.NoDevice(reason)
+            }
+        }
         val connectedDevices = deployTargetManager.getConnectedDevices()
 
         if (selectedDevices.size > 1) {

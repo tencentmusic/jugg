@@ -129,7 +129,7 @@ class JuggDeployerHelper(
 
         logger.debug("Deploying... isInstall: ${deployOptions.isInstall}, isWarmUp: ${deployOptions.isWarmUp}")
 
-        val deployState = deployStateManager.updateDeployState()
+        val deployState = deployStateManager.updateDeployState(deployOptions.device)
         logger.debug("Jugg deploy state: $deployState")
 
         var finalIsFallbackAllHotFix = false
@@ -256,7 +256,7 @@ class JuggDeployerHelper(
             incrementalSnapshot.finalIsFallbackAllHotFix = finalIsFallbackAllHotFix
         }
         val device = deployOptions.device
-        if (!deployTargetManager.hasDevice) {
+        if (!device.isOnline) {
             logger.warn("\nNo device connected, please check device is connected.")
             return ChangesDeployOutcome(
                 DeployTaskResult(isSuccess = false, costTime = costTime(), failedReason = "no device connected"),

@@ -39,9 +39,14 @@ class RestartAppMcpToolAction : McpToolAction {
         waitAppReadyAfterSuccess: Boolean,
         targetDeviceSerial: String?,
     ): McpToolResult {
-        val targetDevices = runtime.deployTargetManager.getTargetDevices(targetDeviceSerial)
+        val targetDevices = try {
+            runtime.deployTargetManager.getTargetDevices(targetDeviceSerial)
+        } catch (e: Exception) {
+            return noDeviceResult(e.message ?: "Selected device is not online.")
+        }
         if (targetDevices.isEmpty()) {
             val reason = targetDeviceSerial?.let { "Device $it is not online." }
+                ?: runtime.deployTargetManager.getSelectedDeviceUnavailableReason()
                 ?: "No connected device is available."
             return noDeviceResult(reason)
         }

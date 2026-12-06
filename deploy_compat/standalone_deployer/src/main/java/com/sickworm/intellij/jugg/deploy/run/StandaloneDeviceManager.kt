@@ -10,6 +10,7 @@ import com.sickworm.intellij.jugg.deploy.api.IDevice
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** Provides the standalone ddmlib device boundary used by the shared deploy lifecycle. */
@@ -94,15 +95,45 @@ class StandaloneDeviceManager(adbFile: File) : AutoCloseable {
         }
 
         fun deployArch(packageName: String): Deploy.Arch {
-            return runCatching {
-                Deploy.Arch.valueOf(adbClient.getArch(adbClient.getPids(packageName)).name)
+            val targetPackage = packageName.trim()
+            if (targetPackage.isEmpty()) return Deploy.Arch.ARCH_UNKNOWN
+            val clientArch = runCatching {
+                Deploy.Arch.valueOf(adbClient.getArch(adbClient.getPids(targetPackage)).name)
             }.getOrDefault(Deploy.Arch.ARCH_UNKNOWN)
+            if (clientArch != Deploy.Arch.ARCH_UNKNOWN) return clientArch
+            return resolveArchFromPackageDump(targetPackage)
+        }
+
+        private fun resolveArchFromPackageDump(packageName: String): Deploy.Arch {
+            // Standalone bridge runs with client support disabled, so ddmlib clients are normally empty.
+            val output = runCatching { shell("dumpsys package $packageName") }.getOrNull()
+                ?: return Deploy.Arch.ARCH_UNKNOWN
+            val primaryCpuAbi = PRIMARY_CPU_ABI.find(output)?.groupValues?.get(1)
+                ?: return Deploy.Arch.ARCH_UNKNOWN
+            if (primaryCpuAbi.equals("null", ignoreCase = true)) {
+                val deviceAbi = runCatching { device.abis.orEmpty().firstOrNull { it.isNotBlank() } }.getOrNull()
+                    ?: runCatching { device.getProperty("ro.product.cpu.abi") }.getOrNull()
+                return mapAbiToArch(deviceAbi)
+            }
+            return mapAbiToArch(primaryCpuAbi)
+        }
+
+        private fun mapAbiToArch(abi: String?): Deploy.Arch {
+            val normalized = abi?.trim()?.lowercase(Locale.ROOT) ?: return Deploy.Arch.ARCH_UNKNOWN
+            return when {
+                normalized == "x86" || normalized == "mips" || normalized.startsWith("armeabi") ->
+                    Deploy.Arch.ARCH_32_BIT
+                normalized == "x86_64" || normalized == "riscv64" || normalized == "mips64" || normalized.startsWith("arm64") ->
+                    Deploy.Arch.ARCH_64_BIT
+                else -> Deploy.Arch.ARCH_UNKNOWN
+            }
         }
 
         fun getProperty(name: String): String? = device.getProperty(name)
     }
 
     companion object {
+        private val PRIMARY_CPU_ABI = Regex("primaryCpuAbi=([^\\s]+)")
         private var connection: Pair<AndroidDebugBridge, String>? = null
         private var referenceCount = 0
 
