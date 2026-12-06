@@ -25,9 +25,7 @@ def cmd_stop(args: list[str]) -> None:
         print("       Install the standalone runtime or set JUGG_STANDALONE_LAUNCHER.", file=sys.stderr)
         sys.exit(1)
 
-    command = [str(launcher), "--stop-all"]
-    if sys.platform == "win32" and launcher.suffix.lower() in (".bat", ".cmd"):
-        command = ["cmd", "/c", *command]
+    command = jugglib._standalone_launcher_command(launcher, ["--stop-all"])
     result = subprocess.run(command, capture_output=True, text=True)
     message = _result_message(result)
 

@@ -190,9 +190,60 @@ class JuggServerChooserTest {
         publicChooser.javaClass.getMethod("setCustomServer").invoke(publicChooser)
 
         assertEquals("https://internal.example.com", JuggSettings.serverUrl)
-        assertTrue(JuggSettings.serverExpireTimeMill > 0L)
-        publicChooser.updateServers()
+        assertTrue(JuggSettings.serverExpireTimeMill > System.currentTimeMillis())
         assertEquals("https://internal.example.com", publicChooser.availableUrl())
+        val destination = publicChooser.issueDestination()
+        assertEquals("https://internal.example.com/report_issue", destination.uploadUrl)
+        assertFalse(destination.redactLogs)
+    }
+
+    @Test
+    fun `clearing custom server without prior update uses inherited defaults and updates selected server`() {
+        chooserWithEmbeddedServers(INTERNAL_SERVERS).updateServers()
+        JuggSettings.serverUrl = "https://custom.example.com"
+        JuggSettings.serverExpireTimeMill = -1L
+        val publicChooser = chooserWithEmbeddedServers(null)
+
+        publicChooser.javaClass.getMethod("setCustomServer", String::class.java).invoke(publicChooser, "")
+
+        assertEquals("https://internal.example.com", JuggSettings.serverUrl)
+        assertTrue(JuggSettings.serverExpireTimeMill > System.currentTimeMillis())
+        assertEquals("https://internal.example.com", publicChooser.availableUrl())
+        val destination = publicChooser.issueDestination()
+        assertEquals("https://internal.example.com/report_issue", destination.uploadUrl)
+        assertFalse(destination.redactLogs)
+    }
+
+    @Test
+    fun `clearing custom server with no candidates clears stale automatic selection without dropping stored url`() {
+        val chooser = JuggServerChooser(TestGlobal.getLogger())
+        chooser.updateServer(listOf(ServerRule("https://auto.example.com", null)))
+        assertEquals("https://auto.example.com", chooser.availableServerUrl)
+
+        chooser.setCustomServer("https://auto.example.com")
+        chooser.updateServer(emptyList())
+        chooser.setCustomServer("")
+
+        assertEquals("https://auto.example.com", JuggSettings.serverUrl)
+        assertEquals(0L, JuggSettings.serverExpireTimeMill)
+        assertEquals(null, chooser.availableServerUrl)
+        assertTrue(chooser.issueReportDestination.redactLogs)
+    }
+
+    @Test
+    fun `clearing custom server on fresh internal build selects and remembers bundled defaults`() {
+        JuggSettings.serverUrl = "https://custom.example.com"
+        JuggSettings.serverExpireTimeMill = -1L
+        val internalChooser = chooserWithEmbeddedServers(INTERNAL_SERVERS)
+
+        internalChooser.javaClass.getMethod("setCustomServer", String::class.java).invoke(internalChooser, "")
+
+        assertEquals("https://internal.example.com", JuggSettings.serverUrl)
+        assertTrue(JuggSettings.serverExpireTimeMill > System.currentTimeMillis())
+        assertEquals("https://internal.example.com", internalChooser.availableUrl())
+
+        val publicChooser = chooserWithEmbeddedServers(null)
+        assertTrue(publicChooser.javaClass.getMethod("hasAvailableServer").invoke(publicChooser) as Boolean)
     }
 
     @Test
@@ -288,6 +339,9 @@ class JuggServerChooserTest {
     }
 
     private fun Any.availableUrl(): String? = javaClass.getMethod("getAvailableServerUrl").invoke(this) as String?
+
+    private fun Any.issueDestination(): IssueReportDestination =
+        javaClass.getMethod("getIssueReportDestination").invoke(this) as IssueReportDestination
 
     companion object {
         private const val INTERNAL_SERVERS = """[{"url":"https://internal.example.com"},{"url":"https://backup.example.com"}]"""

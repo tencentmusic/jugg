@@ -134,6 +134,11 @@ class CompileContextManager(
         return projectInfo ?: loadProjectInfo(ProjectModelLoadReason.INITIALIZE).projectInfo!!
     }
 
+    /** Returns the effective project model when available, or null when no snapshot exists yet. */
+    fun getProjectInfoOrNull(): JuggProjectInfo? {
+        return projectInfo ?: loadProjectInfoOrNull(ProjectModelLoadReason.INITIALIZE)?.projectInfo
+    }
+
     fun updateCustomClasspath(moduleCustomConfigs: List<ModuleCustomConfig>) {
         if (this.moduleCustomConfigs == moduleCustomConfigs) {
             return
@@ -143,9 +148,11 @@ class CompileContextManager(
         val sourceProjectInfo = baseProjectInfo ?: projectModelSource.load(
             ProjectModelLoadReason.INITIALIZE,
             currentBuildTarget(),
-        ).also {
-            includedBuildModuleRoots = it.includedBuildModuleRoots
-        }.projectInfo ?: error("Project model is unavailable")
+        ).let { result ->
+            val loadedProjectInfo = result.projectInfo ?: return
+            includedBuildModuleRoots = result.includedBuildModuleRoots
+            loadedProjectInfo
+        }
         baseProjectInfo = sourceProjectInfo
         val effectiveProjectInfo = applyCustomClasspath(sourceProjectInfo)
         projectInfo = effectiveProjectInfo
@@ -153,19 +160,38 @@ class CompileContextManager(
     }
 
     fun ensureInitProjectInfo() {
+        if (!ensureInitProjectInfoIfAvailable()) {
+            error("Project model is unavailable")
+        }
+    }
+
+    /** Loads the initial project model when available without failing before a Gradle build creates it. */
+    fun ensureInitProjectInfoIfAvailable(): Boolean {
         if (projectInfo != null) {
-            return
+            return true
         }
         logger.info("Initializing project info...")
         val startTime = System.currentTimeMillis()
-        loadProjectInfo(ProjectModelLoadReason.INITIALIZE)
+        val loaded = loadProjectInfoOrNull(ProjectModelLoadReason.INITIALIZE) != null
         val costTime = (System.currentTimeMillis() - startTime) / 1000
-        logger.info("Initializing project info done, cost ${costTime}s.")
+        if (loaded) {
+            logger.info("Initializing project info done, cost ${costTime}s.")
+        } else {
+            logger.debug("Project model is unavailable during initialization.")
+        }
+        return loaded
     }
 
     private fun loadProjectInfo(reason: ProjectModelLoadReason, buildTarget: BuildTarget = currentBuildTarget()): ProjectModelResult {
+        return loadProjectInfoOrNull(reason, buildTarget) ?: error("Project model is unavailable")
+    }
+
+    private fun loadProjectInfoOrNull(
+        reason: ProjectModelLoadReason,
+        buildTarget: BuildTarget = currentBuildTarget(),
+    ): ProjectModelResult? {
         val result = projectModelSource.load(reason, buildTarget)
-        val sourceProjectInfo = result.projectInfo ?: baseProjectInfo ?: error("Project model is unavailable")
+        val sourceProjectInfo = result.projectInfo ?: baseProjectInfo ?: return null
         baseProjectInfo = sourceProjectInfo
         includedBuildModuleRoots = result.includedBuildModuleRoots
         val effectiveProjectInfo = applyCustomClasspath(sourceProjectInfo)

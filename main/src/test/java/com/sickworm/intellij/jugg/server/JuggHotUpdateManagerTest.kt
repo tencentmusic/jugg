@@ -11,6 +11,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.mock
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
@@ -130,6 +131,13 @@ class JuggHotUpdateManagerTest {
         val standalone = "standalone".toByteArray()
         val server = downloadServer(mapOf("https://server/idea.jar" to idea, "https://server/standalone.jar" to standalone))
         val manager = newManager(rootDir, server)
+        seedStandaloneManifest(
+            manager = manager,
+            releaseBuildId = "release-1",
+            toolingReleaseBuildId = "tooling-1",
+            managedBy = "idea",
+            jarFileNames = listOf("old-standalone.jar"),
+        )
         val data = updateData(false, "idea.jar", idea).copy(
             releaseBuildId = "release-2",
             releaseChannel = "stable",
@@ -139,8 +147,11 @@ class JuggHotUpdateManagerTest {
         manager.prepareUpdate(data)
 
         assertEquals(listOf("idea.jar"), manager.resolveLoadManifest("standalone-build-1")?.jarFileNames)
-        assertEquals(listOf("standalone.jar"), manager.resolveStandaloneLoadManifest()?.jarFileNames)
-        assertEquals("release-2", manager.resolveStandaloneLoadManifest()?.releaseBuildId)
+        val standaloneManifest = manager.resolveStandaloneLoadManifest()
+        assertEquals(listOf("standalone.jar"), standaloneManifest?.jarFileNames)
+        assertEquals("release-2", standaloneManifest?.releaseBuildId)
+        assertEquals("tooling-1", standaloneManifest?.toolingReleaseBuildId)
+        assertEquals("idea", standaloneManifest?.managedBy)
     }
 
     @Test
@@ -166,6 +177,13 @@ class JuggHotUpdateManagerTest {
             "https://server/standalone.zip" to bundle,
         ))
         val manager = newManager(rootDir, server)
+        seedStandaloneManifest(
+            manager = manager,
+            releaseBuildId = "release-1",
+            toolingReleaseBuildId = "tooling-1",
+            managedBy = "idea",
+            jarFileNames = listOf("old-standalone.jar"),
+        )
         val data = updateData(true, "idea.jar", "idea".toByteArray()).copy(
             jarFileInfos = emptyList(),
             releaseBuildId = "release-2",
@@ -177,9 +195,12 @@ class JuggHotUpdateManagerTest {
         manager.prepareUpdate(data)
 
         assertFalse(manager.activateReinstallCandidate("other-build"))
-        assertEquals(null, manager.resolveStandaloneLoadManifest())
+        assertEquals("release-1", manager.resolveStandaloneLoadManifest()?.releaseBuildId)
         assertTrue(manager.activateReinstallCandidate("release-2"))
-        assertEquals("release-2", manager.resolveStandaloneLoadManifest()?.releaseBuildId)
+        val activated = manager.resolveStandaloneLoadManifest()
+        assertEquals("release-2", activated?.releaseBuildId)
+        assertEquals("tooling-1", activated?.toolingReleaseBuildId)
+        assertEquals("idea", activated?.managedBy)
         assertFalse(manager.candidatesDir.resolve("release-2").exists())
     }
 
@@ -352,6 +373,266 @@ class JuggHotUpdateManagerTest {
         assertFalse(expiredJar.exists())
         assertTrue(recentJar.exists())
         assertTrue(standaloneJar.exists())
+    }
+
+    @Test
+    fun `compatible update does not create standalone manifest before standalone is installed`() {
+        val rootDir = Files.createTempDirectory("jugg-standalone-uninstalled-compatible").toFile()
+        val idea = "idea".toByteArray()
+        val standalone = "standalone".toByteArray()
+        val server = downloadServer(mapOf(
+            "https://server/idea.jar" to idea,
+            "https://server/standalone.jar" to standalone,
+        ))
+        val manager = newManager(rootDir, server)
+        val data = updateData(false, "idea.jar", idea).copy(
+            releaseBuildId = "release-2",
+            releaseChannel = "stable",
+            standaloneJarFileInfos = listOf(JarFileInfo("standalone.jar", "https://server/standalone.jar", standalone.md5())),
+        )
+
+        manager.prepareUpdate(data)
+
+        assertEquals(listOf("idea.jar"), manager.resolveLoadManifest("standalone-build-1")?.jarFileNames)
+        assertEquals(null, manager.resolveStandaloneLoadManifest())
+        assertFalse(manager.standaloneLoadManifestFile.exists())
+    }
+
+    @Test
+    fun `reinstall candidate activation does not create standalone manifest before standalone is installed`() {
+        val rootDir = Files.createTempDirectory("jugg-standalone-uninstalled-reinstall").toFile()
+        val standalone = "standalone".toByteArray()
+        val bundle = "bundle".toByteArray()
+        val server = downloadServer(mapOf(
+            "https://server/standalone.jar" to standalone,
+            "https://server/standalone.zip" to bundle,
+        ))
+        val manager = newManager(rootDir, server)
+        val data = updateData(true, "idea.jar", "idea".toByteArray()).copy(
+            jarFileInfos = emptyList(),
+            releaseBuildId = "release-2",
+            releaseChannel = "stable",
+            standaloneJarFileInfos = listOf(JarFileInfo("standalone.jar", "https://server/standalone.jar", standalone.md5())),
+            standaloneBundleFileInfo = JarFileInfo("standalone.zip", "https://server/standalone.zip", bundle.md5()),
+        )
+
+        manager.prepareUpdate(data)
+
+        assertFalse(manager.activateReinstallCandidate("release-2"))
+        assertEquals(null, manager.resolveStandaloneLoadManifest())
+        assertFalse(manager.standaloneLoadManifestFile.exists())
+        assertFalse(manager.candidatesDir.resolve("release-2").exists())
+    }
+
+    @Test
+    fun `external standalone manifest is not clobbered by compatible update or reinstall activation`() {
+        val rootDir = Files.createTempDirectory("jugg-standalone-external-preserved").toFile()
+        val idea = "idea".toByteArray()
+        val standalone2 = "standalone-2".toByteArray()
+        val standalone3 = "standalone-3".toByteArray()
+        val bundle3 = "bundle-3".toByteArray()
+        val server = downloadServer(mapOf(
+            "https://server/idea.jar" to idea,
+            "https://server/standalone-2.jar" to standalone2,
+            "https://server/standalone-3.jar" to standalone3,
+            "https://server/standalone-3.zip" to bundle3,
+        ))
+        val manager = newManager(rootDir, server)
+        seedStandaloneManifest(
+            manager = manager,
+            releaseBuildId = "ext-1",
+            toolingReleaseBuildId = "ext-1",
+            managedBy = "external",
+            jarFileNames = listOf("ext.jar"),
+        )
+
+        val compatibleData = updateData(false, "idea.jar", idea).copy(
+            releaseBuildId = "release-2",
+            releaseChannel = "stable",
+            standaloneJarFileInfos = listOf(JarFileInfo("standalone-2.jar", "https://server/standalone-2.jar", standalone2.md5())),
+        )
+        manager.prepareUpdate(compatibleData)
+
+        val afterCompatible = manager.resolveStandaloneLoadManifest()
+        assertEquals("external", afterCompatible?.managedBy)
+        assertEquals("ext-1", afterCompatible?.releaseBuildId)
+        assertEquals("ext-1", afterCompatible?.toolingReleaseBuildId)
+        assertEquals(listOf("ext.jar"), afterCompatible?.jarFileNames)
+
+        val reinstallData = updateData(true, "idea.jar", idea).copy(
+            jarFileInfos = emptyList(),
+            releaseBuildId = "release-3",
+            releaseChannel = "stable",
+            standaloneJarFileInfos = listOf(JarFileInfo("standalone-3.jar", "https://server/standalone-3.jar", standalone3.md5())),
+            standaloneBundleFileInfo = JarFileInfo("standalone-3.zip", "https://server/standalone-3.zip", bundle3.md5()),
+        )
+        manager.prepareUpdate(reinstallData)
+
+        assertFalse(manager.activateReinstallCandidate("release-3"))
+        val afterReinstall = manager.resolveStandaloneLoadManifest()
+        assertEquals("external", afterReinstall?.managedBy)
+        assertEquals("ext-1", afterReinstall?.releaseBuildId)
+        assertEquals(listOf("ext.jar"), afterReinstall?.jarFileNames)
+        assertFalse(manager.candidatesDir.resolve("release-3").exists())
+    }
+
+    @Test
+    fun `compatible update rejects invalid standalone releaseBuildId without mutating idea manifest`() {
+        val rootDir = Files.createTempDirectory("jugg-invalid-standalone-build-id").toFile()
+        val newIdea = "new-idea".toByteArray()
+        val standalone = "standalone".toByteArray()
+        val server = downloadServer(mapOf(
+            "https://server/new.jar" to newIdea,
+            "https://server/standalone.jar" to standalone,
+        ))
+        val manager = newManager(rootDir, server)
+        manager.publishLoadManifest(HotUpdateLoadManifest("standalone-build-1", listOf("active.jar")))
+        seedStandaloneManifest(
+            manager = manager,
+            releaseBuildId = "release-1",
+            toolingReleaseBuildId = "tooling-1",
+            managedBy = "idea",
+            jarFileNames = listOf("old-standalone.jar"),
+        )
+
+        listOf(null, "", " ", "../escape", "bad/id").forEach { invalidBuildId ->
+            val data = updateData(false, "new.jar", newIdea).copy(
+                releaseBuildId = invalidBuildId,
+                standaloneJarFileInfos = listOf(JarFileInfo("standalone.jar", "https://server/standalone.jar", standalone.md5())),
+            )
+            assertFailsWith<IllegalArgumentException>("releaseBuildId=$invalidBuildId") {
+                manager.prepareUpdate(data)
+            }
+            assertEquals(listOf("active.jar"), manager.resolveLoadManifest("standalone-build-1")?.jarFileNames)
+            assertEquals("release-1", manager.resolveStandaloneLoadManifest()?.releaseBuildId)
+            assertFalse(manager.hotUpdateDataFile.exists())
+        }
+    }
+
+    @Test
+    fun `standalone-only compatible update preserves active idea load manifest`() {
+        val rootDir = Files.createTempDirectory("jugg-standalone-only-update").toFile()
+        val standalone = "standalone".toByteArray()
+        val server = downloadServer(mapOf("https://server/standalone.jar" to standalone))
+        val manager = newManager(rootDir, server)
+        manager.publishLoadManifest(HotUpdateLoadManifest("standalone-build-1", listOf("active.jar")))
+        seedStandaloneManifest(
+            manager = manager,
+            releaseBuildId = "release-1",
+            toolingReleaseBuildId = "tooling-1",
+            managedBy = "idea",
+            jarFileNames = listOf("old-standalone.jar"),
+        )
+        val data = HotUpdateData(
+            isNeedUpdate = true,
+            targetVersion = "4.1.1",
+            updateInfo = null,
+            jarFileInfos = emptyList(),
+            isNeedReinstall = false,
+            standaloneJarFileInfos = listOf(JarFileInfo("standalone.jar", "https://server/standalone.jar", standalone.md5())),
+            releaseBuildId = "release-2",
+            releaseChannel = "stable",
+        )
+
+        manager.prepareUpdate(data)
+
+        assertEquals(listOf("active.jar"), manager.resolveLoadManifest("standalone-build-1")?.jarFileNames)
+        val standaloneManifest = manager.resolveStandaloneLoadManifest()
+        assertEquals(listOf("standalone.jar"), standaloneManifest?.jarFileNames)
+        assertEquals("release-2", standaloneManifest?.releaseBuildId)
+        assertEquals("tooling-1", standaloneManifest?.toolingReleaseBuildId)
+        assertEquals("idea", standaloneManifest?.managedBy)
+    }
+
+    @Test
+    fun `failed bundle candidate publish preserves existing candidate`() {
+        val rootDir = Files.createTempDirectory("jugg-bundle-candidate-preserve").toFile()
+        val bundle1 = "bundle-1".toByteArray()
+        val bundle2 = "bundle-2".toByteArray()
+        val server = downloadServer(mapOf(
+            "https://server/standalone-1.zip" to bundle1,
+            "https://server/standalone-2.zip" to bundle2,
+        ))
+        val manager = newManager(rootDir, server)
+        val firstReinstall = HotUpdateData(
+            isNeedUpdate = true,
+            targetVersion = "4.1.0",
+            updateInfo = null,
+            jarFileInfos = emptyList(),
+            isNeedReinstall = true,
+            standaloneBundleFileInfo = JarFileInfo("standalone-1.zip", "https://server/standalone-1.zip", bundle1.md5()),
+            releaseBuildId = "release-1",
+            releaseChannel = "stable",
+        )
+        manager.prepareUpdate(firstReinstall)
+        val existingCandidate = manager.candidatesDir.resolve("release-1/standalone.zip")
+        assertEquals("bundle-1", existingCandidate.readText())
+
+        // Create a non-empty directory at the target file path so moving the new candidate fails.
+        val blocker = manager.candidatesDir.resolve("release-2/standalone.zip/blocker")
+        blocker.parentFile.mkdirs()
+        blocker.writeText("block")
+
+        val secondReinstall = HotUpdateData(
+            isNeedUpdate = true,
+            targetVersion = "4.2.0",
+            updateInfo = null,
+            jarFileInfos = emptyList(),
+            isNeedReinstall = true,
+            standaloneBundleFileInfo = JarFileInfo("standalone-2.zip", "https://server/standalone-2.zip", bundle2.md5()),
+            releaseBuildId = "release-2",
+            releaseChannel = "stable",
+        )
+        assertFailsWith<IOException> {
+            manager.prepareUpdate(secondReinstall)
+        }
+        assertTrue(existingCandidate.isFile)
+        assertEquals("bundle-1", existingCandidate.readText())
+
+        manager.candidatesDir.resolve("release-2").deleteRecursively()
+        manager.prepareUpdate(secondReinstall)
+        assertEquals("bundle-2", manager.candidatesDir.resolve("release-2/standalone.zip").readText())
+        assertFalse(manager.candidatesDir.resolve("release-1").exists())
+    }
+
+    @Test
+    fun `activateReinstallCandidate rejects invalid build id`() {
+        val rootDir = Files.createTempDirectory("jugg-invalid-activate-build-id").toFile()
+        val manager = newManager(rootDir, downloadServer(emptyMap()))
+        val preserved = manager.candidatesDir.resolve("release-1/standalone.zip").apply {
+            parentFile.mkdirs()
+            writeText("bundle-1")
+        }
+
+        listOf("", " ", ".", "..", "../escape", "a/b", "a\\b", "bad\u0000id").forEach { invalidBuildId ->
+            assertFailsWith<IllegalArgumentException>("activePluginBuildId=$invalidBuildId") {
+                manager.activateReinstallCandidate(invalidBuildId)
+            }
+        }
+        assertTrue(preserved.isFile)
+        assertEquals("bundle-1", preserved.readText())
+    }
+
+    private fun seedStandaloneManifest(
+        manager: JuggHotUpdateManager,
+        releaseBuildId: String,
+        toolingReleaseBuildId: String,
+        managedBy: String,
+        jarFileNames: List<String>,
+    ) {
+        manager.standaloneLoadManifestFile.parentFile?.mkdirs()
+        manager.standaloneLoadManifestFile.writeText(Gson().toJson(StandaloneHotUpdateManifest(
+            schemaVersion = 1,
+            runtimeApiVersion = 1,
+            bootstrapApiVersion = 1,
+            targetVersion = "4.0.0",
+            releaseBuildId = releaseBuildId,
+            releaseChannel = "stable",
+            toolingReleaseBuildId = toolingReleaseBuildId,
+            managedBy = managedBy,
+            jarFileNames = jarFileNames,
+            jarSha256 = jarFileNames.associateWith { "sha" },
+        )))
     }
 
     private fun updateData(isNeedReinstall: Boolean, name: String, content: ByteArray): HotUpdateData {

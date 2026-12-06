@@ -25,15 +25,19 @@ import com.sickworm.intellij.jugg.logger.JuggLogger
 import com.sickworm.intellij.jugg.mock.TestGlobal
 import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
 import com.sickworm.intellij.jugg.compiler.context.CompileEnvironmentSource
+import com.sickworm.intellij.jugg.compiler.custom.CustomCompilerManager
 import com.sickworm.intellij.jugg.project.change.ChangedFile
 import com.sickworm.intellij.jugg.project.change.GitFileChangesDetector
 import com.sickworm.intellij.jugg.project.change.IFileChangesHandler
+import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationGenerator
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
+import com.sickworm.intellij.jugg.project.runtime.toCompileOptions
 import com.sickworm.intellij.jugg.project.info.ExternalBuildInfo
 import com.sickworm.intellij.jugg.project.info.ExternalBuildInputDir
 import com.sickworm.intellij.jugg.project.info.ExternalBuildInputFilterRule
 import com.sickworm.intellij.jugg.project.info.ExternalBuildType
+import com.sickworm.intellij.jugg.project.info.GradleProjectModelSource
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import com.sickworm.intellij.jugg.project.dependency.GradleProjectInfoLocalFetchManager
 import com.sickworm.intellij.jugg.project.dependency.IDependencyChangeManager
@@ -1254,6 +1258,76 @@ class JuggCompileHelperTest {
 
         assertEquals(true, selectedMode)
         assertEquals("Compile command changed", selectedFallbackReason)
+    }
+
+    @Test
+    fun gradleCompile_withoutGradleSnapshot_proceedsToGradleForAppAndAndroidTest() {
+        val projectDir = temporaryFolder.newFolder("missing_model_gradle_compile")
+        val pathManager = JuggPathManager(projectDir)
+        val marker = File(projectDir, "gradle_invoked.txt")
+        val wrapper = if (isWindows) {
+            File(projectDir, "gradlew.bat").writeText(
+                "@echo off\r\necho invoked > \"${marker.absolutePath}\"\r\nexit /b 1\r\n"
+            )
+            "gradlew.bat"
+        } else {
+            File(projectDir, "gradlew").apply {
+                writeText("#!/bin/sh\nprintf '%s\\n' \"\$*\" > \"${marker.absolutePath}\"\nexit 1\n")
+                setExecutable(true)
+            }
+            "./gradlew"
+        }
+        val deployFileManager = mock<DeployFileManager>()
+        val deployHistoryManager = mock<IDeployHistoryManager>()
+        whenever(deployFileManager.getUndeployedFiles()).thenReturn(emptyList())
+        whenever(deployHistoryManager.isBuildTargetChanged(any())).thenReturn(false)
+        val compileContextManager = CompileContextManager(
+            pathManager = pathManager,
+            projectModelSource = GradleProjectModelSource(pathManager, TestGlobal.getLogger()),
+            deployFileManager = deployFileManager,
+            deployHistoryManager = deployHistoryManager,
+            customCompilerManager = mock<CustomCompilerManager>(),
+            compileEnvironmentSource = CompileEnvironmentSource(null, emptyList()),
+            scene = ICompileContext.Scene.IDE,
+            logger = TestGlobal.getLogger(),
+        )
+        val helper = JuggCompilerHelper(
+            pathManager = pathManager,
+            juggServer = mock<JuggServer>(),
+            deployTargetManager = mock<IDeployTargetManager>(),
+            deployStateManager = mock<DeployStateManager>(),
+            deployFileManager = deployFileManager,
+            deployHistoryManager = deployHistoryManager,
+            juggRunningTaskStatusManager = JuggRunningTaskStatusManager(),
+            compileContextManager = compileContextManager,
+            fileChangesHandler = mock<IFileChangesHandler>(),
+            dependencyChangeManager = mock<IDependencyChangeManager>(),
+            gradleProjectInfoLocalFetchManager = mock<GradleProjectInfoLocalFetchManager>(),
+            compileEnvironmentSource = CompileEnvironmentSource(null, emptyList()),
+            gitFileChangesDetector = mock<GitFileChangesDetector>(),
+            taskRunnerManager = mock<TaskRunnerManager>(),
+            logger = TestGlobal.getLogger(),
+        )
+        val uiHandler = mock<CompileUiHandler>()
+        whenever(uiHandler.createOutputParser()).thenReturn(com.sickworm.intellij.jugg.gradle.compile.IGradleCompileClient.TerminalOutputListener.DEFAULT)
+        val baseConfig = CliRunConfigurationGenerator
+            .generateForModuleIdentity("app", "app", "debug", "app/build/outputs/apk/debug/*.apk")
+            .copy(compileCommand = "$wrapper :app:assembleDebug")
+
+        try {
+            val appOptions = baseConfig.copy(buildTarget = BuildTarget.APP).toCompileOptions(pathManager)
+            val appResult = helper.gradleCompile(appOptions, uiHandler)
+            assertFalse(appResult.isSuccess)
+            assertTrue("Expected APP full build to invoke Gradle without model crash", marker.exists())
+
+            marker.delete()
+            val androidTestOptions = baseConfig.copy(buildTarget = BuildTarget.ANDROID_TEST).toCompileOptions(pathManager)
+            val androidTestResult = helper.gradleCompile(androidTestOptions, uiHandler)
+            assertFalse(androidTestResult.isSuccess)
+            assertTrue("Expected ANDROID_TEST full build to invoke Gradle without model crash", marker.exists())
+        } finally {
+            helper.close()
+        }
     }
 
     private fun prepareIncrementalCompileFailure(fixture: Fixture) {

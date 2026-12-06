@@ -115,7 +115,13 @@ public class AdbInstaller extends Installer {
             }
          } catch (TimeoutException var13) {
             String msg = String.format("Device '%s' timed out", this.adb.getName());
-            throw new IOException(msg);
+            IOException timeoutError = new IOException(msg, var13);
+            try {
+               AdbInstallerChannelManager.reset(this.adb, this.logger);
+            } catch (IOException resetError) {
+               timeoutError.addSuppressed(resetError);
+            }
+            throw timeoutError;
          }
 
          if (response == null) {

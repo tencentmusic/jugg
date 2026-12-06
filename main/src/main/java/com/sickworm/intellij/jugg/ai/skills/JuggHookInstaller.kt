@@ -26,6 +26,11 @@ import java.nio.file.StandardCopyOption
 object JuggHookInstaller {
     private const val MATCHER_ALL = "*"
     private const val CLIENT_OPTION = "--client"
+    private val MANAGED_HOOK_SCRIPT_REGEX = run {
+        val clients = (InstallClient.values().map { it.cliName } + "antigravity")
+            .joinToString("|") { Regex.escape(it) }
+        Regex("""[/\\]skills[/\\]hooks[/\\](start|stop|edit|command)\.py["']?\s+--client\s+["']?(?:$clients)["']?(?:\s|$)""")
+    }
     private val gson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
 
     /** Updates only Jugg-managed hook paths in known agent configuration files. */
@@ -704,7 +709,25 @@ object JuggHookInstaller {
     }
 
     private fun String?.isManagedJuggCommand(): Boolean {
-        return this != null && (contains(".jugg") || contains("/skills/hooks/"))
+        if (this == null) return false
+        if (contains(".jugg")) return true
+        val normalizedCommand = replace('\\', '/')
+        if (managedHooksDirPrefixes().any { prefix -> contains(prefix) || normalizedCommand.contains(prefix) }) {
+            return true
+        }
+        return MANAGED_HOOK_SCRIPT_REGEX.containsMatchIn(this)
+    }
+
+    private fun managedHooksDirPrefixes(): List<String> {
+        val hooksDir = JuggGlobalPathManager.hooksDir
+        val rawPaths = listOfNotNull(
+            hooksDir.path,
+            hooksDir.absolutePath,
+            runCatching { hooksDir.canonicalPath }.getOrNull(),
+        ).map { it.replace('\\', '/').trimEnd('/') }
+        return rawPaths.flatMap { path -> listOf(path, hookPath(path)) }
+            .distinct()
+            .map { "$it/" }
     }
 }
 

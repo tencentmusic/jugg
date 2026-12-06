@@ -9,8 +9,12 @@ import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
 import com.sickworm.intellij.jugg.mock.TestGlobal
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.server.protocols.ModuleCustomConfig
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -71,6 +75,46 @@ class ProjectModelSourceTest {
 
         assertEquals(setOf("app"), appModel.modules.keys)
         assertEquals(setOf("app", "app.androidTest"), androidTestModel.modules.keys)
+    }
+
+    @Test
+    fun updateCustomClasspath_withoutGradleSnapshot_defersApplicationUntilModelLoads() {
+        val projectDir = temporaryFolder.newFolder("missing_model_custom_classpath")
+        val pathManager = JuggPathManager(projectDir)
+        val compileContextManager = CompileContextManager(
+            pathManager = pathManager,
+            projectModelSource = GradleProjectModelSource(pathManager, TestGlobal.logger),
+            deployFileManager = mock<DeployFileManager>(),
+            deployHistoryManager = mock<IDeployHistoryManager>(),
+            customCompilerManager = mock<CustomCompilerManager>(),
+            compileEnvironmentSource = CompileEnvironmentSource(null, emptyList()),
+            scene = ICompileContext.Scene.IDE,
+            logger = TestGlobal.logger,
+        )
+        val customConfig = ModuleCustomConfig(
+            moduleStdPath = "app",
+            customClasspath = listOf("libs/extra.jar"),
+            customSyncFilePath = listOf("build/custom"),
+            isDoNotIgnored = false,
+        )
+
+        assertFalse(compileContextManager.ensureInitProjectInfoIfAvailable())
+        assertNull(compileContextManager.getProjectInfoOrNull())
+        compileContextManager.updateCustomClasspath(listOf(customConfig))
+
+        try {
+            compileContextManager.getProjectInfo()
+            fail("Expected strict getProjectInfo() to fail when project model is unavailable")
+        } catch (expected: IllegalStateException) {
+            assertEquals("Project model is unavailable", expected.message)
+        }
+
+        saveGradleProjectInfo(pathManager, createProjectInfo(projectDir, listOf("app")))
+
+        assertTrue(compileContextManager.ensureInitProjectInfoIfAvailable())
+        val loadedBuildPath = compileContextManager.getProjectInfoOrNull()!!.modules.getValue("app").buildPathInfo
+        assertEquals(listOf("libs/extra.jar"), loadedBuildPath.customClasspath)
+        assertEquals(listOf("build/custom"), loadedBuildPath.customSyncFilePath)
     }
 
     private fun saveGradleProjectInfo(pathManager: JuggPathManager, projectInfo: JuggProjectInfo) {
