@@ -15,10 +15,13 @@ import com.sickworm.intellij.jugg.deploy.LastChangedDeployRegistry
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.deploy.run.DeployOptions
 import com.sickworm.intellij.jugg.deploy.run.DeployProgress
+import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
+import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
+import com.sickworm.intellij.jugg.project.runtime.LastCompileProjectRegistry
 import com.sickworm.intellij.jugg.project.runtime.toCompileOptions
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -138,12 +141,13 @@ internal class StandaloneConfigurationRunner(
         )
         currentHandler = handler
         if (canceled.get()) handler.cancel()
-        services.onBuildStarted()
         var invocation: JuggRunInvocationResult? = null
         try {
+            services.onBuildStarted(LastCompileProjectRegistry.INSTANCE.detectSwitch(options.projectRootPath))
             invocation = runCompileAndDeploy(options, handler, request)
             return invocation
         } finally {
+            LastCompileProjectRegistry.INSTANCE.record(options.projectRootPath)
             services.onBuildFinished(invocation?.runResult, handler)
         }
     }
@@ -158,26 +162,40 @@ internal class StandaloneConfigurationRunner(
         val invocation = try {
             services.refreshCustomConfig()
             services.refreshChangedFiles()
-            val startTime = System.currentTimeMillis()
-            val compiled = services.compilerHelper.compile(
-                options, handler, isAndroidTestRun = request.androidTestRunSpec != null,
-            ).also { compileResult = it }
-            if (!compiled.isSuccess) {
-                compileFailure(compiled, handler, request.isSkipDeploy)
-            } else {
+            var allowFallback = true
+            var attemptResult: JuggRunInvocationResult
+            while (true) {
+                // Clear previous attempt state so a fallback failure never reuses an earlier compile result.
+                compileResult = null
+                val startTime = System.currentTimeMillis()
+                val compiled = services.compilerHelper.compile(
+                    options, handler, isAndroidTestRun = request.androidTestRunSpec != null,
+                ).also { compileResult = it }
+                if (!compiled.isSuccess) {
+                    attemptResult = compileFailure(compiled, handler, request.isSkipDeploy)
+                    break
+                }
                 if (compiled.isGradleCompile) services.initAfterFullBuild(startTime, options)
                 if (request.isSkipDeploy) {
-                    result(RunResult(compiled.isGradleCompile, true, false, handler.isCanceled,
+                    attemptResult = result(RunResult(compiled.isGradleCompile, true, false, handler.isCanceled,
                         isNeedResetHasRun = true), true)
-                } else {
-                    deploy(options, compiled, handler, request.androidTestRunSpec, request.isCleanReinstall)
+                    break
                 }
+                val deployOutcome = deploy(options, compiled, handler, request.androidTestRunSpec, request.isCleanReinstall, allowFallback)
+                if (deployOutcome == null) {
+                    allowFallback = false
+                    handler.isForceGradleCompile = true
+                    continue
+                }
+                attemptResult = deployOutcome
+                break
             }
+            attemptResult
         } catch (e: Throwable) {
             unexpectedFailure = true
             services.logger.warn("Standalone compile/deploy failed", e)
             val failed = RunResult(
-                compileResult?.isGradleCompile ?: request.forceGradle,
+                compileResult?.isGradleCompile ?: handler.isForceGradleCompile,
                 compileResult?.isSuccess == true, false, handler.isCanceled,
                 errorLog = compileResult?.errorLog.orEmpty(), failedReason = e.message ?: e.javaClass.name,
             )
@@ -229,17 +247,23 @@ internal class StandaloneConfigurationRunner(
 
     private fun deploy(
         options: JuggGradleCompileOptions,
-        compileResult: CompileTaskResult, handler: StandaloneCompileUiHandler, androidTestRunSpec: AndroidTestRunSpec?,
+        compileResult: CompileTaskResult,
+        handler: StandaloneCompileUiHandler,
+        androidTestRunSpec: AndroidTestRunSpec?,
         isCleanReinstall: Boolean,
-    ): JuggRunInvocationResult {
+        allowFallback: Boolean,
+    ): JuggRunInvocationResult? {
         val devices = services.deployTargetManager.getTargetDevices(handler.targetDeviceSerial)
         if (devices.isEmpty()) {
+            val deployAction = if (compileResult.isGradleCompile) "installing" else "deploying"
             val failedReason = handler.targetDeviceSerial?.let {
-                "Device $it is not connected. Stop deploying."
+                "Device $it is not connected. Stop $deployAction."
             } ?: services.deployTargetManager.getSelectedDeviceUnavailableReason()
-                ?: "No device found. Stop deploying."
+                ?: "No device found. Stop $deployAction."
+            services.logger.warn(failedReason)
             val runResult = RunResult(
                 compileResult.isGradleCompile, true, false, handler.isCanceled,
+                isNeedResetHasRun = compileResult.isGradleCompile,
                 failedReason = failedReason,
             )
             return result(runResult, false)
@@ -260,10 +284,24 @@ internal class StandaloneConfigurationRunner(
                 isCleanReinstall = isCleanReinstall,
             ))
         }
+        val allSuccess = deployResults.all { it.isSuccess }
+        if (!allSuccess) {
+            val isErrorCanFallback = deployResults.all { it.isCanFallback }
+            services.logger.debug("Not all device is deploying success. isErrorCanFallback $isErrorCanFallback, " +
+                    "isAutoFallbackToGradleWhenDeployError: ${JuggSettings.isAutoFallbackToGradleWhenDeployError}")
+            val isCanFallback = allowFallback && !compileResult.isGradleCompile && !handler.isCanceled &&
+                isErrorCanFallback && JuggSettings.isAutoFallbackToGradleWhenDeployError
+            if (isCanFallback) {
+                services.logger.warn("Deploy failed. Going to restart with fallback gradle compile.")
+                return null
+            }
+        }
         val failedReason = deployResults.filterNot { it.isSuccess }
             .joinToString("; ") { it.failedReason ?: "deploy failed" }.ifBlank { null }
+        val isNeedResetHasRun = !allSuccess && deployResults.any { it.deployType == JuggDeployData.DeployType.INSTALL }
         val runResult = RunResult(
-            compileResult.isGradleCompile, true, deployResults.all { it.isSuccess }, handler.isCanceled,
+            compileResult.isGradleCompile, true, allSuccess, handler.isCanceled,
+            isNeedResetHasRun = isNeedResetHasRun,
             failedReason = failedReason,
         )
         return result(runResult, false)
