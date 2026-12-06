@@ -38,6 +38,7 @@ class JuggLoader(val project: Project, val projectDir: File) {
             createInstance(project, projectDir)
         } catch (e: Exception) {
             // oops, use embedded jars directly
+            activeClassLoader = getOriginClassLoader()
             val juggManagerCreator = JuggManagerCreator(project, projectDir, "embedded_directly")
             this.juggManagerCreator = juggManagerCreator
             juggManager = juggManagerCreator.create()
@@ -46,16 +47,9 @@ class JuggLoader(val project: Project, val projectDir: File) {
     }
 
     private fun createInstance(project: Project, projectDir: File) {
-        val classLoader: ClassLoader
-        val creatorName: String
         val jarFileNames = JuggHotUpdateBootstrap.activeJarFileNames
-        if (jarFileNames.isNotEmpty()) {
-            classLoader = getHotUpdateClassLoader(jarFileNames)
-            creatorName = "hot_update"
-        } else {
-            classLoader = getOriginClassLoader()
-            creatorName = "embedded"
-        }
+        val classLoader = resolveActiveClassLoader(jarFileNames, JuggHotUpdateBootstrap.storageDir)
+        val creatorName = if (jarFileNames.isNotEmpty()) "hot_update" else "embedded"
 
         val juggCreatorObj = classLoader
             .loadClass(JuggManagerCreator::class.java.name)
@@ -81,22 +75,32 @@ class JuggLoader(val project: Project, val projectDir: File) {
         } as IJuggManagerCaller
     }
 
-    private fun getHotUpdateClassLoader(jarFileNames: Array<String>): ClassLoader {
-        val currentCacheKey = getCacheKey(jarFileNames)
+    internal fun resolveActiveClassLoader(jarFileNames: Array<String>, storageDir: File): ClassLoader {
+        val classLoader = if (jarFileNames.isNotEmpty()) {
+            getHotUpdateClassLoader(jarFileNames, storageDir)
+        } else {
+            getOriginClassLoader()
+        }
+        activeClassLoader = classLoader
+        return classLoader
+    }
+
+    private fun getHotUpdateClassLoader(jarFileNames: Array<String>, storageDir: File): ClassLoader {
+        val currentCacheKey = getCacheKey(jarFileNames, storageDir)
         if (cacheHotUpdateClassLoader != null) {
             if (cacheKey == currentCacheKey) {
                 return cacheHotUpdateClassLoader!!
             }
         }
 
-        cacheHotUpdateClassLoader = createHotUpdateClassLoader(jarFileNames)
+        cacheHotUpdateClassLoader = createHotUpdateClassLoader(jarFileNames, storageDir)
         cacheKey = currentCacheKey
         return cacheHotUpdateClassLoader!!
     }
 
-    private fun createHotUpdateClassLoader(jarFileNames: Array<String>): ClassLoader {
+    private fun createHotUpdateClassLoader(jarFileNames: Array<String>, storageDir: File): ClassLoader {
         val jarFiles = jarFileNames.map { jarFileName ->
-            val jarFile = JuggHotUpdateBootstrap.storageDir.resolve(jarFileName)
+            val jarFile = storageDir.resolve(jarFileName)
             if (!jarFile.exists()) {
                 throw IllegalStateException("Jugg hot update jar file not found: $jarFile")
             }
@@ -149,6 +153,13 @@ class JuggLoader(val project: Project, val projectDir: File) {
 
         private var cacheKey: String? = null
         private var cacheHotUpdateClassLoader: ClassLoader? = null
+        @Volatile
+        private var activeClassLoader: ClassLoader? = null
+
+        @JvmStatic
+        fun getClassLoader(): ClassLoader {
+            return activeClassLoader ?: JuggLoader::class.java.classLoader
+        }
 
         internal fun shouldUseOriginClassLoader(className: String): Boolean {
             // Use the origin classloader for host packages except JuggManagerCreator, which bootstraps hot-update code.
@@ -162,8 +173,8 @@ class JuggLoader(val project: Project, val projectDir: File) {
             return canNotHotUpdatePackage.contains(packageName)
         }
 
-        private fun getCacheKey(jarFileNames: Array<String>): String {
-            return "${JuggHotUpdateBootstrap.currentEmbeddedBuildTime}:${jarFileNames.joinToString(",")}"
+        private fun getCacheKey(jarFileNames: Array<String>, storageDir: File): String {
+            return "${JuggHotUpdateBootstrap.currentEmbeddedBuildTime}:${storageDir.absolutePath}:${jarFileNames.joinToString(",")}"
         }
 
         private fun collectHostBridgeClassNames(roots: List<Class<*>>): Set<String> {
