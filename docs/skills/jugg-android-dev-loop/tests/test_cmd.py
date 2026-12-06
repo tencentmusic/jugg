@@ -40,7 +40,7 @@ class StopCommandTest(unittest.TestCase):
                  contextlib.redirect_stdout(output):
                 self.command.cmd_stop([])
 
-            self.assertEqual([str(launcher), "--stop-all"], run.call_args.args[0])
+            self.assertEqual([str(launcher), "--stop-all"], run.call_args[0][0])
             self.assertIn("Stopped all Jugg standalone runtimes.", output.getvalue())
 
     def test_windows_batch_launcher_uses_cmd_s_outer_quoting(self):
@@ -58,10 +58,10 @@ class StopCommandTest(unittest.TestCase):
                  contextlib.redirect_stdout(output):
                 self.command.cmd_stop([])
 
-            command = run.call_args.args[0]
+            command = run.call_args[0][0]
             self.assertIsInstance(command, str)
             self.assertEqual(f'cmd /d /s /c ""{launcher}" --stop-all"', command)
-            self.assertFalse(run.call_args.kwargs.get("shell", False))
+            self.assertFalse(run.call_args[1].get("shell", False))
 
     def test_windows_batch_launcher_quotes_unspaced_metacharacters(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -78,10 +78,10 @@ class StopCommandTest(unittest.TestCase):
                  contextlib.redirect_stdout(output):
                 self.command.cmd_stop([])
 
-            command = run.call_args.args[0]
+            command = run.call_args[0][0]
             self.assertIsInstance(command, str)
             self.assertEqual(f'cmd /d /s /c ""{launcher}" --stop-all"', command)
-            self.assertFalse(run.call_args.kwargs.get("shell", False))
+            self.assertFalse(run.call_args[1].get("shell", False))
 
     def test_rejects_idea_runtime(self):
         self.command.jugglib.runtime_type_override = "idea"

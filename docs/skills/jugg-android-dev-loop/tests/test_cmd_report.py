@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 import unittest
-import io
 from unittest.mock import patch
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "py"))
 
 from cmd import cmd_report
 
@@ -54,13 +54,13 @@ class TestReportCommand(unittest.TestCase):
         raw_call = self._run("n")
 
         self.assertEqual(1, raw_call.call_count)
-        self.assertEqual("report-prepare", raw_call.call_args_list[0].args[1])
+        self.assertEqual("report-prepare", raw_call.call_args_list[0][0][1])
 
     def test_empty_confirmation_uploads_by_default(self):
         raw_call = self._run("")
 
         self.assertEqual(2, raw_call.call_count)
-        self.assertEqual("report-upload", raw_call.call_args_list[1].args[1])
+        self.assertEqual("report-upload", raw_call.call_args_list[1][0][1])
 
     def test_confirming_uploads_the_exact_prepared_bundle(self):
         raw_call = self._run("yes")
@@ -72,7 +72,7 @@ class TestReportCommand(unittest.TestCase):
                 "reportId": "a1b2c3d4",
                 "sha256": "abc123",
             }),
-            raw_call.call_args_list[1].args,
+            raw_call.call_args_list[1][0],
         )
 
     def test_eof_keeps_prepared_bundle_without_uploading(self):

@@ -1,8 +1,12 @@
 import hashlib
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "py"))
+
 from jugg_paths import global_root, standalone_project_log_dir
 
 
