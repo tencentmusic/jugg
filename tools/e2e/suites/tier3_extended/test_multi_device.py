@@ -426,6 +426,7 @@ class TestMultiDeviceE2e(E2eTestCase):
             cls.device_manager = DeviceManager()
             devices = cls.device_manager.ensure_multiple_devices(
                 count=2,
+                preferred_serials=ctx.serials or None,
                 allow_physical=False,
             )
             cls.device_a, cls.device_b = devices[0], devices[1]

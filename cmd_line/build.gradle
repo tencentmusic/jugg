@@ -98,3 +98,98 @@ apply from: 'cmdline-distribution.gradle'
 tasks.named('test').configure {
     dependsOn(tasks.named('installDist'))
 }
+
+// Independent standalone CLI E2E forwarding tasks (intentionally not wired into :cmd_line:test or check).
+def resolveE2ePython = {
+    def explicit = project.findProperty('e2ePython')?.toString()?.trim()
+    if (explicit) {
+        return explicit
+    }
+    def isWindows = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('win')
+    def candidates = isWindows ? ['python.exe', 'python3.exe'] : ['python3', 'python']
+    def pathEnv = System.getenv('PATH') ?: ''
+    for (String candidate : candidates) {
+        for (String entry : pathEnv.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+            def cleaned = entry?.trim()
+            if (!cleaned) continue
+            if (isWindows) {
+                cleaned = cleaned.replaceAll('^"+|"+$', '').trim()
+                if (!cleaned) continue
+            }
+            def exe = new File(cleaned, candidate)
+            if (isWindows) {
+                // Skip Microsoft Store WindowsApps stub executables on Windows.
+                def normalizedExe = exe.absolutePath.toLowerCase(Locale.ROOT).replace('/', '\\')
+                if (normalizedExe.contains('\\windowsapps\\')) {
+                    continue
+                }
+            }
+            if (exe.isFile() && exe.canExecute() && (!isWindows || exe.length() > 0)) {
+                return exe.absolutePath
+            }
+        }
+    }
+    return isWindows ? 'python' : 'python3'
+}
+
+def registerE2eTask = { String taskName, String tier, String taskDescription, boolean needsBundle ->
+    tasks.register(taskName, Exec) { task ->
+        task.group = 'verification'
+        task.description = taskDescription
+        task.dependsOn(tasks.named('installDist'))
+        if (needsBundle || project.findProperty('e2eMode')?.toString()?.trim() == 'bundle') {
+            task.dependsOn(tasks.named('standaloneBundle'))
+        }
+        task.workingDir = rootProject.projectDir
+        task.doFirst {
+            def runnerScript = new File(rootProject.projectDir, 'tools/e2e/run_e2e.py').absolutePath
+            def cmd = [resolveE2ePython(), runnerScript, '--tier', tier]
+
+            def workers = project.findProperty('e2eWorkers')?.toString()?.trim()
+            if (workers) {
+                cmd.addAll(['--workers', workers])
+            }
+            def serial = project.findProperty('e2eSerial')?.toString()?.trim()
+            if (serial) {
+                cmd.addAll(['--serial', serial])
+            }
+            def filter = project.findProperty('e2eFilter')?.toString()?.trim()
+            if (filter) {
+                cmd.addAll(['--filter', filter])
+            }
+            def suites = project.findProperty('e2eSuite')?.toString()?.trim()
+            if (suites) {
+                suites.split(',').each { raw ->
+                    def token = raw.trim()
+                    if (token) {
+                        cmd.addAll(['--suite', token])
+                    }
+                }
+            }
+            def mode = project.findProperty('e2eMode')?.toString()?.trim()
+            if (mode) {
+                cmd.addAll(['--mode', mode])
+            }
+            def junitXml = project.findProperty('e2eJunitXml')?.toString()?.trim()
+            if (!junitXml) {
+                junitXml = new File(buildDir, "test-results/e2e/${taskName}.xml").absolutePath
+            }
+            cmd.addAll(['--junit-xml', junitXml])
+
+            if (project.hasProperty('e2eVerbose')) {
+                def rawVerbose = project.findProperty('e2eVerbose')?.toString()?.trim()?.toLowerCase(Locale.ROOT)
+                if (!(rawVerbose in ['false', '0', 'no'])) {
+                    cmd.add('--verbose')
+                }
+            }
+
+            task.commandLine(cmd)
+        }
+    }
+}
+
+registerE2eTask('e2eHarness', 'harness', 'Run standalone CLI E2E harness self-tests.', false)
+registerE2eTask('e2eTier1', '1', 'Run standalone CLI E2E Tier 1 (no-device) suite.', true)
+registerE2eTask('e2eTier2', '2', 'Run standalone CLI E2E Tier 2 (single-device core) suite.', false)
+registerE2eTask('e2eTier3', '3', 'Run standalone CLI E2E Tier 3 (extended matrix) suite.', false)
+registerE2eTask('e2eAll', 'all', 'Run all standalone CLI E2E tiers (1, 2, 3).', true)

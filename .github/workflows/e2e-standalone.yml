@@ -1,0 +1,294 @@
+name: Standalone CLI E2E
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/e2e-standalone.yml"
+      - "tools/e2e/**"
+      - "cmd_line/**"
+      - "docs/skills/jugg-android-dev-loop/**"
+      - "docs/skills/hooks/**"
+      - "main/src/main/java/com/sickworm/intellij/jugg/ai/mcp/**"
+  schedule:
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "E2E suite tier to run"
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "3"
+          - "all"
+          - "harness"
+      mode:
+        description: "Standalone runtime launch mode"
+        required: true
+        default: "dist"
+        type: choice
+        options:
+          - "dist"
+          - "bundle"
+      workers:
+        description: "Parallel worker shard count"
+        required: false
+        default: "2"
+        type: string
+      suite:
+        description: "Optional comma-separated suite module filter(s)"
+        required: false
+        default: ""
+        type: string
+      filter:
+        description: "Optional test ID substring or regex filter"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-standalone-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e-no-device:
+    name: Standalone E2E (No Device)
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.tier == 'harness' || inputs.tier == '1'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          lfs: true
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          # Default still includes the obsolete `tools` package, which Google no longer serves.
+          packages: platform-tools
+
+      - name: Install Android SDK components for build and demo project
+        run: sdkmanager "platforms;android-34" "platforms;android-33" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build standalone distribution and bundle
+        run: ./gradlew :cmd_line:installDist :cmd_line:standaloneBundle --no-daemon
+
+      - name: Run E2E harness self-tests
+        if: >-
+          github.event_name == 'pull_request' ||
+          (github.event_name == 'workflow_dispatch' && inputs.tier == 'harness')
+        env:
+          E2E_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'dist' }}
+          E2E_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.tier == 'harness' && inputs.suite || '' }}
+          E2E_FILTER: ${{ github.event_name == 'workflow_dispatch' && inputs.tier == 'harness' && inputs.filter || '' }}
+        shell: bash
+        run: |
+          extra_args=()
+          if [[ -n "$E2E_SUITE" ]]; then
+            IFS=',' read -r -a suites <<< "$E2E_SUITE"
+            for s in "${suites[@]}"; do
+              s="${s#"${s%%[![:space:]]*}"}"
+              s="${s%"${s##*[![:space:]]}"}"
+              if [[ -n "$s" ]]; then
+                extra_args+=(--suite "$s")
+              fi
+            done
+          fi
+          if [[ -n "$E2E_FILTER" ]]; then
+            extra_args+=(--filter "$E2E_FILTER")
+          fi
+          python3 tools/e2e/run_e2e.py \
+            --tier harness \
+            --mode "$E2E_MODE" \
+            --junit-xml cmd_line/build/test-results/e2e/harness.xml \
+            --artifacts-dir cmd_line/build/e2e-artifacts/harness \
+            --verbose \
+            "${extra_args[@]}"
+
+      - name: Run E2E Tier 1 (no-device)
+        if: >-
+          github.event_name == 'pull_request' ||
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && inputs.tier == '1')
+        env:
+          E2E_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'dist' }}
+          E2E_WORKERS: ${{ github.event_name == 'workflow_dispatch' && inputs.workers || '2' }}
+          E2E_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.suite || '' }}
+          E2E_FILTER: ${{ github.event_name == 'workflow_dispatch' && inputs.filter || '' }}
+        shell: bash
+        run: |
+          extra_args=()
+          if [[ -n "$E2E_SUITE" ]]; then
+            IFS=',' read -r -a suites <<< "$E2E_SUITE"
+            for s in "${suites[@]}"; do
+              s="${s#"${s%%[![:space:]]*}"}"
+              s="${s%"${s##*[![:space:]]}"}"
+              if [[ -n "$s" ]]; then
+                extra_args+=(--suite "$s")
+              fi
+            done
+          fi
+          if [[ -n "$E2E_FILTER" ]]; then
+            extra_args+=(--filter "$E2E_FILTER")
+          fi
+          python3 tools/e2e/run_e2e.py \
+            --tier 1 \
+            --mode "$E2E_MODE" \
+            --workers "$E2E_WORKERS" \
+            --junit-xml cmd_line/build/test-results/e2e/tier1.xml \
+            --artifacts-dir cmd_line/build/e2e-artifacts/tier1 \
+            --verbose \
+            "${extra_args[@]}"
+
+      - name: Upload JUnit XML reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-no-device-junit
+          path: cmd_line/build/test-results/e2e/*.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload E2E failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-no-device-failure-artifacts
+          path: cmd_line/build/e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 14
+
+  e2e-device:
+    name: Standalone E2E (Android Emulator)
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.tier == '2' || inputs.tier == '3' || inputs.tier == 'all'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          lfs: true
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK components for build, emulator, and demo project
+        run: sdkmanager "platforms;android-34" "platforms;android-33" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - name: Ensure Android debug keystore exists
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.android"
+          if [[ ! -f "$HOME/.android/debug.keystore" ]]; then
+            keytool -genkey -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Enable KVM for Android emulator
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build standalone distribution and bundle
+        run: ./gradlew :cmd_line:installDist :cmd_line:standaloneBundle --no-daemon
+
+      - name: Run standalone E2E on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          E2E_TIER: ${{ github.event_name == 'workflow_dispatch' && inputs.tier || '2' }}
+          E2E_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'dist' }}
+          E2E_WORKERS: ${{ github.event_name == 'workflow_dispatch' && inputs.workers || '2' }}
+          E2E_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.suite || '' }}
+          E2E_FILTER: ${{ github.event_name == 'workflow_dispatch' && inputs.filter || '' }}
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            bash -euo pipefail <<'EOF'
+            extra_args=()
+            if [[ -n "$E2E_SUITE" ]]; then
+              IFS=',' read -r -a suites <<< "$E2E_SUITE"
+              for s in "${suites[@]}"; do
+                s="${s#"${s%%[![:space:]]*}"}"
+                s="${s%"${s##*[![:space:]]}"}"
+                if [[ -n "$s" ]]; then
+                  extra_args+=(--suite "$s")
+                fi
+              done
+            fi
+            if [[ -n "$E2E_FILTER" ]]; then
+              extra_args+=(--filter "$E2E_FILTER")
+            fi
+            python3 tools/e2e/run_e2e.py \
+              --tier "$E2E_TIER" \
+              --mode "$E2E_MODE" \
+              --workers "$E2E_WORKERS" \
+              --junit-xml "cmd_line/build/test-results/e2e/device-tier-${E2E_TIER}.xml" \
+              --artifacts-dir "cmd_line/build/e2e-artifacts/device-tier-${E2E_TIER}" \
+              --verbose \
+              ${extra_args[@]+"${extra_args[@]}"}
+            EOF
+
+      - name: Upload JUnit XML reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-device-junit
+          path: cmd_line/build/test-results/e2e/*.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload E2E failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-device-failure-artifacts
+          path: cmd_line/build/e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 14

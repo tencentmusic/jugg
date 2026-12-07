@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import tempfile
 import threading
@@ -699,6 +700,528 @@ class TestMockJuggServer(unittest.TestCase):
             server.clear_failure()
             server.clear_requests()
             self.assertEqual(server.requests, [])
+
+
+class TestDevicePoolSharding(unittest.TestCase):
+    """Verify lane classification, device-pool-aware stage planning, and multi-stage JUnit merging."""
+
+    def test_classify_test_lane_covers_all_tiers_and_tier3_splits(self) -> None:
+        self.assertEqual(
+            run_e2e.classify_test_lane("tools.e2e.tests.test_harness.TestPortRangeAllocator"),
+            run_e2e.LANE_NO_DEVICE,
+        )
+        self.assertEqual(
+            run_e2e.classify_test_lane("tools.e2e.suites.tier1_no_device.test_settings.TestSettings"),
+            run_e2e.LANE_NO_DEVICE,
+        )
+        self.assertEqual(
+            run_e2e.classify_test_lane("tier1_no_device.test_install_bundle"),
+            run_e2e.LANE_NO_DEVICE,
+        )
+        for mod in (
+            "tools.e2e.suites.tier3_extended.test_fault_injection_and_idle.TestFaults",
+            "tools.e2e.suites.tier3_extended.test_hooks_and_remote.TestHooks",
+            "tools.e2e.suites.tier3_extended.test_kotlin_agp_versions.TestVersions",
+            "tier3_extended.test_fault_injection_and_idle",
+            "tier3_extended.test_hooks_and_remote",
+            "tier3_extended.test_kotlin_agp_versions",
+        ):
+            self.assertEqual(run_e2e.classify_test_lane(mod), run_e2e.LANE_NO_DEVICE, mod)
+
+        for mod in (
+            "tools.e2e.suites.tier2_device_core.test_deploy_core_flow.TestDeployCore",
+            "tier2_device_core.test_instrument",
+            "tools.e2e.suites.tier3_extended.test_special_fixtures.TestSpecialFixtures",
+            "tier3_extended.test_special_fixtures",
+            "tools.e2e.suites.tier3_extended.test_unclassified_future_suite",
+        ):
+            self.assertEqual(run_e2e.classify_test_lane(mod), run_e2e.LANE_SINGLE_DEVICE, mod)
+
+        for mod in (
+            "tools.e2e.suites.tier3_extended.test_multi_device.TestMultiDevice",
+            "tier3_extended.test_multi_device",
+        ):
+            self.assertEqual(
+                run_e2e.classify_test_lane(mod),
+                run_e2e.LANE_EXCLUSIVE_MULTI_DEVICE,
+                mod,
+            )
+
+    def test_one_serial_mixed_tier1_and_tier2_shards_tier1_and_serializes_tier2(self) -> None:
+        class_groups = {
+            "tools.e2e.suites.tier1_no_device.test_a.TestA": ["t1.a1", "t1.a2"],
+            "tools.e2e.suites.tier1_no_device.test_b.TestB": ["t1.b1"],
+            "tools.e2e.suites.tier1_no_device.test_c.TestC": ["t1.c1"],
+            "tools.e2e.suites.tier2_device_core.test_x.TestX": ["t2.x1", "t2.x2"],
+            "tools.e2e.suites.tier2_device_core.test_y.TestY": ["t2.y1"],
+        }
+        for serials, expected_t2_serials in (
+            (["emulator-5554"], ("emulator-5554",)),
+            ([], ()),
+        ):
+            with self.subTest(serials=serials):
+                stages = run_e2e.plan_execution_stages(class_groups, workers=4, serials=serials)
+                self.assertEqual([s.lane for s in stages], [
+                    run_e2e.LANE_NO_DEVICE,
+                    run_e2e.LANE_SINGLE_DEVICE,
+                ])
+
+                t1_stage, t2_stage = stages
+                self.assertEqual(len(t1_stage.shards), 3)
+                for shard in t1_stage.shards:
+                    self.assertEqual(shard.serials, ())
+                self.assertEqual(
+                    {tid for s in t1_stage.shards for tid in s.test_ids},
+                    {"t1.a1", "t1.a2", "t1.b1", "t1.c1"},
+                )
+
+                self.assertEqual(len(t2_stage.shards), 1)
+                self.assertEqual(t2_stage.shards[0].serials, expected_t2_serials)
+                self.assertEqual(
+                    set(t2_stage.shards[0].test_ids),
+                    {"t2.x1", "t2.x2", "t2.y1"},
+                )
+
+                worker_ids = [s.worker_id for st in stages for s in st.shards]
+                self.assertEqual(len(worker_ids), len(set(worker_ids)))
+
+    def test_two_serials_distributes_tier2_across_disjoint_serial_workers(self) -> None:
+        class_groups = {
+            "tools.e2e.suites.tier2_device_core.test_deploy_core_flow.TestCore": [
+                f"core.{i}" for i in range(5)
+            ],
+            "tools.e2e.suites.tier2_device_core.test_deploy_modes_and_ui.TestModes": [
+                f"modes.{i}" for i in range(3)
+            ],
+            "tools.e2e.suites.tier2_device_core.test_instrument.TestInstrument": [
+                f"inst.{i}" for i in range(2)
+            ],
+        }
+        stages = run_e2e.plan_execution_stages(
+            class_groups,
+            workers=4,
+            serials=["emulator-5554", "emulator-5556"],
+        )
+        self.assertEqual(len(stages), 1)
+        stage = stages[0]
+        self.assertEqual(stage.lane, run_e2e.LANE_SINGLE_DEVICE)
+        self.assertEqual(len(stage.shards), 2)
+
+        self.assertEqual(stage.shards[0].serials, ("emulator-5554",))
+        self.assertEqual(stage.shards[1].serials, ("emulator-5556",))
+        self.assertEqual(len(stage.shards[0].test_ids), 5)
+        self.assertEqual(len(stage.shards[1].test_ids), 5)
+
+        # Verify worker commands receive only their disjoint single serial.
+        args = run_e2e.build_arg_parser().parse_args([
+            "--tier", "2",
+            "--workers", "4",
+            "--serial", "emulator-5554,emulator-5556",
+        ])
+        tmp_dir = Path(tempfile.mkdtemp(prefix="jugg-e2e-cmd-test-"))
+        self.addCleanup(lambda: shutil.rmtree(str(tmp_dir), ignore_errors=True))
+        for shard, expected_serial in zip(stage.shards, ("emulator-5554", "emulator-5556")):
+            cmd = run_e2e._build_worker_command(
+                shard,
+                args,
+                tmp_dir / f"ids_{shard.worker_id}.json",
+                tmp_dir / f"rec_{shard.worker_id}.json",
+            )
+            serial_flags = [cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] == "--serial"]
+            self.assertEqual(serial_flags, [expected_serial])
+
+    def test_multi_device_always_placed_in_exclusive_final_stage(self) -> None:
+        class_groups = {
+            "tools.e2e.suites.tier3_extended.test_fault_injection_and_idle.TestIdle": ["idle.1"],
+            "tools.e2e.suites.tier3_extended.test_hooks_and_remote.TestHooks": ["hooks.1"],
+            "tools.e2e.suites.tier3_extended.test_special_fixtures.TestFlavors": ["flav.1"],
+            "tools.e2e.suites.tier2_device_core.test_instrument.TestInst": ["inst.1"],
+            "tools.e2e.suites.tier3_extended.test_multi_device.TestMultiA": ["multi.a1"],
+            "tools.e2e.suites.tier3_extended.test_multi_device.TestMultiB": ["multi.b1"],
+        }
+        stages = run_e2e.plan_execution_stages(
+            class_groups,
+            workers=4,
+            serials=["emulator-5554", "emulator-5556"],
+        )
+        self.assertEqual([s.lane for s in stages], [
+            run_e2e.LANE_NO_DEVICE,
+            run_e2e.LANE_SINGLE_DEVICE,
+            run_e2e.LANE_EXCLUSIVE_MULTI_DEVICE,
+        ])
+        self.assertEqual(len(stages[0].shards), 2)
+        self.assertEqual(len(stages[1].shards), 2)
+        self.assertEqual(
+            [s.serials for s in stages[1].shards],
+            [("emulator-5554",), ("emulator-5556",)],
+        )
+
+        exclusive = stages[2]
+        self.assertEqual(len(exclusive.shards), 1)
+        self.assertEqual(exclusive.shards[0].serials, ("emulator-5554", "emulator-5556"))
+        self.assertEqual(set(exclusive.shards[0].test_ids), {"multi.a1", "multi.b1"})
+
+    def test_multi_stage_execution_runs_stages_sequentially_and_merges_junit_xml(self) -> None:
+        tmp_dir = Path(tempfile.mkdtemp(prefix="jugg-e2e-stage-xml-"))
+        self.addCleanup(lambda: shutil.rmtree(str(tmp_dir), ignore_errors=True))
+
+        class_groups = {
+            "tools.e2e.suites.tier1_no_device.test_a.TestA": ["tier1.a.test_ok"],
+            "tools.e2e.suites.tier1_no_device.test_b.TestB": ["tier1.b.test_skip"],
+            "tools.e2e.suites.tier2_device_core.test_x.TestX": ["tier2.x.test_ok"],
+            "tools.e2e.suites.tier2_device_core.test_y.TestY": ["tier2.y.test_fail"],
+            "tools.e2e.suites.tier3_extended.test_multi_device.TestMulti": ["tier3.multi.test_ok"],
+        }
+        stages = run_e2e.plan_execution_stages(
+            class_groups,
+            workers=4,
+            serials=["emulator-5554", "emulator-5556"],
+        )
+        args = run_e2e.build_arg_parser().parse_args([
+            "--tier", "all",
+            "--workers", "4",
+            "--serial", "emulator-5554,emulator-5556",
+        ])
+
+        events: list[tuple[str, int, tuple[str, ...]]] = []
+
+        class _FakeProc:
+            def __init__(self, worker_id: int, serials: tuple[str, ...], records_path: Path, test_ids: list[str]) -> None:
+                self._worker_id = worker_id
+                self._serials = serials
+                self._records_path = records_path
+                self._test_ids = test_ids
+                self._done = False
+
+            def poll(self):
+                return 0 if self._done else None
+
+            def wait(self, timeout=None) -> int:
+                self._done = True
+                events.append(("wait", self._worker_id, self._serials))
+                out = []
+                rc = 0
+                for tid in self._test_ids:
+                    cls, name = tid.rsplit(".", 1)
+                    if name == "test_fail":
+                        out.append({
+                            "classname": cls,
+                            "name": name,
+                            "test_id": tid,
+                            "duration_s": 0.2,
+                            "outcome": "failure",
+                            "message": "simulated failure",
+                            "details": "AssertionError: simulated failure",
+                            "error_type": "AssertionError",
+                        })
+                        rc = 1
+                    elif name == "test_skip":
+                        out.append({
+                            "classname": cls,
+                            "name": name,
+                            "test_id": tid,
+                            "duration_s": 0.01,
+                            "outcome": "skipped",
+                            "message": "simulated skip",
+                            "details": "",
+                            "error_type": "",
+                        })
+                    else:
+                        out.append({
+                            "classname": cls,
+                            "name": name,
+                            "test_id": tid,
+                            "duration_s": 0.1,
+                            "outcome": "passed",
+                            "message": "",
+                            "details": "",
+                            "error_type": "",
+                        })
+                self._records_path.write_text(json.dumps(out), encoding="utf-8")
+                return rc
+
+        def _fake_popen(cmd, cwd=None):
+            worker_id = int(cmd[cmd.index("--_worker-id") + 1])
+            ids_path = Path(cmd[cmd.index("--_test-ids-file") + 1])
+            rec_path = Path(cmd[cmd.index("--_records-json") + 1])
+            serial_vals = tuple(cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] == "--serial")
+            test_ids = json.loads(ids_path.read_text(encoding="utf-8"))
+            events.append(("spawn", worker_id, serial_vals))
+            return _FakeProc(worker_id, serial_vals, rec_path, test_ids)
+
+        stderr_buf = io.StringIO()
+        with mock.patch("tools.e2e.run_e2e.subprocess.Popen", side_effect=_fake_popen), \
+                mock.patch("sys.stderr", stderr_buf):
+            records = run_e2e._run_execution_stages(stages, args)
+
+        # Verify stage barrier: all spawns+waits of stage 1 precede stage 2, which precedes stage 3.
+        self.assertEqual(len(events), 10)
+        self.assertEqual([e[0] for e in events[:4]], ["spawn", "spawn", "wait", "wait"])
+        self.assertEqual([e[0] for e in events[4:8]], ["spawn", "spawn", "wait", "wait"])
+        self.assertEqual([e[0] for e in events[8:10]], ["spawn", "wait"])
+        # Verify serials delivered per stage.
+        self.assertEqual({e[2] for e in events[:2]}, {()})
+        self.assertEqual({e[2] for e in events[4:6]}, {("emulator-5554",), ("emulator-5556",)})
+        self.assertEqual(events[8][2], ("emulator-5554", "emulator-5556"))
+
+        xml_path = tmp_dir / "merged.xml"
+        write_junit_xml(xml_path, records, suite_name="jugg-e2e-all")
+        root = ET.parse(str(xml_path)).getroot()
+        self.assertEqual(root.attrib["tests"], "5")
+        self.assertEqual(root.attrib["failures"], "1")
+        self.assertEqual(root.attrib["errors"], "0")
+        self.assertEqual(root.attrib["skipped"], "1")
+        recorded_ids = {
+            f"{tc.attrib['classname']}.{tc.attrib['name']}"
+            for tc in root.findall("testcase")
+        }
+        self.assertEqual(
+            recorded_ids,
+            {
+                "tier1.a.test_ok",
+                "tier1.b.test_skip",
+                "tier2.x.test_ok",
+                "tier2.y.test_fail",
+                "tier3.multi.test_ok",
+            },
+        )
+
+    def test_plan_execution_stages_normalizes_comma_separated_serials(self) -> None:
+        class_groups = {
+            "tools.e2e.suites.tier2_device_core.test_a.TestA": ["t2.a1"],
+            "tools.e2e.suites.tier2_device_core.test_b.TestB": ["t2.b1"],
+        }
+        stages = run_e2e.plan_execution_stages(
+            class_groups,
+            workers=4,
+            serials=["emulator-5554, emulator-5556", "emulator-5554"],
+        )
+        self.assertEqual(len(stages), 1)
+        self.assertEqual(
+            [s.serials for s in stages[0].shards],
+            [("emulator-5554",), ("emulator-5556",)],
+        )
+
+    def test_list_flag_prints_plan_and_skips_rebuild_and_execution(self) -> None:
+        class _DummyTier1(unittest.TestCase):
+            def test_alpha(self) -> None:
+                pass
+
+        class _DummyTier2(unittest.TestCase):
+            def test_beta(self) -> None:
+                pass
+
+        _DummyTier1.__module__ = "tools.e2e.suites.tier1_no_device.test_dummy"
+        _DummyTier2.__module__ = "tools.e2e.suites.tier2_device_core.test_dummy"
+        cases = [_DummyTier1("test_alpha"), _DummyTier2("test_beta")]
+
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with mock.patch.object(run_e2e, "discover_tests", return_value=cases), \
+                mock.patch.object(run_e2e, "rebuild_artifacts") as rebuild_mock, \
+                mock.patch.object(run_e2e, "set_runtime_context") as ctx_mock, \
+                mock.patch.object(run_e2e, "_run_in_process") as in_proc_mock, \
+                mock.patch.object(run_e2e, "_run_execution_stages") as stages_mock, \
+                mock.patch("sys.stdout", stdout_buf), \
+                mock.patch("sys.stderr", stderr_buf):
+            rc = run_e2e.main([
+                "--tier", "all",
+                "--workers", "2",
+                "--serial", "emulator-5554",
+                "--rebuild",
+                "--list",
+            ])
+
+        self.assertEqual(rc, 0)
+        rebuild_mock.assert_not_called()
+        ctx_mock.assert_not_called()
+        in_proc_mock.assert_not_called()
+        stages_mock.assert_not_called()
+
+        out = stdout_buf.getvalue()
+        self.assertIn("lane=no_device", out)
+        self.assertIn("lane=single_device", out)
+        self.assertIn("serials=[emulator-5554]", out)
+        self.assertIn(cases[0].id(), out)
+        self.assertIn(cases[1].id(), out)
+        self.assertIn("Total: 2 test(s) across 2 stage(s) (tier=all)", out)
+
+        # Zero matches with --list returns exit code 2 without side effects.
+        stderr_empty = io.StringIO()
+        with mock.patch.object(run_e2e, "discover_tests", return_value=[]), \
+                mock.patch.object(run_e2e, "rebuild_artifacts") as rebuild_mock2, \
+                mock.patch("sys.stderr", stderr_empty):
+            rc_empty = run_e2e.main(["--tier", "all", "--filter", "no_such_test", "--list"])
+        self.assertEqual(rc_empty, 2)
+        rebuild_mock2.assert_not_called()
+
+    def test_run_stage_shards_synthesizes_worker_process_errors(self) -> None:
+        args = run_e2e.build_arg_parser().parse_args(["--tier", "1", "--workers", "2"])
+        stage = run_e2e.ExecutionStagePlan(
+            lane=run_e2e.LANE_NO_DEVICE,
+            shards=(
+                run_e2e.WorkerShardPlan(
+                    worker_id=7,
+                    lane=run_e2e.LANE_NO_DEVICE,
+                    test_ids=("pkg.Suite.test_one",),
+                ),
+            ),
+        )
+
+        scenarios = (
+            ("nonzero_missing_records", 1, None, "exited with code 1 without producing records"),
+            (
+                "nonzero_only_passing_records",
+                1,
+                json.dumps([{
+                    "classname": "pkg.Suite",
+                    "name": "test_one",
+                    "test_id": "pkg.Suite.test_one",
+                    "duration_s": 0.05,
+                    "outcome": "passed",
+                    "message": "",
+                    "details": "",
+                    "error_type": "",
+                }]),
+                "exited with code 1 with no recorded failures or errors",
+            ),
+            ("zero_missing_records", 0, None, "exited with code 0 without producing records"),
+            ("zero_empty_records", 0, "[]", "exited with code 0 produced 0 test records"),
+            ("corrupt_json_rc0", 0, "{not-valid-json", "produced unreadable records"),
+            ("corrupt_json_rc1", 1, "{not-valid-json", "produced unreadable records"),
+            ("non_list_json_rc0", 0, '{"bad": true}', "produced unreadable records"),
+        )
+
+        for label, exit_code, payload, expected_substr in scenarios:
+            with self.subTest(scenario=label):
+                coord_dir = Path(tempfile.mkdtemp(prefix="jugg-e2e-worker-err-"))
+                self.addCleanup(lambda d=coord_dir: shutil.rmtree(str(d), ignore_errors=True))
+
+                class _StubProc:
+                    def __init__(self, rec_path: Path) -> None:
+                        self._rec_path = rec_path
+                        self._done = False
+
+                    def poll(self):
+                        return exit_code if self._done else None
+
+                    def wait(self, timeout=None) -> int:
+                        self._done = True
+                        if payload is not None:
+                            self._rec_path.write_text(payload, encoding="utf-8")
+                        return exit_code
+
+                def _fake_popen(cmd, cwd=None):
+                    rec_path = Path(cmd[cmd.index("--_records-json") + 1])
+                    return _StubProc(rec_path)
+
+                with mock.patch("tools.e2e.run_e2e.subprocess.Popen", side_effect=_fake_popen):
+                    records = run_e2e._run_stage_shards(stage, args, coord_dir)
+
+                err_records = [r for r in records if r.error_type == "WorkerProcessError"]
+                self.assertEqual(len(err_records), 1, f"records={records}")
+                self.assertEqual(err_records[0].outcome, "error")
+                self.assertEqual(err_records[0].name, "worker_7")
+                self.assertIn(expected_substr, err_records[0].message)
+
+    def test_resolve_rebuild_tasks_and_rebuild_artifacts(self) -> None:
+        both = (":cmd_line:installDist", ":cmd_line:standaloneBundle")
+        dist_only = (":cmd_line:installDist",)
+        cases = (
+            ("dist", "harness", dist_only),
+            ("dist", "2", dist_only),
+            ("dist", "3", dist_only),
+            ("dist", "1", both),
+            ("dist", "all", both),
+            ("bundle", "harness", both),
+            ("bundle", "1", both),
+            ("bundle", "2", both),
+            ("bundle", "3", both),
+            ("bundle", "all", both),
+        )
+        for mode, tier, expected in cases:
+            with self.subTest(mode=mode, tier=tier):
+                self.assertEqual(run_e2e.resolve_rebuild_tasks(mode, tier), expected)
+
+        fake_repo = Path("/fake/jugg/repo")
+        with mock.patch("tools.e2e.run_e2e.subprocess.run") as run_mock, \
+                mock.patch("sys.stdout", io.StringIO()):
+            run_e2e.rebuild_artifacts("dist", "1", fake_repo)
+            run_e2e.rebuild_artifacts("bundle", "2", fake_repo)
+            run_e2e.rebuild_artifacts("dist", "2", fake_repo)
+
+        self.assertEqual(run_mock.call_count, 3)
+        self.assertEqual(run_mock.call_args_list[0][0][0][1:], list(both))
+        self.assertEqual(run_mock.call_args_list[1][0][0][1:], list(both))
+        self.assertEqual(run_mock.call_args_list[2][0][0][1:], list(dist_only))
+
+    def test_comma_separated_suite_flag_parsing_matching_and_worker_forwarding(self) -> None:
+        self.assertEqual(
+            run_e2e.parse_suites(["test_settings, test_compile_and_cli", "test_settings", " , "]),
+            ["test_settings", "test_compile_and_cli"],
+        )
+
+        class _SettingsCase(unittest.TestCase):
+            def test_one(self) -> None:
+                pass
+
+        class _CompileCase(unittest.TestCase):
+            def test_two(self) -> None:
+                pass
+
+        class _OtherCase(unittest.TestCase):
+            def test_three(self) -> None:
+                pass
+
+        _SettingsCase.__module__ = "tools.e2e.suites.tier1_no_device.test_settings"
+        _CompileCase.__module__ = "tools.e2e.suites.tier1_no_device.test_compile_and_cli"
+        _OtherCase.__module__ = "tools.e2e.suites.tier1_no_device.test_daemon_lifecycle"
+
+        suite_args = ["test_settings, compile_and_cli.py"]
+        self.assertTrue(run_e2e._matches_suite(_SettingsCase("test_one"), suite_args))
+        self.assertTrue(run_e2e._matches_suite(_CompileCase("test_two"), suite_args))
+        self.assertFalse(run_e2e._matches_suite(_OtherCase("test_three"), suite_args))
+
+        parsed_args = run_e2e.build_arg_parser().parse_args([
+            "--tier", "1",
+            "--suite", "test_settings, test_compile_and_cli",
+            "--suite", "test_settings",
+        ])
+        shard = run_e2e.WorkerShardPlan(
+            worker_id=0,
+            lane=run_e2e.LANE_NO_DEVICE,
+            test_ids=("pkg.Suite.test_one",),
+        )
+        cmd = run_e2e._build_worker_command(
+            shard,
+            parsed_args,
+            Path("/tmp/ids.json"),
+            Path("/tmp/rec.json"),
+        )
+        suite_flags = [cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i] == "--suite"]
+        self.assertEqual(suite_flags, ["test_settings", "test_compile_and_cli"])
+
+    def test_main_installs_and_restores_sigterm_handler(self) -> None:
+        if not hasattr(signal, "SIGTERM"):
+            self.skipTest("SIGTERM not available on this platform")
+
+        with self.assertRaises(KeyboardInterrupt):
+            run_e2e._handle_sigterm(signal.SIGTERM, None)
+
+        original_handler = signal.getsignal(signal.SIGTERM)
+        observed_handlers: list[object] = []
+
+        def _fake_discover(**_kwargs):
+            observed_handlers.append(signal.getsignal(signal.SIGTERM))
+            return []
+
+        with mock.patch.object(run_e2e, "discover_tests", side_effect=_fake_discover), \
+                mock.patch("sys.stderr", io.StringIO()):
+            rc = run_e2e.main(["--tier", "harness"])
+
+        self.assertEqual(rc, 2)
+        self.assertEqual(observed_handlers, [run_e2e._handle_sigterm])
+        self.assertEqual(signal.getsignal(signal.SIGTERM), original_handler)
 
 
 class TestRealProcessStandaloneSmoke(E2eTestCase):

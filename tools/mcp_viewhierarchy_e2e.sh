@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# NOTE: Legacy IDE MCP manual debug script (probes an already-running IDE on ports 12320..12329).
+# For automated standalone CLI E2E testing, use `python3 tools/e2e/run_e2e.py` instead.
+#
 # MCP e2e verifier for ViewHierarchy Phase 3.
 # Coverage:
 # 1) initialize + notifications/initialized

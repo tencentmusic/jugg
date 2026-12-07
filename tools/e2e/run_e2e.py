@@ -12,15 +12,15 @@ import argparse
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 import json
-import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Iterable, Optional, Sequence
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -46,6 +46,40 @@ TIER_DIRECTORIES: dict[str, tuple[Path, ...]] = {
         REPO_ROOT / "tools" / "e2e" / "suites" / "tier3_extended",
     ),
 }
+
+LANE_NO_DEVICE = "no_device"
+LANE_SINGLE_DEVICE = "single_device"
+LANE_EXCLUSIVE_MULTI_DEVICE = "exclusive_multi_device"
+
+_NO_DEVICE_TIER3_MODULES: Tuple[str, ...] = (
+    "tier3_extended.test_fault_injection_and_idle",
+    "tier3_extended.test_hooks_and_remote",
+    "tier3_extended.test_kotlin_agp_versions",
+)
+_SINGLE_DEVICE_TIER3_MODULES: Tuple[str, ...] = (
+    "tier3_extended.test_special_fixtures",
+)
+_EXCLUSIVE_MULTI_DEVICE_MODULES: Tuple[str, ...] = (
+    "tier3_extended.test_multi_device",
+)
+
+
+@dataclass(frozen=True)
+class WorkerShardPlan:
+    """Assignment for one shard worker within an execution stage."""
+
+    worker_id: int
+    lane: str
+    test_ids: Tuple[str, ...]
+    serials: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ExecutionStagePlan:
+    """Sequential execution stage whose worker shards run concurrently."""
+
+    lane: str
+    shards: Tuple[WorkerShardPlan, ...]
 
 
 @dataclass
@@ -306,13 +340,13 @@ def _flatten_suite(suite: unittest.TestSuite) -> list[unittest.TestCase]:
 
 
 def _matches_suite(test: unittest.TestCase, suite_filters: Sequence[str]) -> bool:
-    if not suite_filters:
+    normalized = parse_suites(suite_filters)
+    if not normalized:
         return True
     module_name = test.__class__.__module__
     module_leaf = module_name.rsplit(".", 1)[-1]
     stripped_leaf = module_leaf[5:] if module_leaf.startswith("test_") else module_leaf
-    for raw in suite_filters:
-        token = raw.strip()
+    for token in normalized:
         if token.endswith(".py"):
             token = token[:-3]
         token_no_prefix = token[5:] if token.startswith("test_") else token
@@ -367,6 +401,19 @@ def discover_tests(
     return filtered
 
 
+def parse_suites(raw_suites: Optional[Sequence[str]]) -> list[str]:
+    """Parse repeatable and/or comma-separated --suite flags."""
+    if not raw_suites:
+        return []
+    result: list[str] = []
+    for entry in raw_suites:
+        for part in entry.split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned not in result:
+                result.append(cleaned)
+    return result
+
+
 def parse_serials(raw_serials: Optional[Sequence[str]]) -> list[str]:
     """Parse repeatable and/or comma-separated --serial flags."""
     if not raw_serials:
@@ -380,12 +427,26 @@ def parse_serials(raw_serials: Optional[Sequence[str]]) -> list[str]:
     return result
 
 
-def rebuild_artifacts(mode: str, repo_root: Path = REPO_ROOT) -> None:
-    """Build :cmd_line:installDist or :cmd_line:standaloneBundle before running tests."""
+def resolve_rebuild_tasks(mode: str, tier: str) -> Tuple[str, ...]:
+    """Return Gradle tasks required to rebuild standalone artifacts for ``mode`` and ``tier``."""
+    if mode == "bundle" or tier in ("1", "all"):
+        return (":cmd_line:installDist", ":cmd_line:standaloneBundle")
+    return (":cmd_line:installDist",)
+
+
+def rebuild_artifacts(
+    mode: str,
+    tier: str = "1",
+    repo_root: Path = REPO_ROOT,
+) -> None:
+    """Build required standalone Gradle tasks before running tests."""
     gradlew = repo_root / ("gradlew.bat" if sys.platform == "win32" else "gradlew")
-    task = ":cmd_line:installDist" if mode == "dist" else ":cmd_line:standaloneBundle"
-    print(f"[e2e] Rebuilding standalone artifacts via {gradlew.name} {task} ...", flush=True)
-    subprocess.run([str(gradlew), task], cwd=str(repo_root), check=True)
+    tasks = resolve_rebuild_tasks(mode, tier)
+    print(
+        f"[e2e] Rebuilding standalone artifacts via {gradlew.name} {' '.join(tasks)} ...",
+        flush=True,
+    )
+    subprocess.run([str(gradlew), *tasks], cwd=str(repo_root), check=True)
 
 
 def _run_in_process(
@@ -404,65 +465,241 @@ def _run_in_process(
     return result.records
 
 
-def _run_parallel_workers(
-    cases: Sequence[unittest.TestCase],
-    args: argparse.Namespace,
-) -> list[TestCaseRecord]:
-    # Group by test class so class-scoped Gradle baselines stay in one worker.
-    groups: dict[str, list[str]] = defaultdict(list)
+def _matches_module_prefix(name: str, prefix: str) -> bool:
+    return name == prefix or name.startswith(prefix + ".")
+
+
+def classify_test_lane(module_or_class_name: str) -> str:
+    """Classify a test module or class key into its device-concurrency lane.
+
+    Lanes:
+      - ``no_device``: freely parallelizable up to ``--workers N``.
+      - ``single_device``: parallelizable only across distinct ``--serial`` values
+        (max concurrency = ``max(1, len(serials))``), one disjoint serial per worker.
+      - ``exclusive_multi_device``: always runs alone in its own sequential stage.
+    """
+    name = module_or_class_name.strip()
+    if _matches_module_prefix(name, "tools.e2e.tests"):
+        return LANE_NO_DEVICE
+
+    rel = name
+    suite_prefix = "tools.e2e.suites."
+    if rel.startswith(suite_prefix):
+        rel = rel[len(suite_prefix):]
+
+    if _matches_module_prefix(rel, "tier1_no_device"):
+        return LANE_NO_DEVICE
+    if _matches_module_prefix(rel, "tier2_device_core"):
+        return LANE_SINGLE_DEVICE
+
+    for prefix in _EXCLUSIVE_MULTI_DEVICE_MODULES:
+        if _matches_module_prefix(rel, prefix):
+            return LANE_EXCLUSIVE_MULTI_DEVICE
+    for prefix in _NO_DEVICE_TIER3_MODULES:
+        if _matches_module_prefix(rel, prefix):
+            return LANE_NO_DEVICE
+    for prefix in _SINGLE_DEVICE_TIER3_MODULES:
+        if _matches_module_prefix(rel, prefix):
+            return LANE_SINGLE_DEVICE
+
+    # Default conservatively to single_device so unclassified suites never share a device concurrently.
+    return LANE_SINGLE_DEVICE
+
+
+def group_cases_by_class(cases: Sequence[unittest.TestCase]) -> Dict[str, List[str]]:
+    """Group TestCase IDs by fully-qualified class name so class-scoped baselines stay together."""
+    groups: Dict[str, List[str]] = defaultdict(list)
     for case in cases:
         class_key = f"{case.__class__.__module__}.{case.__class__.__qualname__}"
         groups[class_key].append(case.id())
+    return dict(groups)
 
-    worker_count = min(args.workers, len(groups))
-    buckets: list[list[str]] = [[] for _ in range(worker_count)]
-    sorted_groups = sorted(groups.values(), key=len, reverse=True)
-    for group_ids in sorted_groups:
-        smallest_bucket = min(buckets, key=len)
-        smallest_bucket.extend(group_ids)
 
-    coord_dir = Path(tempfile.mkdtemp(prefix="jugg-e2e-shards-"))
-    procs: list[tuple[int, subprocess.Popen, Path]] = []
+def _pack_groups_into_buckets(
+    groups: Sequence[Tuple[str, Sequence[str]]],
+    bucket_count: int,
+) -> List[List[str]]:
+    """Greedy LPT bin-packing keeping each test class intact in a single worker bucket."""
+    if bucket_count < 1 or not groups:
+        return []
+    buckets: List[List[str]] = [[] for _ in range(bucket_count)]
+    ordered = sorted(groups, key=lambda item: (-len(item[1]), item[0]))
+    for _, test_ids in ordered:
+        smallest = min(buckets, key=len)
+        smallest.extend(test_ids)
+    return [bucket for bucket in buckets if bucket]
+
+
+def plan_execution_stages(
+    class_groups: Mapping[str, Sequence[str]],
+    *,
+    workers: int,
+    serials: Sequence[str] = (),
+) -> List[ExecutionStagePlan]:
+    """Plan device-pool-aware sequential stages and per-stage parallel worker shards.
+
+    Scheduling rules:
+      1. ``no_device`` classes shard freely up to ``min(workers, len(groups))``.
+      2. ``single_device`` classes shard up to ``min(workers, max(1, len(serials)), len(groups))``;
+         when serials are supplied, each worker gets one disjoint ``--serial``.
+      3. ``exclusive_multi_device`` classes always run in a final exclusive single-worker stage
+         receiving all configured ``serials``.
+    """
+    if workers < 1:
+        raise ValueError(f"workers must be >= 1, got {workers}")
+
+    unique_serials = parse_serials(serials)
+
+    by_lane: Dict[str, List[Tuple[str, List[str]]]] = {
+        LANE_NO_DEVICE: [],
+        LANE_SINGLE_DEVICE: [],
+        LANE_EXCLUSIVE_MULTI_DEVICE: [],
+    }
+    for class_key, raw_ids in class_groups.items():
+        ids = list(raw_ids)
+        if not ids:
+            continue
+        lane = classify_test_lane(class_key)
+        by_lane[lane].append((class_key, ids))
+
+    stages: List[ExecutionStagePlan] = []
+    next_worker_id = 0
+
+    no_device_groups = by_lane[LANE_NO_DEVICE]
+    if no_device_groups:
+        shard_count = min(workers, len(no_device_groups))
+        buckets = _pack_groups_into_buckets(no_device_groups, shard_count)
+        shards: List[WorkerShardPlan] = []
+        for bucket in buckets:
+            shards.append(WorkerShardPlan(
+                worker_id=next_worker_id,
+                lane=LANE_NO_DEVICE,
+                test_ids=tuple(bucket),
+                serials=(),
+            ))
+            next_worker_id += 1
+        stages.append(ExecutionStagePlan(lane=LANE_NO_DEVICE, shards=tuple(shards)))
+
+    single_device_groups = by_lane[LANE_SINGLE_DEVICE]
+    if single_device_groups:
+        max_device_workers = max(1, len(unique_serials))
+        shard_count = min(workers, max_device_workers, len(single_device_groups))
+        buckets = _pack_groups_into_buckets(single_device_groups, shard_count)
+        shards = []
+        for idx, bucket in enumerate(buckets):
+            assigned_serials = (unique_serials[idx],) if unique_serials else ()
+            shards.append(WorkerShardPlan(
+                worker_id=next_worker_id,
+                lane=LANE_SINGLE_DEVICE,
+                test_ids=tuple(bucket),
+                serials=assigned_serials,
+            ))
+            next_worker_id += 1
+        stages.append(ExecutionStagePlan(lane=LANE_SINGLE_DEVICE, shards=tuple(shards)))
+
+    exclusive_groups = by_lane[LANE_EXCLUSIVE_MULTI_DEVICE]
+    if exclusive_groups:
+        exclusive_ids: List[str] = []
+        for _, ids in sorted(exclusive_groups, key=lambda item: item[0]):
+            exclusive_ids.extend(ids)
+        shard = WorkerShardPlan(
+            worker_id=next_worker_id,
+            lane=LANE_EXCLUSIVE_MULTI_DEVICE,
+            test_ids=tuple(exclusive_ids),
+            serials=tuple(unique_serials),
+        )
+        next_worker_id += 1
+        stages.append(ExecutionStagePlan(lane=LANE_EXCLUSIVE_MULTI_DEVICE, shards=(shard,)))
+
+    return stages
+
+
+def _build_worker_command(
+    shard: WorkerShardPlan,
+    args: argparse.Namespace,
+    ids_file: Path,
+    records_file: Path,
+) -> List[str]:
+    """Build the child subprocess command for one planned worker shard."""
+    cmd: List[str] = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--tier", args.tier,
+        "--mode", args.mode,
+        "--workers", "1",
+        "--artifacts-dir", str(args.artifacts_dir),
+        "--_worker-id", str(shard.worker_id),
+        "--_test-ids-file", str(ids_file),
+        "--_records-json", str(records_file),
+    ]
+    for suite_name in parse_suites(args.suite):
+        cmd.extend(["--suite", suite_name])
+    if args.filter:
+        cmd.extend(["--filter", args.filter])
+    for serial in shard.serials:
+        cmd.extend(["--serial", serial])
+    if args.keep_artifacts:
+        cmd.append("--keep-artifacts")
+    if args.verbose:
+        cmd.append("--verbose")
+    return cmd
+
+
+def _terminate_procs(procs: Sequence[Tuple[int, subprocess.Popen, Path]]) -> None:
+    for _, proc, _ in procs:
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    deadline = time.monotonic() + 12.0
+    for _, proc, _ in procs:
+        if proc.poll() is None:
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    pass
+
+
+def _run_stage_shards(
+    stage: ExecutionStagePlan,
+    args: argparse.Namespace,
+    coord_dir: Path,
+) -> List[TestCaseRecord]:
+    procs: List[Tuple[int, subprocess.Popen, Path]] = []
+    assigned_counts: Dict[int, int] = {}
     try:
-        for worker_idx, test_ids in enumerate(buckets):
-            if not test_ids:
+        for shard in stage.shards:
+            if not shard.test_ids:
                 continue
-            ids_file = coord_dir / f"worker_{worker_idx}_ids.json"
-            records_file = coord_dir / f"worker_{worker_idx}_records.json"
-            ids_file.write_text(json.dumps(test_ids), encoding="utf-8")
+            ids_file = coord_dir / f"worker_{shard.worker_id}_ids.json"
+            records_file = coord_dir / f"worker_{shard.worker_id}_records.json"
+            ids_file.write_text(json.dumps(list(shard.test_ids)), encoding="utf-8")
 
-            cmd = [
-                sys.executable,
-                str(Path(__file__).resolve()),
-                "--tier", args.tier,
-                "--mode", args.mode,
-                "--workers", "1",
-                "--artifacts-dir", str(args.artifacts_dir),
-                "--_worker-id", str(worker_idx),
-                "--_test-ids-file", str(ids_file),
-                "--_records-json", str(records_file),
-            ]
-            for suite_name in args.suite or ():
-                cmd.extend(["--suite", suite_name])
-            if args.filter:
-                cmd.extend(["--filter", args.filter])
-            for serial in args.serial or ():
-                cmd.extend(["--serial", serial])
-            if args.keep_artifacts:
-                cmd.append("--keep-artifacts")
-            if args.verbose:
-                cmd.append("--verbose")
-
+            cmd = _build_worker_command(shard, args, ids_file, records_file)
             proc = subprocess.Popen(cmd, cwd=str(REPO_ROOT))
-            procs.append((worker_idx, proc, records_file))
+            procs.append((shard.worker_id, proc, records_file))
+            assigned_counts[shard.worker_id] = len(shard.test_ids)
 
-        merged_records: list[TestCaseRecord] = []
+        stage_records: List[TestCaseRecord] = []
         for worker_idx, proc, records_file in procs:
             rc = proc.wait()
-            worker_records: list[TestCaseRecord] = []
-            if records_file.is_file():
+            assigned_count = assigned_counts.get(worker_idx, 0)
+            worker_records: List[TestCaseRecord] = []
+            records_file_exists = records_file.is_file()
+            if records_file_exists:
                 try:
                     raw = json.loads(records_file.read_text(encoding="utf-8"))
+                    if not isinstance(raw, list):
+                        raise TypeError(f"Expected JSON list, got {type(raw).__name__}")
                     for item in raw:
                         worker_records.append(TestCaseRecord(**item))
                 except (OSError, ValueError, TypeError) as exc:
@@ -475,13 +712,13 @@ def _run_parallel_workers(
                         message=f"Worker {worker_idx} produced unreadable records: {exc}",
                         error_type="WorkerProcessError",
                     ))
-                merged_records.extend(worker_records)
+                stage_records.extend(worker_records)
             if rc != 0:
                 has_recorded_failure = any(
                     r.outcome in ("failure", "error") for r in worker_records
                 )
                 if not has_recorded_failure:
-                    merged_records.append(TestCaseRecord(
+                    stage_records.append(TestCaseRecord(
                         classname="tools.e2e.run_e2e",
                         name=f"worker_{worker_idx}",
                         test_id=f"tools.e2e.run_e2e.worker_{worker_idx}",
@@ -497,28 +734,77 @@ def _run_parallel_workers(
                         ),
                         error_type="WorkerProcessError",
                     ))
+            elif assigned_count > 0 and not worker_records:
+                reason = (
+                    "produced 0 test records"
+                    if records_file_exists
+                    else "without producing records"
+                )
+                stage_records.append(TestCaseRecord(
+                    classname="tools.e2e.run_e2e",
+                    name=f"worker_{worker_idx}",
+                    test_id=f"tools.e2e.run_e2e.worker_{worker_idx}",
+                    duration_s=0.0,
+                    outcome="error",
+                    message=(
+                        f"Worker {worker_idx} exited with code 0 {reason} "
+                        f"despite {assigned_count} assigned test(s)"
+                    ),
+                    error_type="WorkerProcessError",
+                ))
+        return stage_records
+    finally:
+        _terminate_procs(procs)
+
+
+def _run_execution_stages(
+    stages: Sequence[ExecutionStagePlan],
+    args: argparse.Namespace,
+) -> List[TestCaseRecord]:
+    coord_dir = Path(tempfile.mkdtemp(prefix="jugg-e2e-shards-"))
+    merged_records: List[TestCaseRecord] = []
+    try:
+        total_stages = len(stages)
+        for stage_idx, stage in enumerate(stages, start=1):
+            total_tests = sum(len(s.test_ids) for s in stage.shards)
+            serial_desc = ""
+            assigned = [",".join(s.serials) for s in stage.shards if s.serials]
+            if assigned:
+                serial_desc = f" serials=[{'; '.join(assigned)}]"
+            print(
+                f"[e2e] Stage {stage_idx}/{total_stages} ({stage.lane}): "
+                f"{len(stage.shards)} worker(s), {total_tests} test(s){serial_desc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            merged_records.extend(_run_stage_shards(stage, args, coord_dir))
         return merged_records
     finally:
-        for _, proc, _ in procs:
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-        for _, proc, _ in procs:
-            if proc.poll() is None:
-                try:
-                    proc.wait(timeout=5.0)
-                except subprocess.TimeoutExpired:
-                    try:
-                        proc.kill()
-                    except OSError:
-                        pass
-                    try:
-                        proc.wait(timeout=5.0)
-                    except subprocess.TimeoutExpired:
-                        pass
         shutil.rmtree(str(coord_dir), ignore_errors=True)
+
+
+def _print_test_plan(
+    stages: Sequence[ExecutionStagePlan],
+    *,
+    total_cases: int,
+    tier: str,
+) -> None:
+    """Print planned execution stages/lanes and matched test IDs to stdout."""
+    total_stages = len(stages)
+    for stage_idx, stage in enumerate(stages, start=1):
+        stage_tests = sum(len(shard.test_ids) for shard in stage.shards)
+        serial_desc = ""
+        assigned = [",".join(shard.serials) for shard in stage.shards if shard.serials]
+        if assigned:
+            serial_desc = f" serials=[{'; '.join(assigned)}]"
+        print(
+            f"[Stage {stage_idx}/{total_stages}] lane={stage.lane} "
+            f"workers={len(stage.shards)} tests={stage_tests}{serial_desc}"
+        )
+        for shard in stage.shards:
+            for test_id in shard.test_ids:
+                print(f"  {test_id}")
+    print(f"Total: {total_cases} test(s) across {total_stages} stage(s) (tier={tier})")
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -535,7 +821,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--suite",
         action="append",
         default=[],
-        help="Restrict to matching suite module name(s); repeatable.",
+        help="Restrict to matching suite module name(s), comma-separated or repeatable.",
     )
     parser.add_argument(
         "--filter",
@@ -551,7 +837,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--rebuild",
         action="store_true",
-        help="Rebuild :cmd_line:installDist (dist) or :cmd_line:standaloneBundle (bundle) first.",
+        help=(
+            "Rebuild :cmd_line:installDist (and :cmd_line:standaloneBundle when "
+            "--mode=bundle or --tier is 1/all) first."
+        ),
     )
     parser.add_argument(
         "--workers",
@@ -581,6 +870,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Preserve worker/workspace directories and collect artifacts even on passing tests.",
     )
     parser.add_argument(
+        "--list",
+        action="store_true",
+        help="List matched suites and test IDs without running them.",
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -593,77 +887,115 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _handle_sigterm(signum: int, _frame: object) -> None:
+    raise KeyboardInterrupt(f"Received signal {signum}")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = build_arg_parser()
-    args = parser.parse_args(argv)
-    if args.workers < 1:
-        print("ERROR: --workers must be >= 1", file=sys.stderr)
-        return 2
+    prev_sigterm = None
+    if hasattr(signal, "SIGTERM"):
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+        except ValueError:
+            prev_sigterm = None
+    try:
+        parser = build_arg_parser()
+        args = parser.parse_args(argv)
+        if args.workers < 1:
+            print("ERROR: --workers must be >= 1", file=sys.stderr)
+            return 2
 
-    if args.rebuild:
-        rebuild_artifacts(args.mode, REPO_ROOT)
+        suites = parse_suites(args.suite)
+        args.suite = suites
+        serials = parse_serials(args.serial)
 
-    serials = parse_serials(args.serial)
-    ctx = E2eRuntimeContext(
-        repo_root=REPO_ROOT,
-        mode=args.mode,
-        dist_launcher=default_dist_launcher(REPO_ROOT),
-        bundle_zip=find_latest_bundle_zip(REPO_ROOT),
-        serials=serials,
-        artifacts_dir=Path(args.artifacts_dir),
-        keep_artifacts=args.keep_artifacts,
-        verbose=args.verbose,
-        worker_id=args._worker_id,
-    )
-    set_runtime_context(ctx)
+        allowed_ids: Optional[set[str]] = None
+        if args._test_ids_file:
+            allowed_ids = set(json.loads(Path(args._test_ids_file).read_text(encoding="utf-8")))
 
-    allowed_ids: Optional[set[str]] = None
-    if args._test_ids_file:
-        allowed_ids = set(json.loads(Path(args._test_ids_file).read_text(encoding="utf-8")))
-
-    cases = discover_tests(
-        tier=args.tier,
-        suites=args.suite,
-        filter_pattern=args.filter,
-        allowed_test_ids=allowed_ids,
-    )
-    if not cases:
-        print(
-            f"ERROR: 0 tests matched (tier={args.tier}, suite={args.suite}, filter={args.filter!r}).",
-            file=sys.stderr,
+        cases = discover_tests(
+            tier=args.tier,
+            suites=suites,
+            filter_pattern=args.filter,
+            allowed_test_ids=allowed_ids,
         )
-        return 2
+        if not cases:
+            print(
+                f"ERROR: 0 tests matched (tier={args.tier}, suite={suites}, filter={args.filter!r}).",
+                file=sys.stderr,
+            )
+            return 2
 
-    if args.workers > 1 and len(cases) > 1:
-        records = _run_parallel_workers(cases, args)
-    else:
-        records = _run_in_process(cases, verbose=args.verbose)
+        if args.list:
+            stages = plan_execution_stages(
+                group_cases_by_class(cases),
+                workers=args.workers,
+                serials=serials,
+            )
+            _print_test_plan(stages, total_cases=len(cases), tier=args.tier)
+            return 0
 
-    if args._records_json:
-        out_records = Path(args._records_json)
-        out_records.parent.mkdir(parents=True, exist_ok=True)
-        out_records.write_text(
-            json.dumps([asdict(r) for r in records]),
-            encoding="utf-8",
+        if args.rebuild:
+            rebuild_artifacts(args.mode, args.tier, REPO_ROOT)
+
+        ctx = E2eRuntimeContext(
+            repo_root=REPO_ROOT,
+            mode=args.mode,
+            dist_launcher=default_dist_launcher(REPO_ROOT),
+            bundle_zip=find_latest_bundle_zip(REPO_ROOT),
+            serials=serials,
+            artifacts_dir=Path(args.artifacts_dir),
+            keep_artifacts=args.keep_artifacts,
+            verbose=args.verbose,
+            worker_id=args._worker_id,
         )
+        set_runtime_context(ctx)
 
-    if args.junit_xml:
-        write_junit_xml(Path(args.junit_xml), records, suite_name=f"jugg-e2e-{args.tier}")
+        if args._test_ids_file or args.workers == 1 or len(cases) <= 1:
+            records = _run_in_process(cases, verbose=args.verbose)
+        else:
+            stages = plan_execution_stages(
+                group_cases_by_class(cases),
+                workers=args.workers,
+                serials=serials,
+            )
+            if len(stages) == 1 and len(stages[0].shards) == 1:
+                ctx.serials = list(stages[0].shards[0].serials)
+                records = _run_in_process(cases, verbose=args.verbose)
+            else:
+                records = _run_execution_stages(stages, args)
 
-    failures = sum(1 for r in records if r.outcome == "failure")
-    errors = sum(1 for r in records if r.outcome == "error")
-    skipped = sum(1 for r in records if r.outcome == "skipped")
-    passed = sum(1 for r in records if r.outcome == "passed")
-    total_time = sum(r.duration_s for r in records)
+        if args._records_json:
+            out_records = Path(args._records_json)
+            out_records.parent.mkdir(parents=True, exist_ok=True)
+            out_records.write_text(
+                json.dumps([asdict(r) for r in records]),
+                encoding="utf-8",
+            )
 
-    if not args._records_json:
-        print(
-            f"[e2e] Summary: total={len(records)} passed={passed} "
-            f"failures={failures} errors={errors} skipped={skipped} time={total_time:.2f}s",
-            file=sys.stderr,
-        )
+        if args.junit_xml:
+            write_junit_xml(Path(args.junit_xml), records, suite_name=f"jugg-e2e-{args.tier}")
 
-    return 0 if (len(records) > 0 and failures == 0 and errors == 0) else 1
+        failures = sum(1 for r in records if r.outcome == "failure")
+        errors = sum(1 for r in records if r.outcome == "error")
+        skipped = sum(1 for r in records if r.outcome == "skipped")
+        passed = sum(1 for r in records if r.outcome == "passed")
+        total_time = sum(r.duration_s for r in records)
+
+        if not args._records_json:
+            print(
+                f"[e2e] Summary: total={len(records)} passed={passed} "
+                f"failures={failures} errors={errors} skipped={skipped} time={total_time:.2f}s",
+                file=sys.stderr,
+            )
+
+        return 0 if (len(records) > 0 and failures == 0 and errors == 0) else 1
+    finally:
+        if prev_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except ValueError:
+                pass
 
 
 if __name__ == "__main__":

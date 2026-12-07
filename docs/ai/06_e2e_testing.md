@@ -1,6 +1,6 @@
 # E2E Testing Architecture and Isolation
 
-> Last verified: 2026-12-06
+> Last verified: 2026-12-07
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Purpose and Testing Division
@@ -24,12 +24,13 @@ This document defines the architecture, isolation contracts, and operating workf
 | `JuggGlobalPathManager` | `main/.../project/runtime/JuggGlobalPathManager.kt` | Resolves JVM `rootDir` and `processLeaseDir` with property/env precedence |
 | `JuggProcessLease` | `main/.../project/runtime/JuggProcessLease.kt` | Per-process `.lock` leases and cross-platform `stopStandaloneProcesses()` discovery |
 | `McpLocalServer` | `main/.../ai/mcp/McpLocalServer.kt` | Loopback MCP HTTP server (`/jugg-mcp`); binds first free port in configured `jugg.mcp.port.range` / `JUGG_MCP_PORT_RANGE` |
-| `JuggDaemon` | `cmd_line/.../cmdline/standalone/JuggDaemon.kt` | Direct standalone daemon entry (`:cmd_line:installDist`); supports `--project-dir` and `--stop-all` |
+| `JuggDaemon` | `cmd_line/.../cmdline/standalone/JuggDaemon.kt` | Direct standalone daemon entry (`:cmd_line:installDist`); supports `--project-dir`, `--stop-all`, and configurable idle shutdown (`JUGG_DAEMON_IDLE_TIMEOUT_MS` / `JUGG_DAEMON_IDLE_RECHECK_MS`) |
 | `StandaloneRuntimeInstaller`, `StandaloneBootstrap` | `cmd_line/.../cmdline/standalone/StandaloneRuntimeInstaller.kt`, `cmd_line/standalone_bootstrap/.../StandaloneBootstrap.java` | Generates production launcher honoring `JUGG_ROOT_DIR`, installs content-addressed bundle, handles `--stop-all` / `--verify` |
+| `run_e2e.py`, `tools/e2e/harness/` | `tools/e2e/run_e2e.py`, `tools/e2e/harness/{context,worker,workspace,jugg_client,device,mock_server}.py` | Python 3.7+ stdlib standalone E2E runner, device-pool-aware lane sharding, JUnit XML merging, isolated workers, ADB/AVD orchestration, and local mock report server |
 | `IdeE2eServer` | `idea/.../ide/e2e/IdeE2eServer.kt` | Opt-in loopback HTTP server (`POST /invoke`) registered/unregistered by `JuggManager` |
 | `CommonConfirmDialog` | `idea/.../ide/ui/CommonConfirmDialog.kt` | Consumes one-shot `IdeE2eServer.consumeDialogResult()` to short-circuit confirmation modals |
 
-Test owners: `docs/skills/jugg-android-dev-loop/tests/test_cli_config.py`, `JuggGlobalPathManagerTest`, `JuggProcessLeaseTest`, `McpLocalServerTest`, `JuggDaemonStopAllTest`, `StandaloneBootstrapTest`, `StandaloneRuntimeInstallerTest`, `IdeE2eServerTest`.
+Test owners: `docs/skills/jugg-android-dev-loop/tests/test_cli_config.py`, `tools/e2e/tests/test_harness.py`, `JuggGlobalPathManagerTest`, `JuggProcessLeaseTest`, `McpLocalServerTest`, `JuggDaemonStopAllTest`, `StandaloneBootstrapTest`, `StandaloneRuntimeInstallerTest`, `IdeE2eServerTest`.
 
 ## 3. CLI Isolated E2E (`--config` / `JUGG_CONFIG`)
 
@@ -70,6 +71,32 @@ jugg.py --config worker.json <subcommand>
 - **Worker sharding**: assign each parallel worker a disjoint `juggRootDir` and disjoint `portRange` (e.g., `13320-13329`, `13330-13339`) in its own `--config` file. For device-bound tests, assign one emulator/device per worker via `--serial <adbSerial>` (or per-worker `ANDROID_SERIAL`).
 - **Change detection in temporary directories**: Standalone uses `WatchServiceFileChangeMonitor` (200 ms debounce) plus `GitFileChangesDetector` when `.git` is present. Plain copied directories without `.git` have no Git fallback across daemon restarts—ensure the daemon is running and initialized before mutating files, or initialize a local git repo / worktree for deterministic reconciliation.
 - **Teardown**: always execute `jugg --config <worker.json> stop` after each worker finishes so isolated daemons exit cleanly without affecting the user's daily IDE or `~/.jugg` daemon.
+
+### 3.4 Standalone CLI E2E Suite (`tools/e2e/`)
+
+`tools/e2e/run_e2e.py` is the Python 3.7+ stdlib runner for standalone E2E suites (`tools/e2e/suites/`) and harness self-tests (`tools/e2e/tests/`).
+
+| Tier (`--tier`) | Directory | Scope |
+|---|---|---|
+| `harness` | `tools/e2e/tests/` | Unit tests for port allocation, run config, workspace restore, device parsers, mock server, lane sharding, and real-process isolation smoke |
+| `1` | `tools/e2e/suites/tier1_no_device/` | Bundle install/verify, daemon lifecycle and routing, settings matrix, file-change detection, compile/CLI contracts (no emulator required) |
+| `2` | `tools/e2e/suites/tier2_device_core/` | Single-device baseline and incremental deploy, UI/log commands, instrumentation, release/minify, custom signing script, and `report` |
+| `3` | `tools/e2e/suites/tier3_extended/` | Special fixtures (Unicode path, product flavors, native SO), multi-device serial routing, Kotlin/AGP version matrix, agent hooks, remote compile, fault injection and idle timeout |
+| `all` | `tier1` + `tier2` + `tier3` | Full standalone E2E suite scheduled in sequential lane stages |
+
+**Device-pool-aware lane sharding & discovery**: pass `--list` to inspect planned stages/lanes and matched test IDs with zero rebuild, daemon, or device side effects. When `--workers N` (`N > 1`) is passed, `run_e2e.py` keeps each test class intact in one worker (preserving class-scoped Gradle baselines) and schedules three sequential lanes, merging all worker results into one JUnit XML report:
+- `no_device` (`tools.e2e.tests.*`, `tier1_no_device.*`, `tier3_extended.test_fault_injection_and_idle`, `tier3_extended.test_hooks_and_remote`, `tier3_extended.test_kotlin_agp_versions`): shards freely up to `min(workers, classCount)`.
+- `single_device` (`tier2_device_core.*`, `tier3_extended.test_special_fixtures`): caps concurrency at `min(workers, max(1, len(serials)), classCount)` and assigns each parallel worker a single disjoint `--serial` so two workers never collide on one emulator.
+- `exclusive_multi_device` (`tier3_extended.test_multi_device`): always runs alone in a final sequential stage receiving all configured `--serial` values.
+
+**Daemon idle timeout hooks & optional demo fixtures**:
+- `JuggDaemon` honors `jugg.daemon.idle.timeout.ms` / `JUGG_DAEMON_IDLE_TIMEOUT_MS` and `jugg.daemon.idle.recheck.ms` / `JUGG_DAEMON_IDLE_RECHECK_MS` (positive integer milliseconds; JVM property takes precedence over env var) so idle auto-shutdown can be exercised in seconds without changing the 4-hour default.
+- `android_demo_project/app/build.gradle` gates Tier 3 fixtures behind opt-in Gradle properties: `-PjuggFlavorFixture` (`free`/`pro` flavors under `tier` dimension) and `-PjuggNativeFixture` (CMake native SO under `src/nativeFixture/cpp/`, auto-selecting the highest installed NDK/CMake or honoring `-PjuggNdkVersion` / `-PjuggCmakeVersion`).
+
+**Gradle forwarding tasks & CI**:
+- `cmd_line/build.gradle` registers independent `verification` tasks `:cmd_line:e2eHarness`, `:cmd_line:e2eTier1`, `:cmd_line:e2eTier2`, `:cmd_line:e2eTier3`, and `:cmd_line:e2eAll` (intentionally decoupled from `:cmd_line:test` and `check`). `e2eHarness`/`e2eTier2`/`e2eTier3` depend on `:cmd_line:installDist`; `e2eTier1`/`e2eAll` (and any task with `-Pe2eMode=bundle`) also depend on `:cmd_line:standaloneBundle`.
+- Supported forwarding properties: `-Pe2ePython`, `-Pe2eWorkers`, `-Pe2eSerial`, `-Pe2eFilter`, `-Pe2eSuite`, `-Pe2eMode`, `-Pe2eJunitXml` (defaults to `cmd_line/build/test-results/e2e/<taskName>.xml`), and `-Pe2eVerbose`.
+- `.github/workflows/e2e-standalone.yml` runs `harness` + Tier 1 on relevant PRs, Tier 1 + emulator-backed Tier 2 on nightly schedule, and arbitrary tiers via `workflow_dispatch`, uploading JUnit XML always and failure artifacts on failure.
 
 ## 4. IDE Lightweight E2E (`IdeE2eServer`)
 
