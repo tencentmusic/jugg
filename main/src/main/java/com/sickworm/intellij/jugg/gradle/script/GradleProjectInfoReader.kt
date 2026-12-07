@@ -200,18 +200,7 @@ class GradleProjectInfoReader(
                 val assetDirs = mutableSetOf<File>()
                 var manifestFile: File? = null
 
-                val sourceSetsList = mutableListOf<Reflector>()
-                androidExt["sourceSets"]?.let { sourceSets ->
-                    // com.android.build.gradle.api.AndroidSourceSet
-                    val mainSourceSet = sourceSets.invoke("findByName", "main")
-                    if (mainSourceSet != null) {
-                        sourceSetsList.add(mainSourceSet)
-                    }
-                    val variantSourceSet = sourceSets.invoke("findByName", moduleInfo.buildVariant)
-                    if (variantSourceSet != null) {
-                        sourceSetsList.add(variantSourceSet)
-                    }
-                }
+                val sourceSetsList = resolveActiveSourceSets(androidExt, moduleInfo)
 
                 @Suppress("UNCHECKED_CAST")
                 sourceSetsList.forEach { sourceSets ->
@@ -779,6 +768,118 @@ class GradleProjectInfoReader(
                 buildDirRelativePath = project.layout.buildDirectory.get().asFile.relativeTo(ideProjectDir).path
             ),
         )
+    }
+
+    /**
+     * Collects all active AndroidSourceSets for [moduleInfo.buildVariant] in overlay order
+     * (main, buildType, product flavors, combined flavors, and variant).
+     */
+    private fun resolveActiveSourceSets(androidExt: Reflector, moduleInfo: ModuleInfo): List<Reflector> {
+        val sourceSets = androidExt["sourceSets"] ?: return emptyList()
+        val result = mutableListOf<Reflector>()
+        val seenNames = linkedSetOf<String>()
+
+        fun addByName(name: String?) {
+            if (name.isNullOrEmpty() || !seenNames.add(name)) {
+                return
+            }
+            val found = sourceSets.invoke("findByName", name)
+            if (found != null) {
+                result.add(found)
+            }
+        }
+
+        addByName("main")
+
+        val variantsKey = if (moduleInfo.moduleType == ModuleInfo.Type.Application ||
+            moduleInfo.moduleType == ModuleInfo.Type.DynamicFeature
+        ) {
+            "applicationVariants"
+        } else {
+            "libraryVariants"
+        }
+        val matchedVariant = (androidExt[variantsKey]?.value as? Collection<*>)
+            ?.map { reflector(it) }
+            ?.firstOrNull { it["name"]?.valueString == moduleInfo.buildVariant }
+
+        var addedFromVariant = false
+        if (matchedVariant != null) {
+            val variantSourceSets = matchedVariant["sourceSets"]?.value as? Collection<*>
+            if (variantSourceSets != null && variantSourceSets.isNotEmpty()) {
+                variantSourceSets.forEach { provider ->
+                    addByName(reflector(provider)["name"]?.valueString)
+                }
+                addedFromVariant = true
+            } else {
+                val buildTypeName = matchedVariant["buildType"]["name"]?.valueString
+                if (!buildTypeName.isNullOrEmpty()) {
+                    addByName(buildTypeName)
+                    addedFromVariant = true
+                }
+                val flavorList = matchedVariant["productFlavors"]?.value as? Collection<*>
+                if (flavorList != null && flavorList.isNotEmpty()) {
+                    flavorList.forEach { flavor ->
+                        addByName(reflector(flavor)["name"]?.valueString)
+                    }
+                    addedFromVariant = true
+                }
+            }
+        }
+
+        if (!addedFromVariant) {
+            val buildTypeNames = (androidExt["buildTypes"]?.value as? Collection<*>)
+                ?.mapNotNull { reflector(it)["name"]?.valueString }
+                .orEmpty()
+            val flavorNames = (androidExt["productFlavors"]?.value as? Collection<*>)
+                ?.mapNotNull { reflector(it)["name"]?.valueString }
+                .orEmpty()
+            val matchedBuildType = buildTypeNames
+                .filter { bt ->
+                    moduleInfo.buildVariant == bt || moduleInfo.buildVariant.endsWith(bt.camelCompat)
+                }
+                .maxByOrNull { it.length }
+            if (matchedBuildType != null) {
+                addByName(matchedBuildType)
+                if (moduleInfo.buildVariant != matchedBuildType) {
+                    val flavorPrefix = moduleInfo.buildVariant.removeSuffix(matchedBuildType.camelCompat)
+                    matchFlavorSourceSetNames(flavorPrefix, flavorNames, isFirst = true).forEach {
+                        addByName(it)
+                    }
+                    addByName(flavorPrefix)
+                }
+            }
+        }
+
+        addByName(moduleInfo.buildVariant)
+        return result
+    }
+
+    private fun matchFlavorSourceSetNames(
+        remaining: String,
+        flavorNames: List<String>,
+        isFirst: Boolean
+    ): List<String> {
+        if (remaining.isEmpty()) {
+            return emptyList()
+        }
+        val candidates = flavorNames.sortedByDescending { it.length }
+        for (flavor in candidates) {
+            val token = if (isFirst) flavor else flavor.camelCompat
+            if (remaining == token) {
+                return listOf(flavor)
+            }
+            if (remaining.startsWith(token)) {
+                val tail = matchFlavorSourceSetNames(
+                    remaining.substring(token.length),
+                    flavorNames.filter { it != flavor },
+                    isFirst = false
+                )
+                if (tail.isNotEmpty()) {
+                    return listOf(flavor) + tail
+                }
+            }
+        }
+        return emptyList()
     }
 
     private fun readSigningConfigs(androidExt: Reflector): List<SigningConfig> {
