@@ -113,6 +113,80 @@ android {
         sourceSets.debug.java.srcDir 'src/hilt/java'
         sourceSets.debug.manifest.srcFile 'src/hilt/AndroidManifest.xml'
     }
+    if (project.hasProperty('juggFlavorFixture')) {
+        flavorDimensions "tier"
+        productFlavors {
+            free {
+                dimension "tier"
+            }
+            pro {
+                dimension "tier"
+                minSdkVersion 23
+            }
+        }
+    }
+    if (project.hasProperty('juggNativeFixture')) {
+        def parseVersionTuple = { String rawName ->
+            def matcher = (rawName =~ /^(\d+(?:\.\d+)*)/)
+            if (!matcher.find()) {
+                return null
+            }
+            return matcher.group(1).tokenize('.').collect { it.toInteger() }
+        }
+        def compareVersionTuples = { List<Integer> a, List<Integer> b ->
+            int maxLen = Math.max(a.size(), b.size())
+            for (int i = 0; i < maxLen; i++) {
+                int va = i < a.size() ? a[i] : 0
+                int vb = i < b.size() ? b[i] : 0
+                if (va != vb) {
+                    return va <=> vb
+                }
+            }
+            return 0
+        }
+        def resolvedNdkVersion = project.findProperty('juggNdkVersion')?.toString()?.trim()
+        if (!resolvedNdkVersion) {
+            def ndkRoot = new File(sdkDirectory, 'ndk')
+            if (ndkRoot.isDirectory()) {
+                def installedNdks = ndkRoot.listFiles()
+                        ?.findAll { it.isDirectory() && new File(it, 'source.properties').isFile() }
+                        ?.collect { [name: it.name, ver: parseVersionTuple(it.name)] }
+                        ?.findAll { it.ver != null }
+                        ?.sort { a, b -> compareVersionTuples(a.ver, b.ver) ?: (a.name <=> b.name) }
+                if (installedNdks) {
+                    resolvedNdkVersion = installedNdks.last().name
+                }
+            }
+        }
+        if (resolvedNdkVersion) {
+            ndkVersion resolvedNdkVersion
+        }
+        externalNativeBuild {
+            cmake {
+                path file('src/nativeFixture/cpp/CMakeLists.txt')
+                def resolvedCmakeVersion = project.findProperty('juggCmakeVersion')?.toString()?.trim()
+                if (!resolvedCmakeVersion) {
+                    def cmakeRoot = new File(sdkDirectory, 'cmake')
+                    if (cmakeRoot.isDirectory()) {
+                        def minCmakeVersion = [3, 18, 1]
+                        def installedCmake = cmakeRoot.listFiles()
+                                ?.findAll { it.isDirectory() && new File(it, 'bin').isDirectory() }
+                                ?.collect { [name: it.name, ver: parseVersionTuple(it.name)] }
+                                ?.findAll { it.ver != null && compareVersionTuples(it.ver, minCmakeVersion) >= 0 }
+                                ?.sort { a, b -> compareVersionTuples(a.ver, b.ver) ?: (a.name <=> b.name) }
+                        if (installedCmake) {
+                            resolvedCmakeVersion = installedCmake.last().name
+                        }
+                    }
+                }
+                if (resolvedCmakeVersion) {
+                    version resolvedCmakeVersion
+                }
+            }
+        }
+        sourceSets.main.java.srcDir 'src/nativeFixture/java'
+        sourceSets.debug.manifest.srcFile 'src/nativeFixture/AndroidManifest.xml'
+    }
 }
 
 dependencies {

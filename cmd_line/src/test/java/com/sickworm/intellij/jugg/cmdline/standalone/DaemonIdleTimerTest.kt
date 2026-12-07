@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -99,5 +100,22 @@ class DaemonIdleTimerTest {
         Thread.sleep(100)
 
         assertEquals(0, invocations.get())
+    }
+
+    @Test
+    fun `idle timeout and recheck resolution honors property over env and validates positive values`() {
+        assertEquals(4 * 60 * 60 * 1000L, resolveIdleTimeoutMillis(propertyValue = null, envValue = null))
+        assertEquals(3_000L, resolveIdleTimeoutMillis(propertyValue = "3000", envValue = "9000"))
+        assertEquals(9_000L, resolveIdleTimeoutMillis(propertyValue = "", envValue = "9000"))
+        assertEquals(750L, resolveIdleRecheckMillis(idleTimeoutMillis = 3_000L, propertyValue = null, envValue = null))
+        assertEquals(60_000L, resolveIdleRecheckMillis(idleTimeoutMillis = 4 * 60 * 60 * 1000L, propertyValue = null, envValue = null))
+        assertEquals(60_000L, resolveIdleRecheckMillis(idleTimeoutMillis = 300_000L, propertyValue = null, envValue = null))
+        assertEquals(1L, resolveIdleRecheckMillis(idleTimeoutMillis = 3L, propertyValue = null, envValue = null))
+        assertEquals(1L, resolveIdleRecheckMillis(idleTimeoutMillis = 1L, propertyValue = null, envValue = null))
+        assertEquals(250L, resolveIdleRecheckMillis(idleTimeoutMillis = 3_000L, propertyValue = "250", envValue = "500"))
+        assertEquals(500L, resolveIdleRecheckMillis(idleTimeoutMillis = 3_000L, propertyValue = null, envValue = "500"))
+        assertFailsWith<IllegalArgumentException> { resolveIdleTimeoutMillis(propertyValue = "0", envValue = null) }
+        assertFailsWith<IllegalArgumentException> { resolveIdleTimeoutMillis(propertyValue = null, envValue = "-10") }
+        assertFailsWith<IllegalArgumentException> { resolveIdleRecheckMillis(idleTimeoutMillis = 3_000L, propertyValue = "abc", envValue = null) }
     }
 }

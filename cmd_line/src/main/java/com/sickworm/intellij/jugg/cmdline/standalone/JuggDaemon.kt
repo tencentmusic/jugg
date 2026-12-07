@@ -15,13 +15,17 @@ import java.util.logging.Level
 
 private const val DEFAULT_IDLE_TIMEOUT_MILLIS = 4 * 60 * 60 * 1000L
 private const val DEFAULT_IDLE_RECHECK_MILLIS = 60 * 1000L
+private const val IDLE_TIMEOUT_PROPERTY = "jugg.daemon.idle.timeout.ms"
+private const val IDLE_TIMEOUT_ENV = "JUGG_DAEMON_IDLE_TIMEOUT_MS"
+private const val IDLE_RECHECK_PROPERTY = "jugg.daemon.idle.recheck.ms"
+private const val IDLE_RECHECK_ENV = "JUGG_DAEMON_IDLE_RECHECK_MS"
 private const val STOP_ALL_ARGUMENT = "--stop-all"
 
 /** Hosts standalone project runtimes and the shared MCP HTTP server. */
 class JuggDaemon(
     private val runtimeInfo: RuntimeInfo = defaultRuntimeInfo(),
-    idleTimeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS,
-    idleRecheckMillis: Long = DEFAULT_IDLE_RECHECK_MILLIS,
+    idleTimeoutMillis: Long = resolveIdleTimeoutMillis(),
+    idleRecheckMillis: Long = resolveIdleRecheckMillis(idleTimeoutMillis),
 ) : AutoCloseable {
     @Volatile
     private var processLease: JuggProcessLease? = null
@@ -174,6 +178,52 @@ private fun isStopAll(args: Array<String>): Boolean {
         throw IllegalArgumentException("$STOP_ALL_ARGUMENT does not accept other arguments")
     }
     return false
+}
+
+internal fun resolveIdleTimeoutMillis(
+    propertyValue: String? = System.getProperty(IDLE_TIMEOUT_PROPERTY),
+    envValue: String? = System.getenv(IDLE_TIMEOUT_ENV),
+): Long = parsePositiveMillis(
+    propertyValue = propertyValue,
+    envValue = envValue,
+    propertyName = IDLE_TIMEOUT_PROPERTY,
+    envName = IDLE_TIMEOUT_ENV,
+    defaultValue = DEFAULT_IDLE_TIMEOUT_MILLIS,
+)
+
+internal fun resolveIdleRecheckMillis(
+    idleTimeoutMillis: Long,
+    propertyValue: String? = System.getProperty(IDLE_RECHECK_PROPERTY),
+    envValue: String? = System.getenv(IDLE_RECHECK_ENV),
+): Long {
+    val defaultRecheck = minOf(DEFAULT_IDLE_RECHECK_MILLIS, maxOf(1L, idleTimeoutMillis / 4L))
+    return parsePositiveMillis(
+        propertyValue = propertyValue,
+        envValue = envValue,
+        propertyName = IDLE_RECHECK_PROPERTY,
+        envName = IDLE_RECHECK_ENV,
+        defaultValue = defaultRecheck,
+    )
+}
+
+private fun parsePositiveMillis(
+    propertyValue: String?,
+    envValue: String?,
+    propertyName: String,
+    envName: String,
+    defaultValue: Long,
+): Long {
+    val (sourceName, rawValue) = when {
+        !propertyValue.isNullOrBlank() -> propertyName to propertyValue.trim()
+        !envValue.isNullOrBlank() -> envName to envValue.trim()
+        else -> return defaultValue
+    }
+    val parsed = rawValue.toLongOrNull()
+        ?: throw IllegalArgumentException("Invalid $sourceName value '$rawValue': expected positive integer milliseconds")
+    require(parsed > 0L) {
+        "Invalid $sourceName value '$rawValue': must be > 0 milliseconds"
+    }
+    return parsed
 }
 
 private fun parseProjectDirs(args: Array<String>): List<File> {

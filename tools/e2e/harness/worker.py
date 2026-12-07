@@ -36,6 +36,8 @@ _AMBIENT_JUGG_ENV_KEYS = (
     "JUGG_STANDALONE_LAUNCH_LOCK",
     "JUGG_PROCESS_LEASE_DIR",
     "JUGG_STANDALONE_OPTS",
+    "JUGG_DAEMON_IDLE_TIMEOUT_MS",
+    "JUGG_DAEMON_IDLE_RECHECK_MS",
 )
 
 
@@ -180,7 +182,7 @@ class IsolatedWorker:
         runtime: str = "standalone",
         keep_dir: Optional[bool] = None,
         name: str = "worker",
-        extra_env: Optional[dict[str, str]] = None,
+        extra_env: Optional[dict[str, Optional[str]]] = None,
     ) -> None:
         self.ctx = ctx if ctx is not None else get_runtime_context()
         self.mode = mode if mode is not None else self.ctx.mode
@@ -188,7 +190,7 @@ class IsolatedWorker:
             raise ValueError(f"Unsupported worker mode '{self.mode}': expected 'dist' or 'bundle'")
         self.runtime = runtime
         self.keep_dir = self.ctx.keep_artifacts if keep_dir is None else keep_dir
-        self._extra_env: dict[str, str] = dict(extra_env) if extra_env else {}
+        self._extra_env: dict[str, Optional[str]] = dict(extra_env) if extra_env else {}
         self._allocator = port_allocator if port_allocator is not None else get_port_allocator()
         self._owns_port_range = port_range is None
         self._owns_base_dir = base_dir is None
@@ -290,7 +292,7 @@ class IsolatedWorker:
 
     def build_isolated_env(
         self,
-        env_overrides: Optional[dict[str, str]] = None,
+        env_overrides: Optional[dict[str, Optional[str]]] = None,
         *,
         include_worker_vars: bool = False,
     ) -> dict[str, str]:
