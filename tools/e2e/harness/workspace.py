@@ -9,7 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from typing import Optional, Union
+from typing import Optional, Sequence, Union
 
 from .context import DEFAULT_REPO_ROOT
 
@@ -73,7 +73,7 @@ def _copy_demo_tree(src: Path, dst: Path) -> None:
 
 def _run_git(project_dir: Path, *args: str) -> subprocess.CompletedProcess:
     env = os.environ.copy()
-    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    env["GIT_TERMINAL_PROMPT"] = "0"
     return subprocess.run(
         ["git", *args],
         cwd=str(project_dir),
@@ -146,6 +146,12 @@ class ProjectWorkspace:
 
             if init_git:
                 cls._init_git_repo(project_dir)
+                # Exclude Gradle buildSrc build outputs from git status so buildSrc.jar created
+                # during a full build never triggers a spurious build-file fallback on later runs.
+                exclude_file = project_dir / ".git" / "info" / "exclude"
+                if exclude_file.parent.is_dir():
+                    with exclude_file.open("a", encoding="utf-8") as fp:
+                        fp.write("\nbuildSrc/build/\n")
 
             return cls(
                 base_dir=resolved_base,
@@ -240,6 +246,12 @@ class ProjectWorkspace:
 
             if init_git:
                 cls._init_git_repo(project_dir)
+                # Exclude Gradle buildSrc build outputs from git status so buildSrc.jar created
+                # during a full build never triggers a spurious build-file fallback on later runs.
+                exclude_file = project_dir / ".git" / "info" / "exclude"
+                if exclude_file.parent.is_dir():
+                    with exclude_file.open("a", encoding="utf-8") as fp:
+                        fp.write("\nbuildSrc/build/\n")
 
             return cls(
                 base_dir=resolved_base,
@@ -260,7 +272,34 @@ class ProjectWorkspace:
         _run_git(project_dir, "config", "user.email", "e2e@jugg.local")
         _run_git(project_dir, "config", "core.autocrlf", "false")
         _run_git(project_dir, "add", "-A")
-        _run_git(project_dir, "commit", "-q", "--allow-empty", "-m", "Initial E2E fixture")
+        _run_git(
+            project_dir,
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Initial E2E fixture",
+        )
+
+    def commit(self, message: str, paths: Optional[Sequence[Union[str, Path]]] = None) -> None:
+        """Stage ``paths`` (or all files when None) and commit with gpgsign disabled."""
+        if not self.has_git:
+            raise RuntimeError("commit() requires a Git-initialized workspace")
+        if paths:
+            _run_git(self.project_dir, "add", "--", *[str(p) for p in paths])
+        else:
+            _run_git(self.project_dir, "add", "-A")
+        _run_git(
+            self.project_dir,
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        )
 
     def path(self, rel_path: Union[str, Path]) -> Path:
         """Resolve a relative path inside this workspace."""

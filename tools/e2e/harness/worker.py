@@ -35,6 +35,7 @@ _AMBIENT_JUGG_ENV_KEYS = (
     "JUGG_STANDALONE_LAUNCHER",
     "JUGG_STANDALONE_LAUNCH_LOCK",
     "JUGG_PROCESS_LEASE_DIR",
+    "JUGG_STANDALONE_OPTS",
 )
 
 
@@ -179,6 +180,7 @@ class IsolatedWorker:
         runtime: str = "standalone",
         keep_dir: Optional[bool] = None,
         name: str = "worker",
+        extra_env: Optional[dict[str, str]] = None,
     ) -> None:
         self.ctx = ctx if ctx is not None else get_runtime_context()
         self.mode = mode if mode is not None else self.ctx.mode
@@ -186,6 +188,7 @@ class IsolatedWorker:
             raise ValueError(f"Unsupported worker mode '{self.mode}': expected 'dist' or 'bundle'")
         self.runtime = runtime
         self.keep_dir = self.ctx.keep_artifacts if keep_dir is None else keep_dir
+        self._extra_env: dict[str, str] = dict(extra_env) if extra_env else {}
         self._allocator = port_allocator if port_allocator is not None else get_port_allocator()
         self._owns_port_range = port_range is None
         self._owns_base_dir = base_dir is None
@@ -299,6 +302,12 @@ class IsolatedWorker:
             env["JUGG_ROOT_DIR"] = str(self.jugg_root_dir)
             env["JUGG_PROCESS_LEASE_DIR"] = str(self.process_lease_dir)
             env["JUGG_MCP_PORT_RANGE"] = self.port_range_str
+        if self._extra_env:
+            for key, value in self._extra_env.items():
+                if value is None:
+                    env.pop(key, None)
+                else:
+                    env[key] = value
         if env_overrides:
             for key, value in env_overrides.items():
                 if value is None:
