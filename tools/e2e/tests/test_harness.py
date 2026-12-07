@@ -1,0 +1,447 @@
+"""Unit and real-process smoke tests for the Jugg Standalone CLI E2E harness."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import tempfile
+import threading
+import unittest
+from unittest import mock
+from unittest.suite import _ErrorHolder
+import uuid
+import xml.etree.ElementTree as ET
+
+from tools.e2e.harness.artifacts import ArtifactCollector
+from tools.e2e.harness.case_spec import E2eTestCase, IncrementalCaseSpec
+from tools.e2e.harness.context import (
+    DEFAULT_JUGG_PORT_MAX,
+    DEFAULT_JUGG_PORT_MIN,
+    PortRangeAllocator,
+)
+from tools.e2e.harness.jugg_client import CliResult, JuggClient
+from tools.e2e.harness.run_config import CliRunConfigurationHelper
+from tools.e2e.harness.worker import IsolatedWorker
+from tools.e2e.harness.workspace import ProjectWorkspace
+import tools.e2e.run_e2e as run_e2e
+from tools.e2e.run_e2e import RecordingTestResult, TestCaseRecord, write_junit_xml
+
+
+class TestPortRangeAllocator(unittest.TestCase):
+    """Verify PortRangeAllocator avoids default ports, bound sockets, and races."""
+
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="jugg-e2e-port-test-"))
+        self.addCleanup(lambda: shutil.rmtree(str(self.tmp_dir), ignore_errors=True))
+
+    def test_allocates_disjoint_blocks_outside_default_jugg_ports(self) -> None:
+        allocator = PortRangeAllocator(
+            min_port=16000,
+            max_port=16200,
+            state_dir=self.tmp_dir,
+        )
+        r1 = allocator.allocate(width=10)
+        r2 = allocator.allocate(width=10)
+        try:
+            self.assertEqual(r1[1] - r1[0] + 1, 10)
+            self.assertEqual(r2[1] - r2[0] + 1, 10)
+            self.assertTrue(r1[1] < r2[0] or r2[1] < r1[0])
+            for start, end in (r1, r2):
+                self.assertTrue(end < DEFAULT_JUGG_PORT_MIN or start > DEFAULT_JUGG_PORT_MAX)
+        finally:
+            allocator.release(r1)
+            allocator.release(r2)
+
+    def test_skips_actively_bound_loopback_port(self) -> None:
+        # Find an actually free block first, then occupy one port inside it.
+        probe_alloc = PortRangeAllocator(min_port=17000, max_port=17500, state_dir=self.tmp_dir / "p")
+        candidate = probe_alloc.allocate(width=5)
+        probe_alloc.release(candidate)
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("127.0.0.1", candidate[0] + 2))
+            sock.listen(1)
+
+            allocator = PortRangeAllocator(
+                min_port=candidate[0],
+                max_port=candidate[0] + 50,
+                state_dir=self.tmp_dir / "a",
+            )
+            allocated = allocator.allocate(width=5)
+            try:
+                occupied_port = candidate[0] + 2
+                self.assertFalse(allocated[0] <= occupied_port <= allocated[1])
+            finally:
+                allocator.release(allocated)
+        finally:
+            sock.close()
+
+    def test_thread_safe_concurrent_allocations_and_release(self) -> None:
+        allocator = PortRangeAllocator(
+            min_port=18000,
+            max_port=18500,
+            state_dir=self.tmp_dir,
+        )
+        results: list[tuple[int, int]] = []
+        lock = threading.Lock()
+
+        def worker() -> None:
+            block = allocator.allocate(width=5)
+            with lock:
+                results.append(block)
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        self.assertEqual(len(results), 8)
+        occupied: set[int] = set()
+        for start, end in results:
+            for port in range(start, end + 1):
+                self.assertNotIn(port, occupied)
+                occupied.add(port)
+            allocator.release((start, end))
+
+        reused = allocator.allocate(width=5)
+        allocator.release(reused)
+        self.assertEqual(reused[1] - reused[0] + 1, 5)
+
+
+class TestCliRunConfigurationHelper(unittest.TestCase):
+    """Verify CliRunConfiguration schema v1 read/write/mutation helpers."""
+
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="jugg-e2e-rc-test-"))
+        self.addCleanup(lambda: shutil.rmtree(str(self.tmp_dir), ignore_errors=True))
+        self.helper = CliRunConfigurationHelper(self.tmp_dir)
+
+    def test_save_select_and_load_current_conforms_to_schema_v1(self) -> None:
+        self.assertIsNone(self.helper.load_current())
+
+        saved = self.helper.save_and_select({
+            "moduleName": "app",
+            "variant": "debug",
+            "compileCommand": "./gradlew :app:assembleDebug",
+        })
+        self.assertEqual(saved["schemaVersion"], 1)
+        uuid.UUID(saved["id"])
+
+        pointer = json.loads(self.helper.current_pointer_file.read_text(encoding="utf-8"))
+        self.assertEqual(pointer, {"schemaVersion": 1, "configId": saved["id"]})
+
+        loaded = self.helper.load_current()
+        self.assertIsNotNone(loaded)
+        assert loaded is not None
+        self.assertEqual(loaded["id"], saved["id"])
+        self.assertEqual(loaded["buildTarget"], "APP")
+        self.assertEqual(loaded["syncMode"], "iFt")
+
+    def test_variant_target_script_and_remote_helpers(self) -> None:
+        at_cfg = self.helper.switch_to_android_test()
+        self.assertEqual(at_cfg["buildTarget"], "ANDROID_TEST")
+        self.assertIn("assembleDebugAndroidTest", at_cfg["compileCommand"])
+
+        rel_cfg = self.helper.switch_to_release()
+        self.assertEqual(rel_cfg["buildTarget"], "APP")
+        self.assertEqual(rel_cfg["variant"], "release")
+        self.assertEqual(rel_cfg["compileCommand"], "./gradlew :app:assembleRelease")
+        self.assertEqual(rel_cfg["outputApkName"], "app/build/outputs/apk/release/*.apk")
+
+        sign_cfg = self.helper.configure_custom_sign_script("scripts/sign.sh", enabled=True)
+        self.assertTrue(sign_cfg["enableCustomApkSignScript"])
+        self.assertEqual(sign_cfg["customApkSignScript"], "scripts/sign.sh")
+
+        inst_cfg = self.helper.configure_custom_install_script("scripts/install.sh", enabled=True)
+        self.assertTrue(inst_cfg["enableCustomApkInstallScript"])
+        self.assertEqual(inst_cfg["customApkInstallScript"], "scripts/install.sh")
+
+        ssh_cfg = self.helper.configure_remote_ssh(
+            host="10.0.0.8",
+            user="builder",
+            port=2222,
+            remote_sync_path="/workspace/app",
+            sync_mode="rsync",
+        )
+        self.assertTrue(ssh_cfg["isRemoteCompile"])
+        self.assertEqual(ssh_cfg["remoteSshIp"], "10.0.0.8")
+        self.assertEqual(ssh_cfg["remoteSshUser"], "builder")
+        self.assertEqual(ssh_cfg["remoteSshPort"], 2222)
+        self.assertEqual(ssh_cfg["remoteSyncPath"], "/workspace/app")
+        self.assertEqual(ssh_cfg["syncMode"], "rsync")
+
+    def test_rejects_unknown_fields(self) -> None:
+        with self.assertRaises(ValueError):
+            self.helper.save_and_select({"nonExistentField": True})
+
+
+class TestProjectWorkspace(unittest.TestCase):
+    """Verify ProjectWorkspace creation, mutations, and baseline-preserving restore."""
+
+    def test_restore_sources_preserves_jugg_caches_and_local_properties(self) -> None:
+        with ProjectWorkspace.create_minimal_gradle_project(
+            "ws_restore_test",
+            with_android_app=True,
+            with_gradlew=False,
+        ) as ws:
+            main_kt = "app/src/main/java/com/example/minimal/MainActivity.kt"
+            original_kt = ws.read_text(main_kt)
+
+            # Simulate incremental baseline files that MUST survive restore_sources().
+            ws.write_text("build/jugg/database/deploy_cache.db", "cached-db")
+            ws.write_text(".gradle/jugg/jugg-runtime.jar", "runtime-jar")
+            ws.write_text("local.properties", "sdk.dir=/fake/android/sdk\n")
+
+            # Apply tracked edit, untracked file, and IncrementalCaseSpec edit.
+            spec = IncrementalCaseSpec(
+                name="mutate_main_and_add_helper",
+                edits=[
+                    (main_kt, "class MainActivity", "class MainActivity { fun hi() = 1 }"),
+                    ("app/src/main/java/com/example/minimal/Extra.kt", "package com.example.minimal\nclass Extra\n"),
+                ],
+            )
+            spec.apply_edits(ws)
+            self.assertIn("fun hi()", ws.read_text(main_kt))
+            self.assertTrue(ws.exists("app/src/main/java/com/example/minimal/Extra.kt"))
+
+            ws.restore_sources()
+
+            # Source mutations are reverted and untracked source files removed.
+            self.assertEqual(ws.read_text(main_kt), original_kt)
+            self.assertFalse(ws.exists("app/src/main/java/com/example/minimal/Extra.kt"))
+
+            # Baseline artifacts and local.properties survive intact.
+            self.assertEqual(ws.read_text("build/jugg/database/deploy_cache.db"), "cached-db")
+            self.assertEqual(ws.read_text(".gradle/jugg/jugg-runtime.jar"), "runtime-jar")
+            self.assertEqual(ws.read_text("local.properties"), "sdk.dir=/fake/android/sdk\n")
+
+
+class TestJUnitXmlAndArtifacts(unittest.TestCase):
+    """Verify JUnit XML serialization and ArtifactCollector behavior."""
+
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="jugg-e2e-xml-test-"))
+        self.addCleanup(lambda: shutil.rmtree(str(self.tmp_dir), ignore_errors=True))
+
+    def test_write_junit_xml_produces_standard_schema(self) -> None:
+        xml_path = self.tmp_dir / "report.xml"
+        records = [
+            TestCaseRecord("pkg.Suite", "test_ok", "pkg.Suite.test_ok", 0.125, "passed"),
+            TestCaseRecord(
+                "pkg.Suite", "test_fail", "pkg.Suite.test_fail", 0.250, "failure",
+                message="expected 1 == 2", details="Traceback...", error_type="AssertionError",
+            ),
+            TestCaseRecord(
+                "pkg.Suite", "test_err", "pkg.Suite.test_err", 0.050, "error",
+                message="boom", details="RuntimeError: boom", error_type="RuntimeError",
+            ),
+            TestCaseRecord(
+                "pkg.Suite", "test_skip", "pkg.Suite.test_skip", 0.001, "skipped",
+                message="no device attached",
+            ),
+        ]
+        write_junit_xml(xml_path, records, suite_name="unit-check")
+
+        root = ET.parse(str(xml_path)).getroot()
+        self.assertEqual(root.tag, "testsuite")
+        self.assertEqual(root.attrib["name"], "unit-check")
+        self.assertEqual(root.attrib["tests"], "4")
+        self.assertEqual(root.attrib["failures"], "1")
+        self.assertEqual(root.attrib["errors"], "1")
+        self.assertEqual(root.attrib["skipped"], "1")
+
+        cases = root.findall("testcase")
+        self.assertEqual(len(cases), 4)
+        self.assertIsNotNone(cases[1].find("failure"))
+        self.assertIsNotNone(cases[2].find("error"))
+        self.assertIsNotNone(cases[3].find("skipped"))
+
+    def test_artifact_collector_writes_extra_texts(self) -> None:
+        collector = ArtifactCollector(self.tmp_dir / "artifacts")
+        out_dir = collector.collect(
+            "tools.e2e.tests.Suite.test_case/with spaces",
+            extra_texts={"cli_stdout": "hello world\n"},
+        )
+        self.assertTrue(out_dir.is_dir())
+        self.assertEqual((out_dir / "cli_stdout.txt").read_text(encoding="utf-8"), "hello world\n")
+
+    def test_recording_result_captures_subtest_failures_errors_and_nonzero_exit(self) -> None:
+        class _SubTestSample(unittest.TestCase):
+            def test_with_failing_subtest(self) -> None:
+                with self.subTest(case="ok"):
+                    self.assertEqual(1, 1)
+                with self.subTest(file="ABC.java"):
+                    self.assertEqual(1, 2, "subtest mismatch")
+
+            def test_with_erroring_subtest(self) -> None:
+                with self.subTest(case="boom"):
+                    raise RuntimeError("subtest boom")
+
+            def test_passing_subtests(self) -> None:
+                with self.subTest(case="pass_a"):
+                    self.assertTrue(True)
+                with self.subTest(case="pass_b"):
+                    self.assertTrue(True)
+
+        suite = unittest.TestSuite([
+            _SubTestSample("test_with_failing_subtest"),
+            _SubTestSample("test_with_erroring_subtest"),
+            _SubTestSample("test_passing_subtests"),
+        ])
+        runner = unittest.TextTestRunner(
+            stream=io.StringIO(),
+            verbosity=0,
+            resultclass=RecordingTestResult,
+        )
+        result = runner.run(suite)
+        assert isinstance(result, RecordingTestResult)
+
+        outcomes = [rec.outcome for rec in result.records]
+        self.assertEqual(outcomes, ["failure", "error", "passed"])
+
+        fail_rec = result.records[0]
+        self.assertTrue(fail_rec.classname.endswith("._SubTestSample"))
+        self.assertIn("test_with_failing_subtest", fail_rec.name)
+        self.assertIn("ABC.java", fail_rec.name)
+        self.assertIn("subtest mismatch", fail_rec.details)
+
+        err_rec = result.records[1]
+        self.assertEqual(err_rec.error_type, "RuntimeError")
+        self.assertIn("subtest boom", err_rec.details)
+
+        # Verify _ErrorHolder IDs split into (classname, lifecycle_hook).
+        holder = _ErrorHolder("setUpClass (tools.e2e.suites.TestDemo)")
+        self.assertEqual(
+            RecordingTestResult._split_id(holder),
+            ("tools.e2e.suites.TestDemo", "setUpClass"),
+        )
+
+        # Verify run_e2e.main() writes <failure> in JUnit XML and exits non-zero.
+        xml_path = self.tmp_dir / "subtest-report.xml"
+        with mock.patch.object(
+            run_e2e,
+            "discover_tests",
+            return_value=[_SubTestSample("test_with_failing_subtest")],
+        ), mock.patch.object(run_e2e, "set_runtime_context"):
+            stderr_buf = io.StringIO()
+            with mock.patch("sys.stderr", stderr_buf):
+                rc = run_e2e.main(["--tier", "harness", "--junit-xml", str(xml_path)])
+
+        self.assertEqual(rc, 1)
+        root = ET.parse(str(xml_path)).getroot()
+        self.assertEqual(root.attrib["tests"], "1")
+        self.assertEqual(root.attrib["failures"], "1")
+        self.assertEqual(root.attrib["errors"], "0")
+        tc = root.find("testcase")
+        self.assertIsNotNone(tc)
+        assert tc is not None
+        self.assertIsNotNone(tc.find("failure"))
+
+    def test_cli_result_expect_json_rejects_malformed_or_missing_json(self) -> None:
+        bad_json = CliResult(
+            args=["jugg", "--console=json", "status"],
+            returncode=0,
+            stdout="not valid json",
+            stderr="",
+            json_data=None,
+            duration_s=0.05,
+            expect_json=True,
+        )
+        self.assertFalse(bad_json.ok)
+
+        plain_ok = CliResult(
+            args=["jugg", "--console=plain", "status"],
+            returncode=0,
+            stdout="status: OK\n",
+            stderr="",
+            json_data=None,
+            duration_s=0.05,
+            expect_json=False,
+        )
+        self.assertTrue(plain_ok.ok)
+
+        valid_json = CliResult(
+            args=["jugg", "--console=json", "status"],
+            returncode=0,
+            stdout='{"status":"OK","data":{}}',
+            stderr="",
+            json_data={"status": "OK", "data": {}},
+            duration_s=0.05,
+            expect_json=True,
+        )
+        self.assertTrue(valid_json.ok)
+
+
+class TestRealProcessStandaloneSmoke(E2eTestCase):
+    """Real-process smoke test verifying isolated standalone daemon start, RPC, and clean stop."""
+
+    def test_isolated_worker_dist_version_settings_and_stop(self) -> None:
+        home_jugg = Path.home() / ".jugg"
+        home_jugg_existed = home_jugg.exists()
+        home_jugg_settings = home_jugg / "settings.json"
+        home_settings_mtime = (
+            home_jugg_settings.stat().st_mtime if home_jugg_settings.is_file() else None
+        )
+        home_instances = Path.home() / ".jugg-instances"
+        home_instances_before = (
+            set(os.listdir(str(home_instances))) if home_instances.is_dir() else set()
+        )
+
+        worker = self.create_worker(mode="dist", name="smoke")
+        # Confirm worker isolation config stays outside default ports and user home.
+        self.assertTrue(
+            worker.port_range[1] < DEFAULT_JUGG_PORT_MIN
+            or worker.port_range[0] > DEFAULT_JUGG_PORT_MAX
+        )
+        self.assertNotEqual(worker.jugg_root_dir.resolve(), home_jugg.resolve())
+
+        client = self.create_client(worker)
+
+        version_res = client.version(timeout=90)
+        self.assert_cli_ok(version_res, "jugg version")
+        self.assertEqual(version_res.data.get("runtimeType"), "standalone")
+        self.assertIn("cliVersion", version_res.json_data or {})
+
+        active_pids = worker.list_active_lease_pids()
+        self.assertGreaterEqual(
+            len(active_pids),
+            1,
+            f"Expected at least one active standalone lease PID in {worker.process_lease_dir}",
+        )
+
+        settings_res = client.settings("list", timeout=30)
+        self.assert_cli_ok(settings_res, "jugg settings list")
+        items = settings_res.data.get("items")
+        self.assertIsInstance(items, list)
+        self.assertGreater(len(items), 0)
+
+        stop_res = client.stop(timeout=30)
+        self.assert_cli_ok(stop_res, "jugg stop")
+        self.assertEqual(
+            worker.list_active_lease_pids(),
+            [],
+            f"Expected zero active lease PIDs after stop, found: {worker.read_lease_entries()}",
+        )
+
+        # Verify user's ~/.jugg and ~/.jugg-instances were untouched by our isolated worker.
+        self.assertEqual(home_jugg.exists(), home_jugg_existed)
+        if home_settings_mtime is not None:
+            self.assertEqual(home_jugg_settings.stat().st_mtime, home_settings_mtime)
+        if home_instances.is_dir():
+            home_instances_after = set(os.listdir(str(home_instances)))
+            new_entries = home_instances_after - home_instances_before
+            for pid in active_pids:
+                self.assertFalse(
+                    any(name.startswith(f"{pid}-") for name in new_entries),
+                    f"Isolated worker PID {pid} leaked a lease into {home_instances}",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
