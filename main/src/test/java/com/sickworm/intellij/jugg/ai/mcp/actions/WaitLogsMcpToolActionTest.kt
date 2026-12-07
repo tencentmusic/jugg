@@ -194,6 +194,142 @@ class WaitLogsMcpToolActionTest {
     }
 
     @Test
+    fun testRealAndroidCrashSequenceStopsWhenProcessDiesAfterFatalException() {
+        // Real Android logs FATAL EXCEPTION + stack trace before Process.killProcess() runs,
+        // so pidof still sees the crashing PID on the strong crash line and only becomes empty shortly after.
+        adb.packageName = "com.example.app"
+        adb.mainPids = setOf(1001)
+        adb.mainPidsByCall = listOf(setOf(1001), emptySet())
+        adb.enqueueLine("04-19 10:00:01.000  1001  1001 E AndroidRuntime: FATAL EXCEPTION: main")
+        adb.enqueueLine("04-19 10:00:01.002  1001  1001 E AndroidRuntime: java.lang.IllegalStateException: synthetic crash")
+
+        val action = WaitLogsMcpToolAction(registry)
+        val result = action.execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "NEVER_MATCH_THIS_MARKER_XYZ",
+                "timeoutMs" to 2000,
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("crash", result.dataMap()["stopReason"])
+        val logs = result.dataMap()["logs"] as String
+        assertTrue("Expected FATAL EXCEPTION in crash logs, got: $logs", logs.contains("FATAL EXCEPTION: main"))
+        assertTrue("Expected exception class in crash logs, got: $logs", logs.contains("IllegalStateException"))
+    }
+
+    @Test
+    fun testPreExistingCrashReplayedFromSinceTimeStopsWhenProcessAlreadyDead() {
+        // App crashed and died after sinceTime before wait-logs attached, so pidof is empty from the start.
+        // The replayed AndroidRuntime Process line identifies our target package as the crashed main process.
+        adb.packageName = "com.example.app"
+        adb.mainPids = emptySet()
+        adb.enqueueLine("04-19 10:00:01.000  1001  1001 E AndroidRuntime: FATAL EXCEPTION: main")
+        adb.enqueueLine("04-19 10:00:01.001  1001  1001 E AndroidRuntime: Process: com.example.app, PID: 1001")
+        adb.enqueueLine("04-19 10:00:01.002  1001  1001 E AndroidRuntime: java.lang.IllegalStateException: startup crash")
+
+        val action = WaitLogsMcpToolAction(registry)
+        val result = action.execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "NEVER_MATCH_THIS_MARKER_XYZ",
+                "timeoutMs" to 2000,
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("crash", result.dataMap()["stopReason"])
+        val logs = result.dataMap()["logs"] as String
+        assertTrue("Expected FATAL EXCEPTION in crash logs, got: $logs", logs.contains("FATAL EXCEPTION: main"))
+        assertTrue("Expected exception class in crash logs, got: $logs", logs.contains("IllegalStateException"))
+    }
+
+    @Test
+    fun testProcessRespawnAfterCrashStopsAsCrash() {
+        // Target PID 1001 logs FATAL EXCEPTION while alive, then Android auto-respawns the app with PID 2002.
+        adb.packageName = "com.example.app"
+        adb.mainPids = setOf(1001)
+        adb.mainPidsByCall = listOf(setOf(1001), setOf(2002))
+        adb.enqueueLine("04-19 10:00:01.000  1001  1001 E AndroidRuntime: FATAL EXCEPTION: main")
+        adb.enqueueLine("04-19 10:00:01.001  1001  1001 E AndroidRuntime: java.lang.IllegalStateException: respawn crash")
+
+        val action = WaitLogsMcpToolAction(registry)
+        val result = action.execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "NEVER_MATCH_THIS_MARKER_XYZ",
+                "timeoutMs" to 2000,
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("crash", result.dataMap()["stopReason"])
+        val logs = result.dataMap()["logs"] as String
+        assertTrue("Expected FATAL EXCEPTION in crash logs, got: $logs", logs.contains("FATAL EXCEPTION: main"))
+        assertTrue("Expected exception class in crash logs, got: $logs", logs.contains("IllegalStateException"))
+    }
+
+    @Test
+    fun testUnrelatedProcessFatalExceptionDoesNotFalseStopWhileTargetAlive() {
+        // Different PID 9999 logs FATAL EXCEPTION while target PID 1001 stays alive across re-check intervals,
+        // then target PID 1001 logs the marker and wait-logs stops with stopReason="marker".
+        adb.packageName = "com.example.app"
+        adb.mainPids = setOf(1001)
+        adb.enqueueLine("04-19 10:00:01.000  9999  9999 E AndroidRuntime: FATAL EXCEPTION: main")
+
+        val emitter = Thread {
+            Thread.sleep(250L)
+            adb.enqueueLine("04-19 10:00:02.000  1001  1001 I MyTag: [JUGG_AR] DONE")
+        }
+        emitter.start()
+        try {
+            val action = WaitLogsMcpToolAction(registry)
+            val result = action.execute(
+                mapOf(
+                    "projectDir" to projectDir.absolutePath,
+                    "marker" to "\\[JUGG_AR\\] DONE",
+                    "timeoutMs" to 3000,
+                ),
+                runtime,
+            )
+
+            assertEquals(McpToolStatus.OK, result.status)
+            assertEquals("marker", result.dataMap()["stopReason"])
+            val logs = result.dataMap()["logs"] as String
+            assertTrue(logs.contains("[JUGG_AR] DONE"))
+        } finally {
+            emitter.join(1000L)
+        }
+    }
+
+    @Test
+    fun testNativeCrashReportedByDumperPidStopsWhenMainDies() {
+        // Native crash signal emitted by crash_dump/DEBUG PID 8888 while main PID 1001 is still alive,
+        // followed by main PID 1001 exiting.
+        adb.packageName = "com.example.app"
+        adb.mainPids = setOf(1001)
+        adb.mainPidsByCall = listOf(setOf(1001), emptySet())
+        adb.enqueueLine("04-19 10:00:01.000  8888  8888 F DEBUG: Fatal signal 11 (SIGSEGV), code 1")
+
+        val action = WaitLogsMcpToolAction(registry)
+        val result = action.execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "NEVER_MATCH_THIS_MARKER_XYZ",
+                "timeoutMs" to 2000,
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("crash", result.dataMap()["stopReason"])
+    }
+
+    @Test
     fun testOtherAppCrashDoesNotStopWhenMainAlive() {
         adb.packageName = "com.example.app"
         adb.mainPids = setOf(1234)
@@ -627,6 +763,8 @@ class WaitLogsMcpToolActionTest {
         /** When true, the first pidof call returns mainPids (so mainProcessEverSeen = true),
          *  then subsequent calls return empty (process dead). */
         var markMainProcessSeenThenDead: Boolean = false
+        /** Optional per-call pidof responses; after reaching the last entry, it repeats the last entry. */
+        var mainPidsByCall: List<Set<Int>>? = null
         private var pidofCallCount = 0
 
         private val logLines = java.util.concurrent.LinkedBlockingQueue<String>()
@@ -654,16 +792,27 @@ class WaitLogsMcpToolActionTest {
         override fun execAdbShellCmd(cmd: String): String {
             return when {
                 cmd.startsWith("pidof") && !cmd.contains(":") -> {
-                    if (markMainProcessSeenThenDead) {
-                        val count = ++pidofCallCount
-                        // First call returns PIDs so mainProcessEverSeen = true; then returns empty
-                        if (count <= 1) mainPids.joinToString(" ") else ""
-                    } else {
-                        mainPids.joinToString(" ")
+                    val scripted = mainPidsByCall
+                    when {
+                        scripted != null -> {
+                            val idx = pidofCallCount++
+                            val pids = if (idx < scripted.size) scripted[idx] else scripted.lastOrNull().orEmpty()
+                            pids.joinToString(" ")
+                        }
+                        markMainProcessSeenThenDead -> {
+                            val count = ++pidofCallCount
+                            // First call returns PIDs so mainProcessEverSeen = true; then returns empty
+                            if (count <= 1) mainPids.joinToString(" ") else ""
+                        }
+                        else -> mainPids.joinToString(" ")
                     }
                 }
                 cmd.contains("ps") && cmd.contains(packageName) -> {
-                    (subPids + mainPids).joinToString("\n") { pid ->
+                    val activeMainPids = mainPidsByCall?.let { scripted ->
+                        val idx = (pidofCallCount - 1).coerceAtLeast(0)
+                        if (idx < scripted.size) scripted[idx] else scripted.lastOrNull().orEmpty()
+                    } ?: mainPids
+                    (subPids + activeMainPids).joinToString("\n") { pid ->
                         "u0_a123    $pid  1234 1234 S $packageName"
                     }
                 }

@@ -144,12 +144,56 @@ class WaitLogsMcpToolAction(
         var lastCrashCheck = 0L
         var lastCrashResult = true // true = ALIVE
         var mainProcessEverSeen = false
+        val observedMainPids = mutableSetOf<Int>()
+
+        var pendingStrongCrashSinceMs: Long? = null
+        var pendingStrongCrashEndTime: String? = null
+        var pendingCrashedTargetPid: Int? = null
+
+        fun checkPendingStrongCrash(now: Long): Boolean {
+            val sinceMs = pendingStrongCrashSinceMs ?: return false
+            if (now - lastCrashCheck < PENDING_CRASH_RECHECK_INTERVAL_MS) {
+                return false
+            }
+            val mainPids = resolveMainPids(adb, packageName)
+            val checkTime = System.currentTimeMillis()
+            lastCrashCheck = checkTime
+            if (mainPids.isNotEmpty()) {
+                mainProcessEverSeen = true
+                observedMainPids += mainPids
+            }
+            val targetPid = pendingCrashedTargetPid
+            val hasCrashed = if (targetPid != null) {
+                mainPids.isEmpty() || targetPid !in mainPids
+            } else {
+                mainProcessEverSeen && mainPids.isEmpty()
+            }
+            if (hasCrashed) {
+                lastCrashResult = false
+                stopReason = "crash"
+                endTime = pendingStrongCrashEndTime ?: parseTimestamp(ringBuffer.lastOrNull() ?: "")
+                return true
+            }
+            lastCrashResult = mainPids.isNotEmpty()
+            if (checkTime - sinceMs >= PENDING_STRONG_CRASH_WINDOW_MS) {
+                pendingStrongCrashSinceMs = null
+                pendingStrongCrashEndTime = null
+                pendingCrashedTargetPid = null
+            }
+            return false
+        }
 
         val deadline = System.currentTimeMillis() + timeoutMs
 
         try {
             while (System.currentTimeMillis() < deadline) {
-                val line = source.nextLine(pollTimeoutMs = 100) ?: continue
+                val line = source.nextLine(pollTimeoutMs = 100)
+                if (line == null) {
+                    if (checkPendingStrongCrash(System.currentTimeMillis())) {
+                        break
+                    }
+                    continue
+                }
 
                 if (startTime == null) {
                     startTime = parseTimestamp(line)
@@ -168,7 +212,13 @@ class WaitLogsMcpToolAction(
                     ringBuffer.addLast(line)
                 }
 
-                val linePid = parsePid(line) ?: continue
+                val linePid = parsePid(line)
+                if (linePid == null) {
+                    if (checkPendingStrongCrash(System.currentTimeMillis())) {
+                        break
+                    }
+                    continue
+                }
                 val lineMsg = parseMessage(line)
 
                 // --- marker check ---
@@ -183,31 +233,72 @@ class WaitLogsMcpToolAction(
                         endTime = parseTimestamp(line)
                         break
                     }
-                    // PID not in target — ignore this line
+                    // PID not in target — still check any pending crash before ignoring this line
+                    if (checkPendingStrongCrash(now)) {
+                        break
+                    }
                     continue
                 }
 
                 // --- crash check ---
                 val crashSignal = CrashDetector.classify(line)
-                if (crashSignal != CrashSignal.NONE && parsedTag in CrashDetector.CRASH_TAGS) {
+                val targetCrashPid = extractTargetMainProcessCrashPid(packageName, parsedTag, lineMsg, linePid)
+                if (parsedTag in CrashDetector.CRASH_TAGS && (crashSignal != CrashSignal.NONE || targetCrashPid != null)) {
                     val now = System.currentTimeMillis()
                     val isStrong = crashSignal == CrashSignal.STRONG
-                    if (isStrong || now - lastCrashCheck >= 500L || !lastCrashResult) {
+                    if (isStrong || targetCrashPid != null || now - lastCrashCheck >= 500L || !lastCrashResult) {
                         val mainPids = resolveMainPids(adb, packageName)
-                        lastCrashCheck = now
+                        val checkTime = System.currentTimeMillis()
+                        lastCrashCheck = checkTime
+                        if (targetCrashPid != null) {
+                            // A crash line explicitly naming our main package proves the target process ran after sinceTime,
+                            // even if it already died before wait-logs attached.
+                            mainProcessEverSeen = true
+                            observedMainPids += targetCrashPid
+                        }
                         if (mainPids.isNotEmpty()) {
                             mainProcessEverSeen = true
+                            observedMainPids += mainPids
+                            if (
+                                (pendingCrashedTargetPid != null && pendingCrashedTargetPid !in mainPids) ||
+                                (targetCrashPid != null && targetCrashPid !in mainPids)
+                            ) {
+                                lastCrashResult = false
+                                stopReason = "crash"
+                                endTime = pendingStrongCrashEndTime ?: parseTimestamp(line)
+                                break
+                            }
                             lastCrashResult = true
+                            if (isStrong || targetCrashPid != null) {
+                                // Android logs FATAL EXCEPTION / Fatal signal before Process.killProcess() runs;
+                                // keep re-checking pidof for a bounded window to detect delayed exit or respawn.
+                                val crashingPid = targetCrashPid ?: linePid.takeIf { it in mainPids }
+                                if (crashingPid != null) {
+                                    pendingCrashedTargetPid = crashingPid
+                                    pendingStrongCrashSinceMs = checkTime
+                                    pendingStrongCrashEndTime = pendingStrongCrashEndTime ?: parseTimestamp(line)
+                                } else if (pendingCrashedTargetPid == null) {
+                                    pendingStrongCrashSinceMs = checkTime
+                                    pendingStrongCrashEndTime = parseTimestamp(line)
+                                }
+                            }
                         } else {
                             lastCrashResult = false
                             if (mainProcessEverSeen) {
                                 stopReason = "crash"
-                                endTime = parseTimestamp(line)
+                                endTime = pendingStrongCrashEndTime ?: parseTimestamp(line)
                                 break
                             }
                         }
                     }
                 }
+
+                if (checkPendingStrongCrash(System.currentTimeMillis())) {
+                    break
+                }
+            }
+            if (stopReason == "crash") {
+                drainTrailingCrashLines(source, ringBuffer, allLogsFile, tags)
             }
         } finally {
             source.close()
@@ -215,15 +306,20 @@ class WaitLogsMcpToolAction(
 
         if (endTime == null) endTime = parseTimestamp(ringBuffer.lastOrNull() ?: "")
         val finalTargetPids = resolveTargetPids(adb, packageName)
+        val filterTargetPids = if (stopReason == "crash") {
+            finalTargetPids + observedMainPids
+        } else {
+            finalTargetPids
+        }
 
         // Precision filter: keep only target PIDs and crash lines, apply tags filter
         val filtered = ringBuffer.filter { line ->
             val pid = parsePid(line)
             val tag = parseTag(line)
             val isCrashLine = tag in CrashDetector.CRASH_TAGS && CrashDetector.classify(line) != CrashSignal.NONE
-            val isTargetPid = pid != null && pid in finalTargetPids
+            val isTargetPid = pid != null && pid in filterTargetPids
             val passTagFilter = tags.isEmpty() || tag in tags
-            (isCrashLine || isTargetPid) && passTagFilter
+            (stopReason == "crash" && isCrashLine) || ((isCrashLine || isTargetPid) && passTagFilter)
         }
 
         val truncated = filtered.size > MAX_RETURN_LINES
@@ -259,6 +355,59 @@ class WaitLogsMcpToolAction(
         )
     }
 
+    private fun drainTrailingCrashLines(
+        source: AdbLogcatSource,
+        ringBuffer: ArrayDeque<String>,
+        allLogsFile: File?,
+        tags: Set<String>,
+    ) {
+        val drainDeadline = System.currentTimeMillis() + CRASH_DRAIN_MAX_MS
+        var drained = 0
+        while (drained < CRASH_DRAIN_MAX_LINES) {
+            val remainingMs = drainDeadline - System.currentTimeMillis()
+            if (remainingMs <= 0L) break
+            val line = source.nextLine(minOf(CRASH_DRAIN_POLL_MS, remainingMs)) ?: break
+            drained++
+            allLogsFile?.appendText(line + "\n")
+            val parsedTag = parseTag(line)
+            val shouldBuffer = tags.isEmpty() || parsedTag in tags || parsedTag in CrashDetector.CRASH_TAGS
+            if (shouldBuffer) {
+                if (ringBuffer.size >= RING_BUFFER_SIZE) {
+                    ringBuffer.removeFirst()
+                }
+                ringBuffer.addLast(line)
+            }
+        }
+    }
+
+    private fun extractTargetMainProcessCrashPid(
+        packageName: String,
+        tag: String,
+        message: String?,
+        linePid: Int,
+    ): Int? {
+        if (packageName.isBlank() || message == null) return null
+        return when (tag) {
+            "AndroidRuntime" -> {
+                val match = ANDROID_RUNTIME_PROCESS_REGEX.find(message) ?: return null
+                if (match.groupValues[1] == packageName) {
+                    match.groupValues[2].toIntOrNull() ?: linePid
+                } else {
+                    null
+                }
+            }
+            "DEBUG", "tombstoned" -> {
+                val match = NATIVE_CRASH_PROCESS_REGEX.find(message) ?: return null
+                if (match.groupValues[2] == packageName) {
+                    match.groupValues[1].toIntOrNull() ?: linePid
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+    }
+
     private fun resolveTargetPids(adb: IDeviceAdb, packageName: String): Set<Int> {
         if (packageName.isBlank()) return emptySet()
         val mainResult = runCatching { adb.execAdbShellCmd("pidof $packageName") }.getOrDefault("")
@@ -268,10 +417,12 @@ class WaitLogsMcpToolAction(
             adb.execAdbShellCmd("ps -ef | grep $packageName:")
         }.getOrDefault("")
         psResult.lineSequence()
-            .filter { it.contains(packageName) }
+            .filter { it.contains(packageName) && !it.contains("sh -c") }
             .forEach { line ->
                 val parts = line.trim().split(WHITESPACE_REGEX)
-                parts.getOrNull(1)?.toIntOrNull()?.let { mainPids += it }
+                if (parts.none { it == "grep" }) {
+                    parts.getOrNull(1)?.toIntOrNull()?.let { mainPids += it }
+                }
             }
         return mainPids
     }
@@ -305,9 +456,16 @@ class WaitLogsMcpToolAction(
         private const val DEFAULT_TIMEOUT_MS = 30000
         private const val RING_BUFFER_SIZE = 10000
         private const val MAX_RETURN_LINES = 100
+        private const val PENDING_CRASH_RECHECK_INTERVAL_MS = 100L
+        private const val PENDING_STRONG_CRASH_WINDOW_MS = 5_000L
+        private const val CRASH_DRAIN_POLL_MS = 50L
+        private const val CRASH_DRAIN_MAX_MS = 200L
+        private const val CRASH_DRAIN_MAX_LINES = 80
 
         private val PID_REGEX = Regex("\\d+")
         private val WHITESPACE_REGEX = Regex("\\s+")
+        private val ANDROID_RUNTIME_PROCESS_REGEX = Regex("Process:\\s*([^\\s,]+)(?:,\\s*PID:\\s*(\\d+))?")
+        private val NATIVE_CRASH_PROCESS_REGEX = Regex("(?:pid:\\s*(\\d+),.*?)?>>>\\s*(\\S+)\\s*<<<")
 
         // logcat threadtime format: "MM-dd HH:mm:ss.SSS  pid  tid L tag: message"
         private val THREADTIME_REGEX = Regex(
