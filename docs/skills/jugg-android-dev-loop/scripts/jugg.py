@@ -34,19 +34,18 @@ sys.path.insert(0, os.path.join(SCRIPT_DIR, "py"))
 from help_registry import COMMAND_HELP, format_command_help
 
 USAGE_HEAD = """\
-Usage: jugg [--console=plain|rich|json] [--project-dir <path>] [--serial <adbSerial>] [--runtime idea|standalone] [--if-compiling wait|interrupt] <subcommand> [options]
-       jugg help <subcommand>
+Usage: jugg [global-options] <subcommand> [options]
+       jugg help <subcommand>"""
 
+GLOBAL_OPTIONS_HELP = """\
 Global options:
-  --console=rich      Enable progress spinner; human-readable output (default for shell wrapper)
-  --console=plain     No spinner; plain text output (default for direct python3 calls)
-  --console=json      Structured JSON output; implies no spinner
   --project-dir PATH   Use this projectDir instead of resolving it from the current directory
   --serial SERIAL      Target one online adb device for device-related commands
-  --runtime TYPE       Explicitly use the IDEA or standalone Runtime
   --if-compiling MODE  For compile/deploy/gradle-build/instrument: wait (default) until the
-                       current compile finishes, or interrupt it and start immediately.
-"""
+                       current compile finishes, or interrupt it and start immediately
+  --runtime TYPE       Explicitly use the IDEA or standalone Runtime
+  --console=MODE       Output mode: rich (spinner, default for shell wrapper),
+                       plain (no spinner, default for python3), or json (structured output)"""
 
 _IF_COMPILING_VALUES = ("wait", "interrupt")
 
@@ -56,34 +55,82 @@ _RUNTIME_VALUES = ("idea", "standalone")
 
 # Lazy-import map: subcommand -> (module_name, function_name)
 COMMANDS = {
-    "settings":       ("cmd_settings",       "cmd_settings"),
-    "version":        ("cmd_version",        "cmd_version"),
-    "install-skills": ("cmd_install_skills", "cmd_install_skills"),
-    "stop":           ("cmd_stop",           "cmd_stop"),
-    "compile":        ("cmd_compile",        "cmd_compile"),
-    "deploy":         ("cmd_deploy",         "cmd_deploy"),
-    "gradle-build":   ("cmd_gradle_build",   "cmd_gradle_build"),
+    "deploy":          ("cmd_deploy",          "cmd_deploy"),
+    "compile":         ("cmd_compile",         "cmd_compile"),
+    "status":          ("cmd_status",          "cmd_status"),
+    "restart":         ("cmd_restart",         "cmd_restart"),
+    "gradle-build":    ("cmd_gradle_build",    "cmd_gradle_build"),
     "clean-reinstall": ("cmd_clean_reinstall", "cmd_clean_reinstall"),
-    "restart":        ("cmd_restart",        "cmd_restart"),
-    "instrument":     ("cmd_instrument",     "cmd_instrument"),
-    "status":         ("cmd_status",         "cmd_status"),
-    "layout-dump":    ("cmd_layout_dump",    "cmd_layout_dump"),
-    "view-locate":    ("cmd_view_locate",    "cmd_view_locate"),
-    "view-inspect":   ("cmd_view_inspect",   "cmd_view_inspect"),
-    "tap":            ("cmd_tap",            "cmd_tap"),
-    "devices":        ("cmd_devices",        "cmd_devices"),
-    "activity-stack": ("cmd_activity_stack", "cmd_activity_stack"),
-    "remote-command": ("cmd_remote_command", "cmd_remote_command"),
-    "report":         ("cmd_report",         "cmd_report"),
-    "wait-logs":      ("cmd_wait_logs",      "cmd_wait_logs"),
+    "instrument":      ("cmd_instrument",      "cmd_instrument"),
+    "layout-dump":     ("cmd_layout_dump",     "cmd_layout_dump"),
+    "view-locate":     ("cmd_view_locate",     "cmd_view_locate"),
+    "view-inspect":    ("cmd_view_inspect",    "cmd_view_inspect"),
+    "tap":             ("cmd_tap",             "cmd_tap"),
+    "devices":         ("cmd_devices",         "cmd_devices"),
+    "wait-logs":       ("cmd_wait_logs",       "cmd_wait_logs"),
+    "activity-stack":  ("cmd_activity_stack",  "cmd_activity_stack"),
+    "settings":        ("cmd_settings",        "cmd_settings"),
+    "install-skills":  ("cmd_install_skills",  "cmd_install_skills"),
+    "version":         ("cmd_version",         "cmd_version"),
+    "stop":            ("cmd_stop",            "cmd_stop"),
+    "report":          ("cmd_report",          "cmd_report"),
+    "remote-command":  ("cmd_remote_command",  "cmd_remote_command"),
 }
+
+# Top-level help groups ordered by everyday usage frequency.
+COMMAND_GROUPS = (
+    (
+        "Build & Deploy",
+        (
+            "deploy",
+            "compile",
+            "status",
+            "restart",
+            "gradle-build",
+            "clean-reinstall",
+            "instrument",
+        ),
+    ),
+    (
+        "UI Inspection & Interaction",
+        (
+            "layout-dump",
+            "view-locate",
+            "view-inspect",
+            "tap",
+        ),
+    ),
+    (
+        "Device & Runtime",
+        (
+            "devices",
+            "wait-logs",
+            "activity-stack",
+        ),
+    ),
+    (
+        "Setup & Utilities",
+        (
+            "settings",
+            "install-skills",
+            "version",
+            "stop",
+            "report",
+            "remote-command",
+        ),
+    ),
+)
 
 
 def top_usage() -> str:
-    lines = [USAGE_HEAD, "Subcommands:"]
-    for name in COMMANDS:
-        lines.append(f"  {name:<18} {COMMAND_HELP[name].summary}")
+    lines = [USAGE_HEAD, ""]
+    for group_title, names in COMMAND_GROUPS:
+        lines.append(f"{group_title}:")
+        for name in names:
+            lines.append(f"  {name:<18} {COMMAND_HELP[name].summary}")
+        lines.append("")
     lines.extend([
+        GLOBAL_OPTIONS_HELP,
         "",
         "Run 'jugg help <subcommand>' or 'jugg <subcommand> --help' for subcommand options.",
         "",

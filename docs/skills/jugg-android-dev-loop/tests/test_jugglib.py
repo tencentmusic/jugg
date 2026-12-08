@@ -1396,6 +1396,34 @@ class JuggHelpTest(unittest.TestCase):
 
         self.assertEqual(set(COMMAND_HELP.keys()), set(jugg.COMMANDS.keys()))
 
+    def test_command_groups_cover_all_commands_without_duplicates(self):
+        import jugg
+
+        grouped_names = [
+            name
+            for _, names in jugg.COMMAND_GROUPS
+            for name in names
+        ]
+        self.assertEqual(len(grouped_names), len(set(grouped_names)))
+        self.assertEqual(set(grouped_names), set(jugg.COMMANDS.keys()))
+
+    def test_top_level_help_lists_grouped_commands_before_global_options(self):
+        code, _, stderr = self._run_main(["jugg.py", "--help"])
+
+        self.assertEqual(code, 0)
+        self.assertIn("Usage: jugg [global-options] <subcommand> [options]", stderr)
+        sections = [
+            "Build & Deploy:",
+            "UI Inspection & Interaction:",
+            "Device & Runtime:",
+            "Setup & Utilities:",
+            "Global options:",
+        ]
+        positions = [stderr.index(section) for section in sections]
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(stderr.index("  deploy "), stderr.index("  settings "))
+        self.assertIn("--console=MODE", stderr)
+
     def test_init_is_not_a_public_command(self):
         code, _, stderr = self._run_main(["jugg.py", "init"])
 
