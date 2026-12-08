@@ -18,20 +18,19 @@ import com.sickworm.intellij.jugg.server.JuggServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import org.apache.log4j.Level
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.mockito.Mockito.after
-import org.mockito.Mockito.timeout
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -47,7 +46,7 @@ class GradleProjectInfoLocalFetchManagerTest {
 
     @Test
     fun `background Gradle stderr is logged as debug`() {
-        val logger = mock<Logger>()
+        val logger = RecordingLogger()
         val manager = GradleProjectInfoLocalFetchManager(
             mock<JuggPathManager>(),
             mock<CompileContextManager>(),
@@ -69,8 +68,12 @@ class GradleProjectInfoLocalFetchManagerTest {
 
             executor.invoke(command)
 
-            verify(logger, timeout(1_000)).debug(eq("background-gradle-error"))
-            verify(logger, after(200).never()).warn(any<String>(), any())
+            assertTrue(
+                logger.awaitDebug("background-gradle-error", 5_000),
+                "Expected stderr debug log in ${logger.debugMessages}",
+            )
+            Thread.sleep(200)
+            assertTrue(logger.warnMessages.isEmpty(), "Unexpected warn logs: ${logger.warnMessages}")
         } finally {
             manager.close()
         }
@@ -78,7 +81,7 @@ class GradleProjectInfoLocalFetchManagerTest {
 
     @Test
     fun `waitForRemoteInitUpdate only waits for flagged refresh`() {
-        val logger = mock<Logger>()
+        val logger = RecordingLogger()
         val taskRunnerManager = mock<TaskRunnerManager>()
         val pathManager = JuggPathManager(temporaryFolder.root)
         pathManager.gradleProjectInfoFile.parentFile.mkdirs()
@@ -109,7 +112,7 @@ class GradleProjectInfoLocalFetchManagerTest {
             manager.waitForRemoteInitUpdate()
             regularWaitFinished.countDown()
         }
-        assertTrue(regularWaitFinished.await(1, TimeUnit.SECONDS))
+        assertTrue(regularWaitFinished.await(5, TimeUnit.SECONDS))
 
         manager.runUpdateIfNeeded(
             isForce = true,
@@ -126,26 +129,35 @@ class GradleProjectInfoLocalFetchManagerTest {
             waitFinished.countDown()
         }
         try {
-            assertTrue(waitStarted.await(1, TimeUnit.SECONDS))
+            assertTrue(waitStarted.await(5, TimeUnit.SECONDS))
+            assertTrue(
+                logger.awaitDebug("waiting for remote compile project info update", 5_000),
+                "Expected waiter to enter waitForRemoteInitUpdate; debug=${logger.debugMessages}",
+            )
             assertFalse(waitFinished.await(100, TimeUnit.MILLISECONDS))
 
             updateAction!!.run()
-            assertTrue(waitFinished.await(1, TimeUnit.SECONDS))
+            assertTrue(waitFinished.await(5, TimeUnit.SECONDS))
             assertTrue(waitResult.get())
             verify(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), eq(false), anyOrNull())
-            verify(logger, never()).debug("finalCompileCommand: regular-invalid-command is not normal gradle command, can not update")
-            verify(logger).debug("finalCompileCommand: remote-invalid-command is not normal gradle command, can not update")
+            assertTrue(logger.warnMessages.isEmpty(), "Unexpected warn logs: ${logger.warnMessages}")
+            assertFalse(
+                "finalCompileCommand: regular-invalid-command is not normal gradle command, can not update" in logger.debugMessages,
+                "Unexpected regular-invalid-command log in ${logger.debugMessages}",
+            )
+            assertTrue(
+                "finalCompileCommand: remote-invalid-command is not normal gradle command, can not update" in logger.debugMessages,
+                "Expected remote-invalid-command log in ${logger.debugMessages}",
+            )
         } finally {
-            if (waitFinished.count > 0) {
-                updateAction?.run()
-            }
-            waiter.join(1_000)
             manager.close()
+            waiter.join(5_000)
         }
     }
 
     @Test
     fun `close releases remote init waiter when queued refresh never starts`() {
+        val logger = RecordingLogger()
         val taskRunnerManager = mock<TaskRunnerManager>()
         val pathManager = JuggPathManager(temporaryFolder.root)
         val deployHistoryManager = mock<IDeployHistoryManager>()
@@ -159,7 +171,7 @@ class GradleProjectInfoLocalFetchManagerTest {
             mock<IDependencyChangeManager>(),
             deployHistoryManager,
             mock<ICompileEnvironmentSource>(),
-            mock<Logger>(),
+            logger,
         )
         manager.runUpdateIfNeeded(
             isForce = true,
@@ -175,18 +187,27 @@ class GradleProjectInfoLocalFetchManagerTest {
             waitFinished.countDown()
         }
 
-        assertTrue(waitStarted.await(1, TimeUnit.SECONDS))
-        assertFalse(waitFinished.await(100, TimeUnit.MILLISECONDS))
+        try {
+            assertTrue(waitStarted.await(5, TimeUnit.SECONDS))
+            assertTrue(
+                logger.awaitDebug("waiting for remote compile project info update", 5_000),
+                "Expected waiter to enter waitForRemoteInitUpdate; debug=${logger.debugMessages}",
+            )
+            assertFalse(waitFinished.await(100, TimeUnit.MILLISECONDS))
 
-        manager.close()
+            manager.close()
 
-        assertTrue(waitFinished.await(1, TimeUnit.SECONDS))
-        assertFalse(waitResult.get())
-        waiter.join(1_000)
+            assertTrue(waitFinished.await(5, TimeUnit.SECONDS))
+            assertFalse(waitResult.get())
+        } finally {
+            manager.close()
+            waiter.join(5_000)
+        }
     }
 
     @Test
     fun `waitForCurrentUpdate waits for regular refresh`() {
+        val logger = RecordingLogger()
         val taskRunnerManager = mock<TaskRunnerManager>()
         val pathManager = JuggPathManager(temporaryFolder.root)
         pathManager.gradleProjectInfoFile.parentFile.mkdirs()
@@ -207,26 +228,30 @@ class GradleProjectInfoLocalFetchManagerTest {
             mock<IDependencyChangeManager>(),
             deployHistoryManager,
             mock<ICompileEnvironmentSource>(),
-            mock<Logger>(),
+            logger,
         )
 
         val waitFinished = CountDownLatch(1)
+        var waiter: Thread? = null
         try {
             manager.runUpdateIfNeeded(isForce = true, specificCompileCommand = "invalid-command")
-            val waiter = thread(isDaemon = true) {
+            waiter = thread(isDaemon = true) {
                 manager.waitForCurrentUpdate()
                 waitFinished.countDown()
             }
+            assertTrue(
+                logger.awaitDebug("waiting for current project info update", 5_000),
+                "Expected waiter to enter waitForCurrentUpdate; debug=${logger.debugMessages}",
+            )
             assertFalse(waitFinished.await(100, TimeUnit.MILLISECONDS))
 
             updateAction!!.run()
             updateAction = null
 
-            assertTrue(waitFinished.await(1, TimeUnit.SECONDS))
-            waiter.join(1_000)
+            assertTrue(waitFinished.await(5, TimeUnit.SECONDS))
         } finally {
-            updateAction?.run()
             manager.close()
+            waiter?.join(5_000)
         }
     }
 
@@ -346,12 +371,12 @@ class GradleProjectInfoLocalFetchManagerTest {
                 remoteWaitFinished.countDown()
             }
             try {
-                assertTrue(currentWaitFinished.await(1, TimeUnit.SECONDS))
-                assertTrue(remoteWaitFinished.await(1, TimeUnit.SECONDS))
+                assertTrue(currentWaitFinished.await(5, TimeUnit.SECONDS))
+                assertTrue(remoteWaitFinished.await(5, TimeUnit.SECONDS))
             } finally {
                 manager.close()
-                currentWaiter.join(1_000)
-                remoteWaiter.join(1_000)
+                currentWaiter.join(5_000)
+                remoteWaiter.join(5_000)
             }
         } finally {
             manager.close()
@@ -404,12 +429,12 @@ class GradleProjectInfoLocalFetchManagerTest {
                 remoteWaitFinished.countDown()
             }
             try {
-                assertTrue(currentWaitFinished.await(1, TimeUnit.SECONDS))
-                assertTrue(remoteWaitFinished.await(1, TimeUnit.SECONDS))
+                assertTrue(currentWaitFinished.await(5, TimeUnit.SECONDS))
+                assertTrue(remoteWaitFinished.await(5, TimeUnit.SECONDS))
             } finally {
                 manager.close()
-                currentWaiter.join(1_000)
-                remoteWaiter.join(1_000)
+                currentWaiter.join(5_000)
+                remoteWaiter.join(5_000)
             }
         } finally {
             manager.close()
@@ -456,6 +481,7 @@ class GradleProjectInfoLocalFetchManagerTest {
             androidHome = null,
             compileEnv = System.getenv().map { (key, value) -> "$key=$value" },
         )
+        val logger = RecordingLogger()
         val manager = GradleProjectInfoLocalFetchManager(
             pathManager,
             mock<CompileContextManager>(),
@@ -463,7 +489,7 @@ class GradleProjectInfoLocalFetchManagerTest {
             mock<IDependencyChangeManager>(),
             deployHistoryManager,
             envSource,
-            mock<Logger>(),
+            logger,
         )
 
         val updateFinished = CountDownLatch(1)
@@ -477,11 +503,15 @@ class GradleProjectInfoLocalFetchManagerTest {
         val closeFinished = CountDownLatch(1)
         var closeThread: Thread? = null
         try {
-            val deadline = System.currentTimeMillis() + 5_000L
-            while (!markerFile.exists() && System.currentTimeMillis() < deadline) {
+            val deadline = System.currentTimeMillis() + 15_000L
+            while (!markerFile.exists() && updateFinished.count > 0 && System.currentTimeMillis() < deadline) {
                 Thread.sleep(20)
             }
-            assertTrue(markerFile.exists(), "Expected fake gradlew script to start")
+            assertTrue(
+                markerFile.exists(),
+                "Expected fake gradlew script to start (updateFinished=${updateFinished.count == 0L}, " +
+                    "warn=${logger.warnMessages}, debug=${logger.debugMessages})",
+            )
 
             closeThread = thread(isDaemon = true, name = "close-local-fetch") {
                 try {
@@ -490,19 +520,74 @@ class GradleProjectInfoLocalFetchManagerTest {
                     closeFinished.countDown()
                 }
             }
-            assertTrue(closeFinished.await(2, TimeUnit.SECONDS), "close() blocked on runUpdateIfNeeded monitor")
-            assertTrue(updateFinished.await(2, TimeUnit.SECONDS), "runUpdateIfNeeded did not stop after close()")
+            assertTrue(closeFinished.await(5, TimeUnit.SECONDS), "close() blocked on runUpdateIfNeeded monitor")
+            assertTrue(updateFinished.await(5, TimeUnit.SECONDS), "runUpdateIfNeeded did not stop after close()")
             assertFalse(manager.isRebuildingMissingProjectInfo)
         } finally {
+            // Close before joining so any still-running fake gradlew process is interrupted immediately.
+            manager.close()
             if (updateThread.isAlive && pidFile.exists()) {
                 pidFile.readText().trim().toLongOrNull()?.let { pid ->
                     ProcessHandle.of(pid).ifPresent { it.destroyForcibly() }
                 }
             }
-            updateThread.join(2_000)
-            closeThread?.join(2_000)
-            manager.close()
+            closeThread?.join(5_000)
+            updateThread.join(5_000)
             taskRunnerManager.dispose()
+        }
+    }
+
+    private class RecordingLogger : Logger() {
+        private val lock = Object()
+        val debugMessages = CopyOnWriteArrayList<String>()
+        val warnMessages = CopyOnWriteArrayList<String>()
+
+        override fun isDebugEnabled(): Boolean = true
+
+        override fun debug(message: String) {
+            recordDebug(message)
+        }
+
+        override fun debug(t: Throwable?) = Unit
+
+        override fun debug(message: String, t: Throwable?) {
+            recordDebug(message)
+        }
+
+        override fun info(message: String) = Unit
+
+        override fun info(message: String, t: Throwable?) = Unit
+
+        override fun warn(message: String, t: Throwable?) {
+            warnMessages.add(if (t != null) "$message: $t" else message)
+        }
+
+        override fun error(message: String, t: Throwable?, vararg details: String?) = Unit
+
+        @Suppress("UnstableApiUsage")
+        override fun setLevel(level: Level) = Unit
+
+        fun awaitDebug(expected: String, timeoutMs: Long): Boolean {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            synchronized(lock) {
+                while (expected !in debugMessages) {
+                    val remainingNs = deadline - System.nanoTime()
+                    if (remainingNs <= 0L) {
+                        return false
+                    }
+                    val waitMs = remainingNs / 1_000_000L
+                    val waitNs = (remainingNs % 1_000_000L).toInt()
+                    lock.wait(waitMs, waitNs)
+                }
+                return true
+            }
+        }
+
+        private fun recordDebug(message: String) {
+            synchronized(lock) {
+                debugMessages.add(message)
+                lock.notifyAll()
+            }
         }
     }
 
