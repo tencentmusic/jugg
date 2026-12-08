@@ -179,7 +179,8 @@ class StandaloneDeviceManager(adbFile: File) : AutoCloseable {
             if (referenceCount > 0) return
             connection = null
             referenceCount = 0
-            AndroidDebugBridge.disconnectBridge()
+            // Terminate ddmlib locally without disconnectBridge(), which invokes global `adb kill-server`
+            // and disrupts other parallel workers or IDE sessions sharing the host ADB server.
             AndroidDebugBridge.terminate()
         }
     }

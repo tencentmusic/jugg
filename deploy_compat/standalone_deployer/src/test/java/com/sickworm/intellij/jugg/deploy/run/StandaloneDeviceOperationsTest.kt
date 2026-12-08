@@ -103,8 +103,35 @@ class StandaloneDeviceOperationsTest {
                 assertEquals(workingAdb.absolutePath, manager.adbExecutablePath)
             }
 
-            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.times(1))
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.never())
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge(any(), any()) }, Mockito.never())
             adbBridge.verify({ AndroidDebugBridge.terminate() }, Mockito.times(2))
+        }
+    }
+
+    @Test
+    fun `closing last standalone device manager terminates ddmlib without disconnecting global adb bridge`() {
+        val workingAdb = File("working-sdk/platform-tools/adb")
+        val bridge = mock<AndroidDebugBridge>()
+        whenever(bridge.hasInitialDeviceList()).thenReturn(true)
+
+        Mockito.mockStatic(AndroidDebugBridge::class.java).use { adbBridge ->
+            adbBridge.`when`<AndroidDebugBridge?> { AndroidDebugBridge.createBridge(workingAdb.absolutePath, false) }
+                .thenReturn(bridge)
+
+            val first = StandaloneDeviceManager(workingAdb)
+            val second = StandaloneDeviceManager(workingAdb)
+
+            second.close()
+            adbBridge.verify({ AndroidDebugBridge.terminate() }, Mockito.never())
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.never())
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge(any(), any()) }, Mockito.never())
+
+            first.close()
+            first.close()
+            adbBridge.verify({ AndroidDebugBridge.terminate() }, Mockito.times(1))
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.never())
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge(any(), any()) }, Mockito.never())
         }
     }
 
@@ -134,7 +161,8 @@ class StandaloneDeviceOperationsTest {
                 assertEquals(workingAdb.absolutePath, manager.adbExecutablePath)
             }
 
-            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.times(1))
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.never())
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge(any(), any()) }, Mockito.never())
             adbBridge.verify({ AndroidDebugBridge.terminate() }, Mockito.times(2))
         }
     }
@@ -166,7 +194,8 @@ class StandaloneDeviceOperationsTest {
                 assertEquals(workingAdb.absolutePath, first.adbExecutablePath)
             }
 
-            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.times(1))
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge() }, Mockito.never())
+            adbBridge.verify({ AndroidDebugBridge.disconnectBridge(any(), any()) }, Mockito.never())
             adbBridge.verify({ AndroidDebugBridge.terminate() }, Mockito.times(1))
         }
     }
