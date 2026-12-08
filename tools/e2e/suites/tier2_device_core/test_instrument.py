@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from tools.e2e.harness import (
@@ -333,6 +334,48 @@ class TestInstrumentE2e(E2eTestCase):
             self.workspace.restore_sources()
             self.client.status(refresh_changes=True, timeout=60)
 
+    def test_03b_incremental_added_android_test_method_runs_updated_test_apk(self) -> None:
+        """Adding a new @Test method to AppLogicInstrumentedTest runs incrementally and logs its marker."""
+        self._ensure_android_test_baseline()
+        marker = "JUGG_ANDROID_TEST_INCREMENTAL_MARKER_V2"
+        new_method = "incrementalAndroidTestMarker"
+        try:
+            self.workspace.replace_text(
+                APP_LOGIC_TEST_REL,
+                '        assertEquals("smoke;regression", args.getString("tags"))\n    }\n}',
+                (
+                    '        assertEquals("smoke;regression", args.getString("tags"))\n'
+                    "    }\n\n"
+                    "    @Test\n"
+                    f"    fun {new_method}() {{\n"
+                    f'        Log.i("AppLogicInstrumentedTest", "{marker}")\n'
+                    "    }\n"
+                    "}"
+                ),
+            )
+            refresh = self.client.status(refresh_changes=True, timeout=60)
+            self.assert_cli_ok(refresh, "refresh before added androidTest method run")
+
+            self.device.logcat_clear()
+            res = self.client.instrument(
+                APP_LOGIC_TEST_REL,
+                method=new_method,
+                timeout=300,
+            )
+            self._assert_instrument_incremental_ok(
+                res,
+                "incremental run of newly added androidTest method",
+            )
+            logcat = self.device.logcat_dump(tag="AppLogicInstrumentedTest", lines=200)
+            self.assertIn(
+                marker,
+                logcat,
+                f"Updated androidTest marker {marker!r} not found in device logcat:\n{logcat}",
+            )
+        finally:
+            self.workspace.restore_sources()
+            self.client.status(refresh_changes=True, timeout=60)
+
     def test_04_library_android_test_backfill_and_subsequent_app_deploy(self) -> None:
         """Library androidTest triggers lazy Test APK backfill and leaves normal app deploy healthy."""
         self._ensure_android_test_baseline()
@@ -383,3 +426,129 @@ class TestInstrumentE2e(E2eTestCase):
         finally:
             self.workspace.restore_sources()
             self.client.status(refresh_changes=True, timeout=60)
+
+    def _resolve_log_dir(self, result: CliResult) -> Path:
+        log_path_raw = str(result.data.get("logPath") or "").strip()
+        if log_path_raw:
+            return Path(log_path_raw).parent
+        return self.workspace.project_dir / "build" / "jugg" / "log"
+
+    @staticmethod
+    def _snapshot_compile_log_offsets(log_dir: Path) -> dict[Path, int]:
+        offsets: dict[Path, int] = {}
+        if not log_dir.is_dir():
+            return offsets
+        for path in log_dir.glob("compile_*.log"):
+            try:
+                resolved = path.resolve()
+                if resolved.is_file() and resolved not in offsets:
+                    offsets[resolved] = resolved.stat().st_size
+            except OSError:
+                continue
+        return offsets
+
+    @staticmethod
+    def _read_compile_logs_since(log_dir: Path, before_offsets: dict[Path, int]) -> str:
+        if not log_dir.is_dir():
+            return ""
+        seen: set[Path] = set()
+        real_files: list[Path] = []
+        for path in log_dir.glob("compile_*.log"):
+            try:
+                resolved = path.resolve()
+                if resolved.is_file() and resolved not in seen:
+                    seen.add(resolved)
+                    real_files.append(resolved)
+            except OSError:
+                continue
+        real_files.sort(key=lambda p: p.stat().st_mtime)
+        chunks: list[str] = []
+        for resolved in real_files:
+            start = before_offsets.get(resolved, 0)
+            data = resolved.read_bytes()
+            if len(data) > start:
+                chunks.append(data[start:].decode("utf-8", errors="replace"))
+        return "\n".join(chunks)
+
+    def test_05_app_run_with_android_test_enabled_uses_normal_no_change_flow(self) -> None:
+        """App deploy with enabledAndroidTest=true uses normal no-change fallback instead of androidTest shortcut."""
+        self._ensure_android_test_baseline()
+        self.addCleanup(
+            lambda: self.client.settings("reset", "isConfirmFallbackWhenNoFileChanges", timeout=30)
+        )
+        set_res = self.client.settings(
+            "set",
+            "isConfirmFallbackWhenNoFileChanges",
+            "false",
+            timeout=30,
+        )
+        self.assert_cli_ok(set_res, "disable isConfirmFallbackWhenNoFileChanges")
+        self.assertIs(set_res.data.get("value"), False)
+
+        # Ensure workspace is clean and flush any restored files so hasRun is established with 0 pending changes.
+        self.workspace.restore_sources()
+        self.assert_cli_ok(
+            self.client.status(refresh_changes=True, timeout=60),
+            "refresh before first app deploy",
+        )
+        first_app_deploy = self.client.deploy(timeout=300)
+        assert_incremental_deploy_ok(
+            self,
+            first_app_deploy,
+            allow_noop=True,
+            context="first app deploy to establish hasRun under ANDROID_TEST target",
+        )
+
+        # Verify an androidTest run with no file changes still takes the direct-deploy shortcut.
+        inst_noop = self.client.instrument(
+            APP_LOGIC_TEST_REL,
+            method="targetContextUsesAppPackage",
+            timeout=300,
+        )
+        self._assert_instrument_incremental_ok(
+            inst_noop,
+            "no-change androidTest run should still deploy directly",
+        )
+
+        # Snapshot log offsets before the second app deploy because Gradle fallback calls
+        # JuggLogger.resetLatestCompileLog(), rotating pre-fallback lines into the previous log file.
+        log_dir = self._resolve_log_dir(inst_noop)
+        before_offsets = self._snapshot_compile_log_offsets(log_dir)
+
+        # Now run an app deploy with no file changes: must fall back to Gradle via normal no-change flow.
+        second_app_deploy = self.client.deploy(timeout=600)
+        self.assert_cli_ok(second_app_deploy, "second no-change app deploy fallback")
+        self.assertIs(
+            second_app_deploy.is_compile_success,
+            True,
+            f"Expected compile success on fallback deploy: {second_app_deploy.json_data}",
+        )
+        self.assertIs(
+            second_app_deploy.is_deploy_success,
+            True,
+            f"Expected deploy success on fallback deploy: {second_app_deploy.json_data}",
+        )
+        run_result = second_app_deploy.data.get("runResult")
+        self.assertIsInstance(
+            run_result,
+            dict,
+            f"Expected runResult dict in fallback deploy response: {second_app_deploy.json_data}",
+        )
+        assert isinstance(run_result, dict)
+        self.assertIs(
+            run_result.get("isGradleCompile"),
+            True,
+            f"Expected no-change app deploy to fall back to Gradle (isGradleCompile=True): "
+            f"{second_app_deploy.json_data}",
+        )
+        project_log = self._read_compile_logs_since(log_dir, before_offsets)
+        self.assertIn(
+            "No file changes. will fallback to gradle compile.",
+            project_log,
+            f"Expected normal no-change fallback log in compile log:\n{project_log}",
+        )
+        self.assertNotIn(
+            "No file changes for androidTest, but current run should deploy directly.",
+            project_log,
+            f"App deploy must not take androidTest no-change shortcut:\n{project_log}",
+        )
