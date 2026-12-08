@@ -91,10 +91,28 @@ class JuggConfigurationRunner(
         }
 
         cancelCurrentTask(processHandler) {
-            val taskHandler = askAiInvestigation.wrapCompileUiHandler(compileUiHandler, consoleView, options,
-                System.currentTimeMillis())
-            currentCompileUiHandler = taskHandler
-            currentTask = juggRunningTaskCreator.createAndRun(options, taskHandler, androidTestRunSpec)
+            try {
+                val taskHandler = askAiInvestigation.wrapCompileUiHandler(compileUiHandler, consoleView, options,
+                    System.currentTimeMillis())
+                currentCompileUiHandler = taskHandler
+                currentTask = juggRunningTaskCreator.createAndRun(options, taskHandler, androidTestRunSpec)
+            } catch (t: Throwable) {
+                val reason = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.name
+                logger.warn("Start Jugg running task failed: $reason", t)
+                runCatching {
+                    processHandler.notifyTextAvailable("Failed to start Jugg task: $reason\n", ProcessOutputType.STDERR)
+                    processHandler.destroyProcess()
+                }
+                compileUiHandler.onEnd(
+                    RunResult(
+                        isGradleCompile = false,
+                        isCompileSuccess = false,
+                        isDeploySuccess = false,
+                        isCancel = false,
+                        failedReason = reason,
+                    )
+                )
+            }
         }
         ForceGradleCompileHelper.isCleanAndReinstallNextTime = false
         ForceGradleCompileHelper.isForceGradleCompileNextTime = false
@@ -209,7 +227,16 @@ class JuggConfigurationRunner(
             )
 
         var runResultFinal: RunResult? = null
+        var isFinished = false
         val waitLock = Object()
+        fun completeInvocation(runResult: RunResult) {
+            synchronized(waitLock) {
+                if (isFinished) return
+                runResultFinal = runResult
+                isFinished = true
+                waitLock.notifyAll()
+            }
+        }
         val compileUiHandler = object : JuggCompileUiHandler(
             project,
             isForceGradleCompile = ForceGradleCompileHelper.isForceGradleCompileNextTime,
@@ -223,30 +250,52 @@ class JuggConfigurationRunner(
             userActions = userActions,
         ) {
             override fun onEnd(runResult: RunResult) {
-                synchronized(waitLock) {
-                    runResultFinal = runResult
-                    waitLock.notify()
-                }
+                completeInvocation(runResult)
             }
         }
 
         val logCollector = RunLogCollector()
         JuggLogger.listenProjectLog(project, logCollector)
-        if (isRpcMode) {
-            gitFileChangesDetector.updateChangedFiles()
-        }
+        try {
+            if (isRpcMode) {
+                gitFileChangesDetector.updateChangedFiles()
+            }
 
-        SwingUtilities.invokeLater {
-            val executor = DefaultRunExecutor.getRunExecutorInstance()
-            val executionResult = runTask(compileOptions, compileUiHandler, null, null, androidTestRunSpec)
-            val descriptor = createRunContentDescriptor(executionResult, runConfigurationName)
-            RunContentManager.getInstance(project).showRunContent(executor, descriptor)
-        }
+            SwingUtilities.invokeLater {
+                val executionResult = try {
+                    runTask(compileOptions, compileUiHandler, null, null, androidTestRunSpec)
+                } catch (t: Throwable) {
+                    val reason = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.name
+                    logger.warn("Run Jugg configuration on EDT failed: $reason", t)
+                    completeInvocation(
+                        RunResult(
+                            isGradleCompile = false,
+                            isCompileSuccess = false,
+                            isDeploySuccess = false,
+                            isCancel = false,
+                            failedReason = reason,
+                        )
+                    )
+                    return@invokeLater
+                }
+                try {
+                    val executor = DefaultRunExecutor.getRunExecutorInstance()
+                    val descriptor = createRunContentDescriptor(executionResult, runConfigurationName)
+                    RunContentManager.getInstance(project).showRunContent(executor, descriptor)
+                } catch (t: Throwable) {
+                    // Best-effort UI attachment: never fail a task that has already been started.
+                    logger.warn("Show Jugg run content failed.", t)
+                }
+            }
 
-        synchronized(waitLock) {
-            waitLock.wait()
+            synchronized(waitLock) {
+                while (!isFinished) {
+                    waitLock.wait()
+                }
+            }
+        } finally {
+            JuggLogger.stopListenProjectLog(project, logCollector)
         }
-        JuggLogger.stopListenProjectLog(project, logCollector)
 
         val runResult = runResultFinal
         val isSuccess = runResult?.isInvocationSuccess(isSkipDeploy) ?: false
@@ -256,7 +305,8 @@ class JuggConfigurationRunner(
             runResult = runResult,
             detail = detail,
             errorMessage = if (!isSuccess) runResult?.let { r ->
-                if (r.isCompileSuccess) r.failedReason ?: "deploy failed" else "compile failed"
+                r.failedReason?.takeIf { it.isNotBlank() }
+                    ?: if (r.isCompileSuccess) "deploy failed" else "compile failed"
             } else null,
         )
     }

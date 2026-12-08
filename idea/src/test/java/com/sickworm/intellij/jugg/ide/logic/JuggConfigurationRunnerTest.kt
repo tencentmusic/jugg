@@ -1,29 +1,61 @@
 package com.sickworm.intellij.jugg.ide.logic
 
 import com.intellij.execution.ExecutionResult
+import com.intellij.execution.Executor
+import com.intellij.execution.ExecutorRegistry
+import com.intellij.execution.RunManager
 import com.intellij.execution.RunnerAndConfigurationSettings
 import com.intellij.execution.configurations.RunConfiguration
+import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.ui.ConsoleView
+import com.intellij.execution.ui.RunContentManager
+import com.intellij.mock.MockApplication
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
+import com.sickworm.intellij.jugg.JuggException
 import com.sickworm.intellij.jugg.ai.mcp.RunLogCollector
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
-import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.deploy.FullBuildInfo
+import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
+import com.sickworm.intellij.jugg.deploy.IJuggRunningTaskStatusManager
 import com.sickworm.intellij.jugg.deploy.instrument.InstrumentationEvent
+import com.sickworm.intellij.jugg.diagnostics.AskAiInvestigation
+import com.sickworm.intellij.jugg.ide.JuggConfigurationType
 import com.sickworm.intellij.jugg.ide.JuggRunConfiguration
 import com.sickworm.intellij.jugg.ide.JuggRunConfigurationOptions
 import com.sickworm.intellij.jugg.ide.bean.IProcessHandler
 import com.sickworm.intellij.jugg.ide.ui.ProcessHandlerLoggerWrapper
+import com.sickworm.intellij.jugg.logger.JuggLogger
+import com.sickworm.intellij.jugg.mock.TestGlobal
+import com.sickworm.intellij.jugg.project.change.GitFileChangesDetector
+import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.mockito.Mockito
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import java.awt.AWTEvent
+import java.awt.EventQueue
+import java.awt.Toolkit
+import java.awt.event.InvocationEvent
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JPanel
 
 class JuggConfigurationRunnerTest {
@@ -197,6 +229,323 @@ class JuggConfigurationRunnerTest {
         assertTrue(logs.contains("Run again directly will fall back to gradle compile."))
         assertTrue(logs.contains("Final compile exception"))
         assertFalse(logs.contains("IllegalStateException: missing symbol"))
+    }
+
+    @Test
+    fun `runFirstConfiguration returns failure instead of hanging when EDT runTask throws synchronously`() {
+        ensureDefaultRunExecutorRegistered()
+        val projectDir = Files.createTempDirectory("jugg-config-runner-throw").toFile()
+        val executorService = Executors.newSingleThreadExecutor()
+        val project = mock<Project>()
+        whenever(project.basePath).thenReturn(projectDir.absolutePath)
+        JuggLogger.register(project, projectDir.resolve("logs"))
+        try {
+            val runManager = mock<RunManager>()
+            val runContentManager = mock<RunContentManager>()
+            val settings = createJuggSettings("jugg:app", "./gradlew :app:assembleDebug")
+            whenever(project.getService(RunManager::class.java)).thenReturn(runManager)
+            whenever(project.getService(RunContentManager::class.java)).thenReturn(runContentManager)
+            whenever(runManager.selectedConfiguration).thenReturn(settings)
+            whenever(runManager.getConfigurationSettingsList(JuggConfigurationType::class.java)).thenReturn(listOf(settings))
+
+            val askAiInvestigation = mock<AskAiInvestigation>()
+            whenever(askAiInvestigation.wrapCompileUiHandler(any(), any(), any(), any())).thenAnswer {
+                it.getArgument<CompileUiHandler>(0)
+            }
+            val expectedException = JuggException.androidHomeNotFound()
+            val taskCreator = mock<IJuggRunningTaskCreator>()
+            whenever(taskCreator.createAndRun(any(), any(), anyOrNull())).thenAnswer { throw expectedException }
+
+            val runner = JuggConfigurationRunner(
+                project = project,
+                pathManager = JuggPathManager(projectDir),
+                deployHistoryManager = mock<IDeployHistoryManager>(),
+                juggRunningTaskStatusManager = mock<IJuggRunningTaskStatusManager>(),
+                juggRunningTaskCreator = taskCreator,
+                gitFileChangesDetector = mock<GitFileChangesDetector>(),
+                logger = TestGlobal.logger,
+                userActions = null,
+                askAiInvestigation = askAiInvestigation,
+            )
+
+            val future = executorService.submit<JuggRunInvocationResult> {
+                runner.runFirstConfiguration(isRpcMode = false)
+            }
+
+            val result = try {
+                future.get(3, TimeUnit.SECONDS)
+            } finally {
+                future.cancel(true)
+            }
+
+            verify(taskCreator).createAndRun(any(), any(), anyOrNull())
+            assertFalse(result.isSuccess)
+            assertEquals(expectedException.message, result.errorMessage)
+            assertEquals(expectedException.message, result.runResult?.failedReason)
+        } finally {
+            JuggLogger.unregister(project)
+            executorService.shutdownNow()
+            projectDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `runFirstConfiguration does not deadlock when onEnd completes synchronously before wait`() {
+        ensureDefaultRunExecutorRegistered()
+        val projectDir = Files.createTempDirectory("jugg-config-runner-sync-end").toFile()
+        val executorService = Executors.newSingleThreadExecutor()
+        val project = mock<Project>()
+        whenever(project.basePath).thenReturn(projectDir.absolutePath)
+        JuggLogger.register(project, projectDir.resolve("logs"))
+        val configResolved = AtomicBoolean(false)
+        val onEndFinishedLatch = CountDownLatch(1)
+        val runnerThread = AtomicReference<Thread>()
+        val blockingQueue = object : EventQueue() {
+            override fun postEvent(theEvent: AWTEvent) {
+                super.postEvent(theEvent)
+                // Delay only the runner thread's invokeLater return until EDT finishes onEnd()
+                // so the caller reaches waitLock after notify() without intercepting EDT events.
+                if (theEvent is InvocationEvent &&
+                    Thread.currentThread() === runnerThread.get() &&
+                    configResolved.compareAndSet(true, false)
+                ) {
+                    onEndFinishedLatch.await(3, TimeUnit.SECONDS)
+                }
+            }
+
+            fun restore() {
+                pop()
+            }
+        }
+        Toolkit.getDefaultToolkit().systemEventQueue.push(blockingQueue)
+        try {
+            val runManager = mock<RunManager>()
+            val runContentManager = mock<RunContentManager>()
+            val settings = createJuggSettings("jugg:app", "./gradlew :app:assembleDebug")
+            whenever(project.getService(RunManager::class.java)).thenReturn(runManager)
+            whenever(project.getService(RunContentManager::class.java)).thenReturn(runContentManager)
+            whenever(runManager.selectedConfiguration).thenAnswer {
+                configResolved.set(true)
+                settings
+            }
+            whenever(runManager.getConfigurationSettingsList(JuggConfigurationType::class.java)).thenReturn(listOf(settings))
+
+            val askAiInvestigation = mock<AskAiInvestigation>()
+            whenever(askAiInvestigation.wrapCompileUiHandler(any(), any(), any(), any())).thenAnswer {
+                it.getArgument<CompileUiHandler>(0)
+            }
+            val expectedRunResult = RunResult(
+                isGradleCompile = false,
+                isCompileSuccess = true,
+                isDeploySuccess = true,
+                isCancel = false,
+            )
+            val taskCreator = mock<IJuggRunningTaskCreator>()
+            whenever(taskCreator.createAndRun(any(), any(), anyOrNull())).thenAnswer { invocation ->
+                invocation.getArgument<CompileUiHandler>(1).onEnd(expectedRunResult)
+                onEndFinishedLatch.countDown()
+                mock<IJuggRunningTask>()
+            }
+
+            val runner = JuggConfigurationRunner(
+                project = project,
+                pathManager = JuggPathManager(projectDir),
+                deployHistoryManager = mock<IDeployHistoryManager>(),
+                juggRunningTaskStatusManager = mock<IJuggRunningTaskStatusManager>(),
+                juggRunningTaskCreator = taskCreator,
+                gitFileChangesDetector = mock<GitFileChangesDetector>(),
+                logger = TestGlobal.logger,
+                userActions = null,
+                askAiInvestigation = askAiInvestigation,
+            )
+
+            val future = executorService.submit<JuggRunInvocationResult> {
+                runnerThread.set(Thread.currentThread())
+                runner.runFirstConfiguration(isRpcMode = false)
+            }
+
+            val result = try {
+                future.get(3, TimeUnit.SECONDS)
+            } finally {
+                future.cancel(true)
+            }
+
+            assertTrue(result.isSuccess)
+            assertEquals(expectedRunResult, result.runResult)
+            assertNull(result.errorMessage)
+        } finally {
+            blockingQueue.restore()
+            JuggLogger.unregister(project)
+            executorService.shutdownNow()
+            projectDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `runFirstConfiguration returns failure instead of hanging when async cancel callback throws`() {
+        ensureDefaultRunExecutorRegistered()
+        val projectDir = Files.createTempDirectory("jugg-config-runner-cancel-throw").toFile()
+        val executorService = Executors.newSingleThreadExecutor()
+        val cancelExecutor = Executors.newSingleThreadExecutor()
+        val project = mock<Project>()
+        whenever(project.basePath).thenReturn(projectDir.absolutePath)
+        JuggLogger.register(project, projectDir.resolve("logs"))
+        try {
+            val runManager = mock<RunManager>()
+            val runContentManager = mock<RunContentManager>()
+            val settings = createJuggSettings("jugg:app", "./gradlew :app:assembleDebug")
+            whenever(project.getService(RunManager::class.java)).thenReturn(runManager)
+            whenever(project.getService(RunContentManager::class.java)).thenReturn(runContentManager)
+            whenever(runManager.selectedConfiguration).thenReturn(settings)
+            whenever(runManager.getConfigurationSettingsList(JuggConfigurationType::class.java)).thenReturn(listOf(settings))
+
+            val secondProcessHandler = AtomicReference<IProcessHandler>()
+            val askAiInvestigation = mock<AskAiInvestigation>()
+            whenever(askAiInvestigation.wrapCompileUiHandler(any(), any(), any(), any())).thenAnswer { invocation ->
+                val handler = invocation.getArgument<CompileUiHandler>(0)
+                secondProcessHandler.set(handler.processHandler)
+                handler
+            }
+
+            val runningTask = mock<IJuggRunningTask>()
+            whenever(runningTask.isRunning).thenReturn(true)
+            whenever(runningTask.cancel(any())).thenAnswer { invocation ->
+                val onFinish = invocation.getArgument<() -> Unit>(0)
+                cancelExecutor.submit { onFinish() }
+                Unit
+            }
+
+            val expectedException = JuggException.androidHomeNotFound()
+            val callCount = AtomicInteger(0)
+            val taskCreator = mock<IJuggRunningTaskCreator>()
+            whenever(taskCreator.createAndRun(any(), any(), anyOrNull())).thenAnswer {
+                if (callCount.incrementAndGet() == 1) {
+                    runningTask
+                } else {
+                    throw expectedException
+                }
+            }
+
+            val pathManager = JuggPathManager(projectDir)
+            val runner = JuggConfigurationRunner(
+                project = project,
+                pathManager = pathManager,
+                deployHistoryManager = mock<IDeployHistoryManager>(),
+                juggRunningTaskStatusManager = mock<IJuggRunningTaskStatusManager>(),
+                juggRunningTaskCreator = taskCreator,
+                gitFileChangesDetector = mock<GitFileChangesDetector>(),
+                logger = TestGlobal.logger,
+                userActions = null,
+                askAiInvestigation = askAiInvestigation,
+            )
+
+            // Seed an active running task so the next run goes through the async cancel callback path.
+            val firstOptions = (settings.configuration as JuggRunConfiguration).state!!.toCompileOptions(pathManager)
+            runner.runTask(firstOptions, mock<CompileUiHandler>(), null, null, null)
+
+            val future = executorService.submit<JuggRunInvocationResult> {
+                runner.runFirstConfiguration(isRpcMode = false)
+            }
+
+            val result = try {
+                future.get(3, TimeUnit.SECONDS)
+            } finally {
+                future.cancel(true)
+            }
+
+            assertFalse(result.isSuccess)
+            assertEquals(expectedException.message, result.errorMessage)
+            assertEquals(expectedException.message, result.runResult?.failedReason)
+            assertTrue(secondProcessHandler.get()?.isCanceled == true)
+        } finally {
+            JuggLogger.unregister(project)
+            cancelExecutor.shutdownNow()
+            executorService.shutdownNow()
+            projectDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `runFirstConfiguration succeeds when showRunContent throws after task starts`() {
+        ensureDefaultRunExecutorRegistered()
+        val projectDir = Files.createTempDirectory("jugg-config-runner-ui-throw").toFile()
+        val executorService = Executors.newSingleThreadExecutor()
+        val taskExecutor = Executors.newSingleThreadExecutor()
+        val project = mock<Project>()
+        whenever(project.basePath).thenReturn(projectDir.absolutePath)
+        JuggLogger.register(project, projectDir.resolve("logs"))
+        try {
+            val runManager = mock<RunManager>()
+            val runContentManager = mock<RunContentManager>()
+            val settings = createJuggSettings("jugg:app", "./gradlew :app:assembleDebug")
+            whenever(project.getService(RunManager::class.java)).thenReturn(runManager)
+            whenever(project.getService(RunContentManager::class.java)).thenReturn(runContentManager)
+            whenever(runManager.selectedConfiguration).thenReturn(settings)
+            whenever(runManager.getConfigurationSettingsList(JuggConfigurationType::class.java)).thenReturn(listOf(settings))
+            whenever(runContentManager.showRunContent(any(), any())).thenThrow(IllegalStateException("tool window unavailable"))
+
+            val askAiInvestigation = mock<AskAiInvestigation>()
+            whenever(askAiInvestigation.wrapCompileUiHandler(any(), any(), any(), any())).thenAnswer {
+                it.getArgument<CompileUiHandler>(0)
+            }
+            val expectedRunResult = RunResult(
+                isGradleCompile = false,
+                isCompileSuccess = true,
+                isDeploySuccess = true,
+                isCancel = false,
+            )
+            val taskCreator = mock<IJuggRunningTaskCreator>()
+            whenever(taskCreator.createAndRun(any(), any(), anyOrNull())).thenAnswer { invocation ->
+                val handler = invocation.getArgument<CompileUiHandler>(1)
+                taskExecutor.submit {
+                    Thread.sleep(50)
+                    handler.onEnd(expectedRunResult)
+                }
+                mock<IJuggRunningTask>()
+            }
+
+            val runner = JuggConfigurationRunner(
+                project = project,
+                pathManager = JuggPathManager(projectDir),
+                deployHistoryManager = mock<IDeployHistoryManager>(),
+                juggRunningTaskStatusManager = mock<IJuggRunningTaskStatusManager>(),
+                juggRunningTaskCreator = taskCreator,
+                gitFileChangesDetector = mock<GitFileChangesDetector>(),
+                logger = TestGlobal.logger,
+                userActions = null,
+                askAiInvestigation = askAiInvestigation,
+            )
+
+            val future = executorService.submit<JuggRunInvocationResult> {
+                runner.runFirstConfiguration(isRpcMode = false)
+            }
+
+            val result = try {
+                future.get(3, TimeUnit.SECONDS)
+            } finally {
+                future.cancel(true)
+            }
+
+            assertTrue(result.isSuccess)
+            assertEquals(expectedRunResult, result.runResult)
+            assertNull(result.errorMessage)
+        } finally {
+            JuggLogger.unregister(project)
+            taskExecutor.shutdownNow()
+            executorService.shutdownNow()
+            projectDir.deleteRecursively()
+        }
+    }
+
+    private fun ensureDefaultRunExecutorRegistered() {
+        TestGlobal.init()
+        val application = ApplicationManager.getApplication() as MockApplication
+        if (application.getService(ExecutorRegistry::class.java) == null) {
+            val registry = mock<ExecutorRegistry>()
+            val executor = mock<Executor>()
+            whenever(registry.getExecutorById(DefaultRunExecutor.EXECUTOR_ID)).thenReturn(executor)
+            application.registerService(ExecutorRegistry::class.java, registry)
+        }
     }
 
     private class CapturingProcessHandler : IProcessHandler {
