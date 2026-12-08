@@ -837,7 +837,7 @@ class GradleProjectInfoReader(
                 .filter { bt ->
                     moduleInfo.buildVariant == bt || moduleInfo.buildVariant.endsWith(bt.camelCompat)
                 }
-                .maxByOrNull { it.length }
+                .maxByOrNullForKt14 { it.length }
             if (matchedBuildType != null) {
                 addByName(matchedBuildType)
                 if (moduleInfo.buildVariant != matchedBuildType) {

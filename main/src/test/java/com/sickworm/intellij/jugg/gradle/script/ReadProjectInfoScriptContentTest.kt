@@ -46,6 +46,15 @@ class ReadProjectInfoScriptContentTest {
         // Kotlin 1.5 case conversion is not available in the Kotlin DSL of older Gradle versions.
         assertFalse(scriptText.contains(".lowercase("))
         assertFalse(scriptText.contains(".uppercase("))
+        // Kotlin 1.4+ selector APIs are not available in Gradle 5/6 Kotlin DSL (use maxByOrNullForKt14).
+        assertFalse(
+            Regex("""\.maxByOrNull\s*[({]""").containsMatchIn(scriptText),
+            "maxByOrNull requires Kotlin 1.4+, not supported in Gradle 5/6 Kotlin DSL; use maxByOrNullForKt14",
+        )
+        assertFalse(
+            Regex("""\.minByOrNull\s*[({]""").containsMatchIn(scriptText),
+            "minByOrNull requires Kotlin 1.4+, not supported in Gradle 5/6 Kotlin DSL",
+        )
         // Classes that use Reflector() in their instance methods must keep their companion object.
         // On Kotlin 1.5 (Gradle 7), removing the companion changes bytecode generation for the class,
         // causing the Kotlin backend to fail resolving outer instance references when constructing
