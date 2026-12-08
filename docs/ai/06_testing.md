@@ -1,6 +1,6 @@
 # Testing and Verification Strategy (Authoritative Rules)
 
-> Last checked: 2026-10-07
+> Last checked: 2026-12-08
 > If this page conflicts with current code, follow the code. This page is the sole current knowledge-base authority for verification evidence, test value, TDD, L0–L3 layers, test placement, and existing-test maintenance; historical `docs/task/YYYY-MM/` plans are context, not policy.
 
 ## 0. Scope and decision order
@@ -42,7 +42,7 @@ The layer locates a test **after** it passes the value gate:
 | L0 | No valuable automation; use the appropriate alternative evidence. |
 | L1 | Deterministic domain rule, parser, serialization, generated artifact, DEX/APK transform, or narrow transport algorithm; prefer `main/src/test` for IDE-independent behavior. |
 | L2 | Multi-class recovery, retry, compatibility, concurrent state, or IDE orchestration; usually `idea/src/test`. Mockito can isolate external dependencies while asserting a business result. |
-| L3 | User-visible main Flow such as Run → compile → deploy or instrumentation; `idea/src/test/.../manager/*FlowTest` or a documented real-device matrix. For real-process E2E suites (CLI isolated `--config` standalone sharding and opt-in `IdeE2eServer` for IDE-only paths), see `06_e2e_testing.md`. |
+| L3 | User-visible main Flow such as Run → compile → deploy, Git recovery, instrumentation, or runtime verification; owned by real-process E2E suites (`tools/e2e/suites/` for Standalone CLI flows and `tools/e2e/ide/` for IDE-only paths) or a documented real-device matrix. See `06_e2e_testing.md`. |
 
 One primary owner should protect each behavior. Extend it for a new state, exception, or compatibility branch; do not create a test for every intermediate class or retest forwarding through factory, carrier, manager, action, and HTTP layers. Keep static architecture guards in `*ArchitectureTest` / `*ContractTest` files separate from behavioral tests. Create a new test file only for independent behavior with no suitable owner.
 
@@ -60,7 +60,7 @@ For a task report, record failure evidence, test-value judgment, owner/layer if 
 
 ## 4. Demo testcase and artifact ownership
 
-A demo testcase belongs under `android_demo_project/app/src/main/java/com/sickworm/jugg/demo/testcase/<scenario>/`. Keep one scenario per directory with role-revealing classes such as parent, child, and invoker. `AssembleAndroidProjectOnce` supplies the assembled demo artifact to L1 `DeployDataGeneratorTest` and L3 Flow tests. After changing a testcase, remove `~/.jugg/test_flag/skip_assemble` or assemble manually, then rerun both relevant owners; otherwise a stale APK can make tests pass against old code. When `~/.jugg` is unwritable, `JuggGlobalPathManager` uses a temporary Jugg root.
+A demo testcase belongs under `android_demo_project/app/src/main/java/com/sickworm/jugg/demo/testcase/<scenario>/`. Keep one scenario per directory with role-revealing classes such as parent, child, and invoker. `AssembleAndroidProjectOnce` supplies the assembled demo artifact to JVM tests such as L1 `DeployDataGeneratorTest` and L2 `JuggCompilerTest`. After changing a testcase, remove `~/.jugg/test_flag/skip_assemble` or assemble manually, then rerun both relevant owners; otherwise a stale APK can make tests pass against old code. When `~/.jugg` is unwritable, `JuggGlobalPathManager` uses a temporary Jugg root.
 
 For deployment-effect assertions, use the real D8/APK `ParsedDex` shape and compare affected source files; hand-constructed `MethodNode` graphs can omit synthetic R8 details. This is an L1 evidence rule, not a requirement to duplicate the same graph assertion at every orchestration layer.
 
@@ -71,7 +71,7 @@ For deployment-effect assertions, use the real D8/APK `ParsedDex` shape and comp
 | Graph propagation and affected sources | `DeployDataGeneratorTest` (L1). |
 | Direct Overlay checkpoint and write ordering | `DirectOverlayStateCheckerTest` / `DirectOverlayWriterTest` (L1). |
 | Deploy recovery, retry, offline install | `JuggDeployerHelperRecoverTest`, `DeployRetryHandlerTest`, `JuggDeployerInstallTest` (L2). |
-| Complete Run or androidTest route | `TopLevelFlowTest`, `TopLevelFlowWithGitTest`, `AndroidTestTopLevelFlowTest` (L3). |
+| Complete Run, Git recovery, or androidTest route | `tools/e2e/suites/tier2_device_core/` (`test_deploy_core_flow.py`, `test_git_recovery_flow.py`, `test_instrument.py`) and `tools/e2e/ide/` for IDE-only flows (L3). |
 | Forbid old deployer runtime types in main path | `DeployCompatArchitectureTest` (static boundary guard). |
 
 These examples identify existing owners; they do not bypass the value gate.
@@ -80,7 +80,7 @@ These examples identify existing owners; they do not bypass the value gate.
 
 ### 6.1 AndroidTest
 
-The test-value gate still governs instrumentation work. `06_android_test.md` defines current app/library capability and result boundaries; historical `docs/task/2026-04/androidtest_support_design.md` is background. `TestLauncherResultTest` and `LibraryTestApkBackfillHelperTest` own their stable L2 branches; `AndroidTestTopLevelFlowTest` protects the end-to-end path. Do not add `DeployOptions*Test` or path-constant tests merely because a new field carries the spec.
+The test-value gate still governs instrumentation work. `06_android_test.md` defines current app/library capability and result boundaries; historical `docs/task/2026-04/androidtest_support_design.md` is background. `TestLauncherResultTest` and `LibraryTestApkBackfillHelperTest` own their stable L2 branches; `tools/e2e/suites/tier2_device_core/test_instrument.py` protects the end-to-end path. Do not add `DeployOptions*Test` or path-constant tests merely because a new field carries the spec.
 
 ### 6.2 Compose resources
 
@@ -113,8 +113,8 @@ Keep the ROM fixture's framework JARs on the compile classpath. The opt-in fixtu
 
 | Goal | Existing owner / layer |
 |---|---|
-| Run → compile → deploy | `TopLevelFlowTest` / `TopLevelFlowWithGitTest` (L3). |
-| androidTest deployment and instrumentation | `AndroidTestTopLevelFlowTest` (L3). |
+| Run → compile → deploy / Git recovery | `tools/e2e/suites/tier2_device_core/test_deploy_core_flow.py`, `test_git_recovery_flow.py`, and `tools/e2e/suites/tier3_extended/` (KMP/Compose, Hilt, split APKs) (L3). |
+| androidTest deployment and instrumentation | `tools/e2e/suites/tier2_device_core/test_instrument.py` (L3). |
 | Recovery, retry, early exits | `JuggDeployerHelperRecoverTest` / `DeployRetryHandlerTest` / `JuggDeployerHelperDeployTest` (L2). |
 | Direct Overlay full chain | `JuggDeployerHelperDeployFlowTest` with `VirtualDeployDevice` (L2); writer/checker tests (L1). |
 | Install/offline/mode escalation | `JuggDeployerInstallTest` (L2). |
@@ -153,7 +153,7 @@ Run targeted owners and the necessary artifact/Flow checks after development. Ne
 ```bash
 ./gradlew :main:test --tests 'com.sickworm.intellij.jugg.deploy.data.DeployDataGeneratorTest'
 ./gradlew :idea:test --tests 'com.sickworm.intellij.jugg.deploy.run.DeployRetryHandlerTest'
-./gradlew :idea:test --tests 'com.sickworm.intellij.jugg.manager.TopLevelFlowTest'
+python3 tools/e2e/run_e2e.py --tier 2 --suite deploy_core_flow
 ./gradlew :idea:compileKotlin
 ```
 

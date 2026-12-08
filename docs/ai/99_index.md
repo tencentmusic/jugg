@@ -1,6 +1,6 @@
 # AI Guide (Task Routing)
 
-> Last verified: 2026-10-07
+> Last verified: 2026-12-08
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ---
@@ -26,7 +26,7 @@ Help AI complete a task with minimal context:
 
 | Task type | Minimum required documents | Code entry points (examples) |
 |-----------|----------------------------|------------------------------|
-| **Testing and verification strategy / TDD / new testcase** | `06_testing.md` | `main/src/test/java/com/sickworm/intellij/jugg/deploy/data/DeployDataGeneratorTest.kt`, `idea/src/test/java/com/sickworm/intellij/jugg/manager/TopLevelFlowTest.kt`, `idea/src/test/java/com/sickworm/intellij/jugg/deploy/run/DeployCompatArchitectureTest.kt` |
+| **Testing and verification strategy / TDD / new testcase** | `06_testing.md` | `main/src/test/java/com/sickworm/intellij/jugg/deploy/data/DeployDataGeneratorTest.kt`, `tools/e2e/suites/tier2_device_core/test_deploy_core_flow.py`, `idea/src/test/java/com/sickworm/intellij/jugg/deploy/run/DeployCompatArchitectureTest.kt` |
 | **E2E testing / CLI isolated runtime (`--config`) / IDE E2E (`IdeE2eServer`)** | `06_e2e_testing.md`, `06_testing.md` | `tools/e2e/run_e2e.py`, `docs/skills/jugg-android-dev-loop/scripts/py/jugglib.py`, `JuggGlobalPathManager.kt`, `McpLocalServer.kt`, `JuggDaemon.kt`, `idea/src/main/java/com/sickworm/intellij/jugg/ide/e2e/IdeE2eServer.kt` |
 | **App or library androidTest support / instrumentation run flow** | `06_android_test.md`, `06_testing.md` | `JuggAndroidTestRunConfiguration.kt`, `JuggAndroidTestLineMarkerContributor.kt`, `LibraryTestApkBackfillHelper.kt`, `InstrumentationSmRunnerBridge.kt`, `TestLauncher.kt` |
 | Overall architecture / module boundaries | `98_code_map.md`, `01_architecture.md` | - |
@@ -35,7 +35,7 @@ Help AI complete a task with minimal context:
 | Native AAPT2 inclink algorithm / resource-table state / native link diagnosis | `02_compile_aapt2_inclink.md`, `02_compile_resource.md` | `aapt2-inclink/source/cmd/IncLink.cpp`, `cmd/Link.cpp`, `link/TableMerger.cpp` |
 | AAPT2 host source build / cross compilation / binary compatibility / debugger / smoke | `02_compile_aapt2_build.md`, `06_testing.md` | `aapt2-inclink/CMakeLists.txt`, `aapt2-inclink/scripts/build_macos.py`, `scripts/build_host.py`, `scripts/check_host_candidate.py`, `scripts/smoke.py` |
 | Custom compiler / compilation interaction protocol | `98_code_map.md`, `02_compile_custom_ui.md` | `compiler/custom/*`, `compiler/CompileUiHandler.kt`, `compiler/ui/*` |
-| Deployment failure / hot-update strategy | `98_code_map.md`, `03_deploy_core.md`, `03_deploy_complete.md`, `06_testing.md` §7.1 | `main/src/main/java/com/sickworm/intellij/jugg/deploy/run/JuggDeployerHelper.kt`, `idea/src/test/java/com/sickworm/intellij/jugg/manager/TopLevelFlowTest.kt` |
+| Deployment failure / hot-update strategy | `98_code_map.md`, `03_deploy_core.md`, `03_deploy_complete.md`, `06_testing.md` §7.1 | `main/src/main/java/com/sickworm/intellij/jugg/deploy/run/JuggDeployerHelper.kt`, `tools/e2e/suites/tier2_device_core/test_deploy_core_flow.py` |
 | **System app / priv-app / FLAG_SYSTEM / platform signing / custom APK install script / initial install to /system** | `03_deploy_system_app.md`, `03_deploy_core.md` | `CustomApkInstallScriptRunner`, `JuggDeployer.install()`, `DirectOverlayWriter` |
 | **Custom APK signing script / server signing after APK rewrite / platform-certificate signing** | `03_deploy_system_app.md` §4, `03_deploy_core.md`, `05_utilities.md` §4 | `CustomApkSignScriptRunner`, `ApkFileModifier.insertAndResign()`, `IncrementalDeployHelper.updateApk()` |
 | Constant-change recompilation issue (const ref) | `98_code_map.md`, `03_deploy_const_ref.md`, `02_compile_core.md` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/constref/`, `deploy/DeployFileManager.kt`, `deploy/data/DeployDataGenerator.kt` |

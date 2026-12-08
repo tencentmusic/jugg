@@ -110,7 +110,8 @@ Every change needs verification evidence that matches the risk. Automated tests 
 ```bash
 ./gradlew :idea:compileKotlin
 ./gradlew :main:test --tests "com.sickworm.intellij.jugg.deploy.data.DeployDataGeneratorTest"
-./gradlew :idea:test --tests "com.sickworm.intellij.jugg.manager.TopLevelFlowTest"
+./gradlew :idea:test --tests "com.sickworm.intellij.jugg.deploy.run.DeployRetryHandlerTest"
+python3 tools/e2e/run_e2e.py --tier 2 --suite deploy_core_flow
 ```
 
 Compile-only changes can use `./gradlew :idea:compileKotlin`. Plugin packaging can use `./gradlew :idea:buildPlugin`.

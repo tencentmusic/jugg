@@ -110,7 +110,8 @@ logger.warn("message bla bla bla" +
 ```bash
 ./gradlew :idea:compileKotlin
 ./gradlew :main:test --tests "com.sickworm.intellij.jugg.deploy.data.DeployDataGeneratorTest"
-./gradlew :idea:test --tests "com.sickworm.intellij.jugg.manager.TopLevelFlowTest"
+./gradlew :idea:test --tests "com.sickworm.intellij.jugg.deploy.run.DeployRetryHandlerTest"
+python3 tools/e2e/run_e2e.py --tier 2 --suite deploy_core_flow
 ```
 
 只验证编译时可用 `./gradlew :idea:compileKotlin`。需要检查插件打包时可用 `./gradlew :idea:buildPlugin`。

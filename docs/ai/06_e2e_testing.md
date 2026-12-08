@@ -1,6 +1,6 @@
 # E2E Testing Architecture and Isolation
 
-> Last verified: 2026-12-07
+> Last verified: 2026-12-08
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Purpose and Testing Division
@@ -9,9 +9,8 @@ This document defines the architecture, isolation contracts, and operating workf
 
 | Layer | Runner / Entry | Primary Scope | When to Use |
 |---|---|---|---|
-| **CLI Isolated E2E** | `jugg.py --config <json>` (or `JUGG_CONFIG`) → isolated standalone `JuggDaemon` → real Gradle / ADB / device | Scalable black-box suites (1 to 1,000+ cases): full & incremental compile, resource/manifest/DataBinding/Compose/obfuscation/constref/APT/KSP, deploy/restart/clean-reinstall, UI/log verification (`layout-dump`, `tap`, `wait-logs`), settings, crash/recovery | Default choice for any behavior shared with Standalone Runtime; zero IDE startup overhead and safe parallel sharding |
-| **IDE Lightweight E2E** | Isolated Android Studio + `IdeE2eServer` (`POST /invoke`) + isolated MCP `/jugg-mcp` | IDE-only boundaries: Run/Debug toolbar execution (`JuggRunConfiguration` / `JuggDebugProgramRunner`), Java debugger attach, Control Panel UI/actions/dialogs, Gradle Sync listener, AndroidTest gutter/SM Test Runner UI (plus any IDEA-only MCP tools), AS version adapters (`deploy_compat/*`) | Only for paths that cannot execute without an IntelliJ/Android Studio host |
-| **JVM L3 Flow Tests** | `idea/src/test/.../manager/*FlowTest` (`MockJugg`) | Fast in-JVM compile → deploy orchestration regressions against `android_demo_project` | PR-level regression checks when real daemon/IDE process isolation is unnecessary |
+| **CLI Isolated E2E** | `jugg.py --config <json>` (or `JUGG_CONFIG`) → isolated standalone `JuggDaemon` → real Gradle / ADB / device (`tools/e2e/suites/`) | Scalable black-box L3 suites (1 to 1,000+ cases): full & incremental compile, resource/manifest/DataBinding/KMP Compose/Hilt/split APKs/obfuscation/constref/APT/KSP, Git history recovery, instrumentation, deploy/restart/clean-reinstall, UI/log verification (`layout-dump`, `tap`, `wait-logs`), settings, crash/recovery | Default L3 owner for any behavior shared with Standalone Runtime; zero IDE startup overhead and safe parallel sharding |
+| **IDE Lightweight E2E** | Isolated Android Studio + `IdeE2eServer` (`POST /invoke`) + isolated MCP `/jugg-mcp` (`tools/e2e/ide/`) | IDE-only L3 boundaries: Run/Debug toolbar execution (`JuggRunConfiguration` / `JuggDebugProgramRunner`), Java debugger attach, Control Panel UI/actions/dialogs, Gradle Sync listener, AndroidTest gutter/SM Test Runner UI (plus any IDEA-only MCP tools), AS version adapters (`deploy_compat/*`) | Only for paths that cannot execute without an IntelliJ/Android Studio host |
 
 ## 2. Core Source Index
 
@@ -80,13 +79,13 @@ jugg.py --config worker.json <subcommand>
 |---|---|---|
 | `harness` | `tools/e2e/tests/` | Unit tests for port allocation, run config, workspace restore, device parsers, mock server, lane sharding, and real-process isolation smoke |
 | `1` | `tools/e2e/suites/tier1_no_device/` | Bundle install/verify, daemon lifecycle and routing, settings matrix, file-change detection, compile/CLI contracts (no emulator required) |
-| `2` | `tools/e2e/suites/tier2_device_core/` | Single-device baseline and incremental deploy, UI/log commands, instrumentation, release/minify, custom signing script, and `report` |
-| `3` | `tools/e2e/suites/tier3_extended/` | Special fixtures (Unicode path, product flavors, native SO), multi-device serial routing, Kotlin/AGP version matrix, agent hooks, remote compile, fault injection and idle timeout |
+| `2` | `tools/e2e/suites/tier2_device_core/` | Single-device baseline and incremental deploy (including DataBinding and snapshot verification), Git history recovery across restarts/force-stops (`test_git_recovery_flow.py`), UI/log commands, instrumentation (`test_instrument.py`), release/minify, custom signing script, and `report` |
+| `3` | `tools/e2e/suites/tier3_extended/` | Special fixtures (Unicode path, product flavors, native SO), KMP Compose runtime (`test_kmp_compose_runtime.py`), Hilt and split-APK classloader fixtures (`test_hilt_and_split_fixtures.py`), multi-device serial routing, Kotlin/AGP version matrix, agent hooks, remote compile, fault injection and idle timeout |
 | `all` | `tier1` + `tier2` + `tier3` | Full standalone E2E suite scheduled in sequential lane stages |
 
 **Device-pool-aware lane sharding & discovery**: pass `--list` to inspect planned stages/lanes and matched test IDs with zero rebuild, daemon, or device side effects. When `--workers N` (`N > 1`) is passed, `run_e2e.py` keeps each test class intact in one worker (preserving class-scoped Gradle baselines) and schedules three sequential lanes, merging all worker results into one JUnit XML report:
 - `no_device` (`tools.e2e.tests.*`, `tier1_no_device.*`, `tier3_extended.test_fault_injection_and_idle`, `tier3_extended.test_hooks_and_remote`, `tier3_extended.test_kotlin_agp_versions`): shards freely up to `min(workers, classCount)`.
-- `single_device` (`tier2_device_core.*`, `tier3_extended.test_special_fixtures`): caps concurrency at `min(workers, max(1, len(serials)), classCount)` and assigns each parallel worker a single disjoint `--serial` so two workers never collide on one emulator.
+- `single_device` (`tier2_device_core.*`, `tier3_extended.test_special_fixtures`, `tier3_extended.test_kmp_compose_runtime`, `tier3_extended.test_hilt_and_split_fixtures`): caps concurrency at `min(workers, max(1, len(serials)), classCount)` and assigns each parallel worker a single disjoint `--serial` so two workers never collide on one emulator.
 - `exclusive_multi_device` (`tier3_extended.test_multi_device`): always runs alone in a final sequential stage receiving all configured `--serial` values.
 
 **Daemon idle timeout hooks & optional demo fixtures**:
