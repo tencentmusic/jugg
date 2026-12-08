@@ -57,6 +57,19 @@ DB_ACTIVITY_REL = (
     "DataBindingKotlinDemoActivity.kt"
 )
 DB_LAYOUT_REL = "app/src/main/res/layout/activity_data_binding_kotlin_demo.xml"
+INCREMENTAL_BINDING_ADAPTERS_REL = (
+    "app/src/main/java/com/sickworm/jugg/demo/testcase/databinding/"
+    "IncrementalBindingAdapters.kt"
+)
+INCREMENTAL_SETTER_STORE_LAYOUT_REL = (
+    "app/src/main/res/layout/activity_data_binding_incremental_setter_store.xml"
+)
+MULTI_ROOT_DB_MAIN_LAYOUT_REL = (
+    "app/src/main/res/layout/activity_data_binding_multi_root.xml"
+)
+MULTI_ROOT_DB_DEBUG_PEER_REL = (
+    "app/src/debug/res/layout/data_binding_multi_root_peer.xml"
+)
 MOSHI_USER_REL = "app/src/main/java/com/sickworm/jugg/demo/testcase/ksp/User.kt"
 MOSHI_ACTIVITY_REL = (
     "app/src/main/java/com/sickworm/jugg/demo/testcase/ksp/MoshiDemoActivity.kt"
@@ -72,6 +85,10 @@ KMP_COMPOSE_STRINGS_REL = (
 DB_ACTIVITY_COMPONENT = (
     "com.example.myapplication/"
     "com.sickworm.jugg.demo.testcase.databinding.DataBindingKotlinDemoActivity"
+)
+MULTI_ROOT_DB_ACTIVITY_COMPONENT = (
+    "com.example.myapplication/"
+    "com.sickworm.jugg.demo.testcase.databinding.MultiRootDataBindingActivity"
 )
 MOSHI_ACTIVITY_COMPONENT = (
     "com.example.myapplication/"
@@ -453,6 +470,25 @@ class TestDeployCoreFlow(E2eTestCase):
                 "java_compile_only",
                 f"Device should serve newly deployed value: {after_deploy}",
             )
+
+            # Verify LastChangedDeployRegistry records the changed file and reports it on a no-op deploy.
+            noop_deploy = self.client.deploy(timeout=120)
+            assert_incremental_deploy_ok(
+                self,
+                noop_deploy,
+                allow_noop=True,
+                context="no-op deploy reporting last changed deployment snapshot",
+            )
+            self.assertIn(
+                "Last successful deployment with file changes:",
+                noop_deploy.message,
+                f"Expected LastChangedDeployRegistry summary in no-op deploy message: {noop_deploy.message!r}",
+            )
+            self.assertIn(
+                "E2eJavaProbe.java",
+                noop_deploy.message,
+                f"Expected E2eJavaProbe.java in last changed deployment snapshot: {noop_deploy.message!r}",
+            )
         finally:
             self._restore_and_sync_baseline("test_03_compile_only")
 
@@ -769,6 +805,150 @@ class TestDeployCoreFlow(E2eTestCase):
                     time.sleep(0.5)
             finally:
                 self._restore_and_sync_baseline("kmp_compose_resource")
+
+    def test_05b_databinding_incremental_setter_store_and_multi_root_deploy(self) -> None:
+        """Verify incremental DataBinding @BindingAdapter setter-store and cross-resource-root layout deploy."""
+        with self.subTest(case="databinding_incremental_setter_store"):
+            try:
+                self.workspace.write_text(
+                    INCREMENTAL_BINDING_ADAPTERS_REL,
+                    "package com.sickworm.jugg.demo.testcase.databinding\n\n"
+                    "import android.view.View\n"
+                    "import androidx.databinding.BindingAdapter\n\n"
+                    "object IncrementalBindingAdapters {\n\n"
+                    "    @JvmStatic\n"
+                    '    @BindingAdapter("juggIncrementalVisibility")\n'
+                    "    fun setIncrementalVisibility(view: View, visible: Boolean) {\n"
+                    "        view.visibility = if (visible) View.VISIBLE else View.GONE\n"
+                    "    }\n"
+                    "}\n",
+                )
+                self.workspace.write_text(
+                    INCREMENTAL_SETTER_STORE_LAYOUT_REL,
+                    '<?xml version="1.0" encoding="utf-8"?>\n'
+                    '<layout xmlns:android="http://schemas.android.com/apk/res/android"\n'
+                    '    xmlns:app="http://schemas.android.com/apk/res-auto">\n\n'
+                    "    <data>\n"
+                    "        <variable\n"
+                    '            name="visible"\n'
+                    '            type="boolean" />\n'
+                    "    </data>\n\n"
+                    "    <androidx.appcompat.widget.AppCompatTextView\n"
+                    '        android:layout_width="wrap_content"\n'
+                    '        android:layout_height="wrap_content"\n'
+                    '        android:text="Incremental setter store"\n'
+                    '        app:juggIncrementalVisibility="@{visible}" />\n'
+                    "</layout>\n",
+                )
+                self.assert_cli_ok(
+                    self.client.status(refresh_changes=True, timeout=60),
+                    "databinding setter-store status",
+                )
+                compile_res = self.client.compile(timeout=240)
+                assert_incremental_compile_ok(
+                    self,
+                    compile_res,
+                    expected_filenames=(
+                        "IncrementalBindingAdapters.kt",
+                        "activity_data_binding_incremental_setter_store.xml",
+                    ),
+                    context="databinding setter-store compile",
+                )
+                staging_root = self.workspace.path("build/jugg/build/staging")
+                self.assertTrue(
+                    (
+                        staging_root
+                        / "classes/com/sickworm/jugg/demo/testcase/databinding/IncrementalBindingAdapters.dex"
+                    ).is_file(),
+                    "Expected IncrementalBindingAdapters.dex in staging",
+                )
+                self.assertTrue(
+                    (
+                        staging_root
+                        / "classes/com/example/myapplication/databinding/ActivityDataBindingIncrementalSetterStoreBindingImpl.dex"
+                    ).is_file(),
+                    "Expected ActivityDataBindingIncrementalSetterStoreBindingImpl.dex in staging",
+                )
+                overlay_hits = list(
+                    staging_root.rglob("activity_data_binding_incremental_setter_store.xml")
+                )
+                self.assertTrue(
+                    overlay_hits,
+                    f"Expected staged layout overlay for incremental setter store under {staging_root}",
+                )
+
+                deploy_res = self.client.deploy(timeout=240)
+                assert_incremental_deploy_ok(
+                    self,
+                    deploy_res,
+                    expected_filenames=(
+                        "IncrementalBindingAdapters.kt",
+                        "activity_data_binding_incremental_setter_store.xml",
+                    ),
+                    context="databinding setter-store deploy",
+                )
+            finally:
+                self._restore_and_sync_baseline("databinding_incremental_setter_store")
+
+        with self.subTest(case="databinding_across_resource_roots"):
+            try:
+                self.workspace.replace_text(
+                    MULTI_ROOT_DB_MAIN_LAYOUT_REL,
+                    "com.sickworm.jugg.demo.sdk.SdkConstraintLayout",
+                    "androidx.constraintlayout.widget.ConstraintLayout",
+                )
+                self.workspace.replace_text(
+                    MULTI_ROOT_DB_DEBUG_PEER_REL,
+                    "baseline",
+                    "changed",
+                )
+                self.assert_cli_ok(
+                    self.client.status(refresh_changes=True, timeout=60),
+                    "multi-root databinding status",
+                )
+                deploy_res = self.client.deploy(timeout=240)
+                assert_incremental_deploy_ok(
+                    self,
+                    deploy_res,
+                    expected_filenames=(
+                        "activity_data_binding_multi_root.xml",
+                        "data_binding_multi_root_peer.xml",
+                    ),
+                    context="multi-root databinding deploy",
+                )
+
+                self.device.logcat_clear()
+                self.device.wake_and_unlock()
+                self.device.start_activity(
+                    MULTI_ROOT_DB_ACTIVITY_COMPONENT,
+                    wait=True,
+                    check=True,
+                )
+                self._wait_top_activity_contains("MultiRootDataBindingActivity")
+
+                dump_res = self.client.layout_dump(mode="ui", timeout=30)
+                self.assert_cli_ok(dump_res, "layout-dump MultiRootDataBindingActivity")
+                dump_path = Path(str(dump_res.data.get("file", "")))
+                self.assertTrue(dump_path.is_file(), f"Missing layout-dump file: {dump_res.json_data}")
+                dump_text = dump_path.read_text(encoding="utf-8")
+                self.assertIn(
+                    "ConstraintLayout",
+                    dump_text,
+                    f"Expected ConstraintLayout in MultiRootDataBindingActivity hierarchy:\n{dump_text}",
+                )
+                self.assertNotIn(
+                    "SdkConstraintLayout",
+                    dump_text,
+                    f"Did not expect stale SdkConstraintLayout in hierarchy:\n{dump_text}",
+                )
+                runtime_log = self.device.logcat_dump(tag="AndroidRuntime", lines=200)
+                self.assertNotIn(
+                    "ClassCastException",
+                    runtime_log,
+                    f"Unexpected ClassCastException in AndroidRuntime logcat:\n{runtime_log}",
+                )
+            finally:
+                self._restore_and_sync_baseline("databinding_across_resource_roots")
 
     def test_06_syntax_error_and_bad_resource_recovery(self) -> None:
         """Verify syntax and invalid resource errors fail cleanly and recover incrementally."""

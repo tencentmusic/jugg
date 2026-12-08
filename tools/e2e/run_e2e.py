@@ -57,6 +57,7 @@ _NO_DEVICE_TIER3_MODULES: Tuple[str, ...] = (
     "tier3_extended.test_kotlin_agp_versions",
 )
 _SINGLE_DEVICE_TIER3_MODULES: Tuple[str, ...] = (
+    "tier3_extended.test_kmp_compose_runtime",
     "tier3_extended.test_special_fixtures",
 )
 _EXCLUSIVE_MULTI_DEVICE_MODULES: Tuple[str, ...] = (
