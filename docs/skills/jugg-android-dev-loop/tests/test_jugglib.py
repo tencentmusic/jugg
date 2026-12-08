@@ -2296,5 +2296,94 @@ class TestSpinnerRendering(unittest.TestCase):
         self.assertTrue(writes[1].endswith(" " * len("(run 3min)")))
 
 
+class TestTargetDevicesCliOutput(unittest.TestCase):
+    """CLI plain output should surface targetDevices for deploy/gradle/device calls."""
+
+    def test_compile_call_prints_target_devices_on_deploy_success_and_failure(self):
+        devices = [{"serial": "emulator-5554", "name": "Pixel_6 [emulator-5554]", "api": 35}]
+        success_resp = {
+            "result": {
+                "structuredContent": {
+                    "status": "OK",
+                    "message": "deploy executed successfully.",
+                    "data": {
+                        "status": "success",
+                        "isFinal": True,
+                        "isCompileSuccess": True,
+                        "isDeploySuccess": True,
+                        "targetDevices": devices,
+                        "logPath": "/tmp/compile_latest.log",
+                    },
+                }
+            }
+        }
+        stdout = io.StringIO()
+        with patch.object(jugglib, "resolve_project_dir", return_value="/proj"), \
+             patch.object(jugglib, "resolve_port", return_value=12320), \
+             patch.object(jugglib, "wait_for_compile_idle"), \
+             patch.object(jugglib, "raw_call", return_value=success_resp), \
+             contextlib.redirect_stdout(stdout):
+            jugglib.compile_call("deploy", json_mode=False)
+
+        self.assertIn(
+            f"targetDevices: {json.dumps(devices, ensure_ascii=False)}",
+            stdout.getvalue(),
+        )
+
+        failed_resp = {
+            "result": {
+                "structuredContent": {
+                    "status": "ERROR",
+                    "message": "deploy failed.",
+                    "data": {
+                        "status": "failed",
+                        "isFinal": True,
+                        "isCompileSuccess": True,
+                        "isDeploySuccess": False,
+                        "targetDevices": devices,
+                        "logPath": "/tmp/compile_latest.log",
+                    },
+                }
+            }
+        }
+        stderr = io.StringIO()
+        with patch.object(jugglib, "resolve_project_dir", return_value="/proj"), \
+             patch.object(jugglib, "resolve_port", return_value=12320), \
+             patch.object(jugglib, "wait_for_compile_idle"), \
+             patch.object(jugglib, "raw_call", return_value=failed_resp), \
+             contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as ctx:
+                jugglib.compile_call("deploy", json_mode=False)
+        self.assertEqual(1, ctx.exception.code)
+        self.assertIn(
+            f"targetDevices: {json.dumps(devices, ensure_ascii=False)}",
+            stderr.getvalue(),
+        )
+
+    def test_simple_call_prints_target_devices_on_error(self):
+        devices = [{"serial": "RF8M82H39HD", "name": "samsung-sm_n9750", "api": 31}]
+        err_resp = {
+            "result": {
+                "structuredContent": {
+                    "status": "ERROR",
+                    "message": "tap failed.",
+                    "data": {"targetDevices": devices},
+                }
+            }
+        }
+        stderr = io.StringIO()
+        with patch.object(jugglib, "resolve_project_dir", return_value="/proj"), \
+             patch.object(jugglib, "resolve_port", return_value=12320), \
+             patch.object(jugglib, "raw_call", return_value=err_resp), \
+             contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as ctx:
+                jugglib.simple_call("tap", json_mode=False)
+        self.assertEqual(1, ctx.exception.code)
+        self.assertIn(
+            f"targetDevices: {json.dumps(devices, ensure_ascii=False)}",
+            stderr.getvalue(),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

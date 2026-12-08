@@ -10,6 +10,7 @@ import com.sickworm.intellij.jugg.ai.mcp.McpArtifact
 import com.sickworm.intellij.jugg.ai.mcp.McpToolResult
 import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
 import com.sickworm.intellij.jugg.ai.mcp.viewhierarchy.ViewHierarchyClient
+import com.sickworm.intellij.jugg.compiler.ui.TargetDeviceInfo
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -67,11 +68,15 @@ internal object LayoutDumpHelper {
             }
         }
 
+        val targetDevices = selected.targetDevices()
+
         val preWaitResult = McpAppReadyGuard.waitBeforeRuntimeObserve(runtime, callerToolName, targetDeviceSerial)
         if (!preWaitResult.isReady) {
             logger.warn("$callerToolName: app not ready after pre-check retries")
-            return DumpInternalResult.Failure(preWaitResult.errorResult
-                ?: McpToolResult.internalErrorResult(callerToolName, "app is not ready")
+            return DumpInternalResult.Failure(
+                (preWaitResult.errorResult
+                    ?: McpToolResult.internalErrorResult(callerToolName, "app is not ready"))
+                    .withTargetDevices(targetDevices)
             )
         }
 
@@ -80,6 +85,7 @@ internal object LayoutDumpHelper {
                 logger.warn("$callerToolName: unable to prepare artifact directory")
                 return DumpInternalResult.Failure(
                     McpToolResult.internalErrorResult(callerToolName, "failed to prepare artifact directory")
+                        .withTargetDevices(targetDevices)
                 )
             }
 
@@ -89,7 +95,7 @@ internal object LayoutDumpHelper {
                 return DumpInternalResult.Failure(
                     McpToolResult.internalErrorResult(
                         callerToolName, "failed to resolve package name for ViewHierarchy server"
-                    )
+                    ).withTargetDevices(targetDevices)
                 )
             }
 
@@ -168,6 +174,7 @@ internal object LayoutDumpHelper {
                     inlineLayout = outputJson.takeIf { contentBytes <= MAX_INLINE_BYTES },
                     warnings = jsonElement.asJsonObject.getAsJsonArrayOrEmpty("warnings")
                         .mapNotNull { it.asStringOrNull() },
+                    targetDevices = targetDevices,
                 )
                 successOutput = output
                 output.toPublicResult()
@@ -176,7 +183,7 @@ internal object LayoutDumpHelper {
                 McpToolResult.internalErrorResult(callerToolName, e.message ?: "unknown error")
             }
         }
-        return successOutput ?: DumpInternalResult.Failure(result)
+        return successOutput ?: DumpInternalResult.Failure(result.withTargetDevices(targetDevices))
     }
 
     internal sealed class DumpInternalResult {
@@ -187,6 +194,7 @@ internal object LayoutDumpHelper {
             val contentBytes: Int,
             val inlineLayout: JsonObject?,
             val warnings: List<String> = emptyList(),
+            val targetDevices: List<TargetDeviceInfo> = emptyList(),
         ) : DumpInternalResult()
 
         data class Failure(val result: McpToolResult) : DumpInternalResult()
@@ -205,7 +213,7 @@ internal object LayoutDumpHelper {
             },
             artifacts = listOf(McpArtifact(type = "json", path = outputFile.absolutePath)),
             errorCode = null,
-        )
+        ).withTargetDevices(targetDevices)
     }
 
     // --- Internal utilities ---

@@ -50,15 +50,18 @@ class TapMcpToolAction : McpToolAction {
                 return result.result
             }
         }
+        val targetDevices = selected.targetDevices()
         val preWaitResult = McpAppReadyGuard.waitBeforeRuntimeObserve(runtime, toolName, targetDeviceSerial)
         if (!preWaitResult.isReady) {
             logger.warn("tap failed: app not ready after pre-check timeout")
-            return preWaitResult.errorResult ?: McpToolResult.internalErrorResult("tap", "app is not ready")
+            return (preWaitResult.errorResult ?: McpToolResult.internalErrorResult("tap", "app is not ready"))
+                .withTargetDevices(targetDevices)
         }
         val adb = selected.adb
         val gestureArguments = if (arguments["unit"] == "dp") {
             val density = getScreenDensity(adb)
                 ?: return McpToolResult.internalErrorResult(toolName, "Unable to determine device density for dp coordinates")
+                    .withTargetDevices(targetDevices)
             arguments.mapValues { (key, value) ->
                 if (key in ABSOLUTE_COORDINATE_KEYS && value is Number) {
                     (value.toDouble() * density).roundToInt()
@@ -85,10 +88,12 @@ class TapMcpToolAction : McpToolAction {
                 )
             }
         }
-        if (!topActivityStabilityResult.isStable) {
-            return appendTopActivityNotStableHintIfNeeded(actionResult, topActivityStabilityResult)
+        val finalResult = if (!topActivityStabilityResult.isStable) {
+            appendTopActivityNotStableHintIfNeeded(actionResult, topActivityStabilityResult)
+        } else {
+            actionResult
         }
-        return actionResult
+        return finalResult.withTargetDevices(targetDevices)
     }
 
     private fun validateArgumentsBeforeRuntimeCheck(

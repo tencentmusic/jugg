@@ -137,12 +137,15 @@ class EvalViewMcpToolAction : McpToolAction {
             }
         }
 
+        val targetDevices = selected.targetDevices()
+
         // Wait for app ready
         val preWaitResult = McpAppReadyGuard.waitBeforeRuntimeObserve(runtime, toolName, targetDeviceSerial)
         if (!preWaitResult.isReady) {
             logger.warn("view-inspect failed: app not ready")
-            return preWaitResult.errorResult
-                ?: McpToolResult.internalErrorResult("view-inspect", "app is not ready")
+            return (preWaitResult.errorResult
+                ?: McpToolResult.internalErrorResult("view-inspect", "app is not ready"))
+                .withTargetDevices(targetDevices)
         }
 
         val packageName = resolvePackageName(runtime)
@@ -151,7 +154,7 @@ class EvalViewMcpToolAction : McpToolAction {
                 return McpToolResult.internalErrorResult(
                     "view-inspect",
                     "failed to resolve package name for ViewHierarchy server"
-                )
+                ).withTargetDevices(targetDevices)
             }
 
         return McpAppReadyGuard.executeWithRuntimeObserveRetry {
@@ -223,7 +226,7 @@ class EvalViewMcpToolAction : McpToolAction {
                 logger.warn("view-inspect failed with exception: ${e.message}", e)
                 McpToolResult.internalErrorResult("view-inspect", e.message ?: "unknown error")
             }
-        }
+        }.withTargetDevices(targetDevices)
     }
 
     private fun resolvePackageName(runtime: IMcpRuntime): String? {

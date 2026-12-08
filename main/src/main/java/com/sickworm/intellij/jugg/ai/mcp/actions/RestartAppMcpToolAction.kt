@@ -7,6 +7,7 @@ import com.sickworm.intellij.jugg.ai.mcp.McpToolDefinition
 import com.sickworm.intellij.jugg.ai.mcp.McpToolResult
 import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
 import com.sickworm.intellij.jugg.ai.mcp.util.LastDeployTimestampRegistry
+import com.sickworm.intellij.jugg.compiler.ui.toTargetDeviceInfo
 
 /**
  * RestartAppMcpToolAction implements MCP tool `restart` and converts request arguments into tool execution and MCP result payloads.
@@ -50,6 +51,8 @@ class RestartAppMcpToolAction : McpToolAction {
                 ?: "No connected device is available."
             return noDeviceResult(reason)
         }
+        val targetDeviceInfos = targetDevices.map { it.toTargetDeviceInfo() }
+        val targetDevicesData = targetDeviceInfos.toPublicTargetDevices()
         val failedDevices = targetDevices.filterNot { device ->
             runCatching { runtime.deployTargetManager.restartApp(device) }.getOrDefault(false)
         }
@@ -59,7 +62,7 @@ class RestartAppMcpToolAction : McpToolAction {
                 message = "restart failed. Reason: Failed to restart app on " +
                     failedDevices.joinToString { it.serialNumber } +
                     ". Please check log in ${runtime.compileLatestLogPath}",
-                data = emptyMap<String, Any>(),
+                data = mapOf("targetDevices" to targetDevicesData),
                 artifacts = emptyList(),
                 errorCode = McpErrorCode.INTERNAL_ERROR,
             )
@@ -70,7 +73,10 @@ class RestartAppMcpToolAction : McpToolAction {
                 return McpToolResult(
                     status = McpToolStatus.ERROR,
                     message = waitResult.reason ?: "restart failed. Reason: app is not ready after restart.",
-                    data = mapOf("readyChecks" to waitResult.checks),
+                    data = mapOf(
+                        "readyChecks" to waitResult.checks,
+                        "targetDevices" to targetDevicesData,
+                    ),
                     artifacts = emptyList(),
                     errorCode = McpErrorCode.INTERNAL_ERROR,
                 )
@@ -79,7 +85,7 @@ class RestartAppMcpToolAction : McpToolAction {
         return McpToolResult(
             status = McpToolStatus.OK,
             message = "restart executed successfully.",
-            data = emptyMap<String, Any>(),
+            data = mapOf("targetDevices" to targetDevicesData),
             artifacts = emptyList(),
             errorCode = null,
         ).also {

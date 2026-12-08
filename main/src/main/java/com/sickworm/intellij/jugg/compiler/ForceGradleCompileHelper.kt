@@ -1,5 +1,7 @@
 package com.sickworm.intellij.jugg.compiler
 
+import com.sickworm.intellij.jugg.compiler.ui.TargetDeviceInfo
+
 /**
  * Triggers one-shot Gradle fallback compile and optional clean-reinstall flow.
  */
@@ -56,6 +58,7 @@ data class GradleCompileExecutionResult(
     val isCompileSuccess: Boolean,
     val isDeploySuccess: Boolean,
     val detail: String = "",
+    val targetDevices: List<TargetDeviceInfo> = emptyList(),
 )
 
 data class RemoteCommandTargetResolution(

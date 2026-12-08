@@ -3,6 +3,7 @@ package com.sickworm.intellij.jugg.ai.mcp.actions
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
+import com.sickworm.intellij.jugg.compiler.ui.TargetDeviceInfo
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
 import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
@@ -54,6 +55,7 @@ object CompileJobManager {
                     isCompileSuccess = result.isCompileSuccess,
                     isDeploySuccess = result.isDeploySuccess,
                     detail = result.detail,
+                    targetDevices = result.targetDevices,
                 )
                 if (waitAppReadyAfterSuccess) {
                     waitAppReadyIfSuccess(runtime, "gradle-build", initialResult, targetDeviceSerial)
@@ -93,6 +95,7 @@ object CompileJobManager {
                 val runResult = runResponse.runResult
                 val compileOk = runResult?.isCompileSuccess
                 val deployOk = runResult?.isDeploySuccess
+                val targetDevices = if (isSkipDeploy) emptyList() else runResult?.targetDevices.orEmpty()
                 if (!runResponse.isSuccess) {
                     return@trigger CompileJobExecutionResult(
                         status = "failed",
@@ -101,6 +104,7 @@ object CompileJobManager {
                         isCompileSuccess = compileOk,
                         isDeploySuccess = deployOk,
                         detail = runResponse.detail,
+                        targetDevices = targetDevices,
                     )
                 }
                 if (runResult == null) {
@@ -111,6 +115,7 @@ object CompileJobManager {
                         isCompileSuccess = compileOk,
                         isDeploySuccess = deployOk,
                         detail = runResponse.detail,
+                        targetDevices = targetDevices,
                     )
                 }
                 val finalStatus = resolveRunResultStatus(runResult, isSkipDeploy)
@@ -126,6 +131,7 @@ object CompileJobManager {
                     isCompileSuccess = compileOk,
                     isDeploySuccess = deployOk,
                     detail = runResponse.detail,
+                    targetDevices = targetDevices,
                 )
                 // Skip app-ready check when deployment was intentionally skipped or the caller owns readiness validation.
                 val result = if (isSkipDeploy || !waitAppReadyAfterSuccess) {
@@ -205,6 +211,7 @@ object CompileJobManager {
                 detail = normalizedResult.detail,
                 isCompileSuccess = normalizedResult.isCompileSuccess,
                 isDeploySuccess = normalizedResult.isDeploySuccess,
+                targetDevices = normalizedResult.targetDevices,
             )
         }
 
@@ -222,6 +229,7 @@ object CompileJobManager {
                 finalResult = finalResultRef.get(),
                 isCompileSuccess = finalState.isCompileSuccess,
                 isDeploySuccess = finalState.isDeploySuccess,
+                targetDevices = finalState.targetDevices,
             )
         } catch (_: TimeoutException) {
             CompileJobTriggerResult(
@@ -249,6 +257,7 @@ object CompileJobManager {
                 detail = normalizedResult.detail,
                 isCompileSuccess = normalizedResult.isCompileSuccess,
                 isDeploySuccess = normalizedResult.isDeploySuccess,
+                targetDevices = normalizedResult.targetDevices,
             )
             CompileJobTriggerResult(
                 accepted = true,
@@ -261,6 +270,7 @@ object CompileJobManager {
                 finalResult = normalizedResult,
                 isCompileSuccess = normalizedResult.isCompileSuccess,
                 isDeploySuccess = normalizedResult.isDeploySuccess,
+                targetDevices = normalizedResult.targetDevices,
             )
         }
     }
@@ -370,6 +380,7 @@ data class CompileJobTriggerResult(
     val finalResult: CompileJobExecutionResult? = null,
     val isCompileSuccess: Boolean? = null,
     val isDeploySuccess: Boolean? = null,
+    val targetDevices: List<TargetDeviceInfo> = emptyList(),
 )
 
 data class CompileJobExecutionResult(
@@ -379,6 +390,7 @@ data class CompileJobExecutionResult(
     val isCompileSuccess: Boolean? = null,
     val isDeploySuccess: Boolean? = null,
     val detail: String = runInvocationResult?.detail ?: "",
+    val targetDevices: List<TargetDeviceInfo> = emptyList(),
 )
 
 data class CompileJobStatus(
@@ -390,4 +402,5 @@ data class CompileJobStatus(
     val detail: String = "",
     val isCompileSuccess: Boolean? = null,
     val isDeploySuccess: Boolean? = null,
+    val targetDevices: List<TargetDeviceInfo> = emptyList(),
 )

@@ -124,7 +124,103 @@ class DeviceSerialActionTest {
         val data = result.data as Map<String, Any>
         assertEquals(true, data["hasDevice"])
         assertEquals("device-2 ready", data["stateMessage"])
+        assertEquals(
+            listOf(mapOf("serial" to "device-2", "name" to "device-2", "api" to 34)),
+            data["targetDevices"],
+        )
         Mockito.verify(stateManager).updateDeployState(target)
+    }
+
+    @Test
+    fun testStatusReturnsDefaultTargetDevicesAndEmptyWhenNoDevice() {
+        val selected = device("emulator-5554", name = "Pixel_6 [emulator-5554]", api = 35)
+        val manager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(manager.hasDevice).thenReturn(true)
+        Mockito.`when`(manager.getTargetDevices(null)).thenReturn(listOf(selected))
+        val stateManager = Mockito.mock(IDeployStateManager::class.java)
+        Mockito.`when`(stateManager.updateDeployState()).thenReturn(JuggDeployState.READY)
+
+        val result = GetStatusMcpToolAction().execute(
+            mapOf("projectDir" to "/project"), runtime(manager, stateManager),
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        @Suppress("UNCHECKED_CAST")
+        val data = result.data as Map<String, Any>
+        assertEquals(
+            listOf(mapOf("serial" to "emulator-5554", "name" to "Pixel_6 [emulator-5554]", "api" to 35)),
+            data["targetDevices"],
+        )
+
+        val emptyManager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(emptyManager.hasDevice).thenReturn(false)
+        Mockito.`when`(emptyManager.getTargetDevices(null)).thenReturn(emptyList())
+        val emptyResult = GetStatusMcpToolAction().execute(
+            mapOf("projectDir" to "/project"), runtime(emptyManager, stateManager),
+        )
+        @Suppress("UNCHECKED_CAST")
+        val emptyData = emptyResult.data as Map<String, Any>
+        assertEquals(emptyList<Map<String, Any>>(), emptyData["targetDevices"])
+    }
+
+    @Test
+    fun testRestartReturnsTargetDevicesOnSuccessAndFailure() {
+        val target = device("emulator-5554", name = "Pixel_6 [emulator-5554]", api = 35)
+        val manager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(manager.getTargetDevices(null)).thenReturn(listOf(target))
+        Mockito.`when`(manager.restartApp(target)).thenReturn(true)
+
+        val okResult = RestartAppMcpToolAction().execute(
+            mapOf("projectDir" to "/project"), runtime(manager),
+        )
+        assertEquals(McpToolStatus.OK, okResult.status)
+        @Suppress("UNCHECKED_CAST")
+        val okData = okResult.data as Map<String, Any>
+        assertEquals(
+            listOf(mapOf("serial" to "emulator-5554", "name" to "Pixel_6 [emulator-5554]", "api" to 35)),
+            okData["targetDevices"],
+        )
+
+        Mockito.`when`(manager.restartApp(target)).thenReturn(false)
+        val errResult = RestartAppMcpToolAction().execute(
+            mapOf("projectDir" to "/project"), runtime(manager),
+        )
+        assertEquals(McpToolStatus.ERROR, errResult.status)
+        @Suppress("UNCHECKED_CAST")
+        val errData = errResult.data as Map<String, Any>
+        assertEquals(
+            listOf(mapOf("serial" to "emulator-5554", "name" to "Pixel_6 [emulator-5554]", "api" to 35)),
+            errData["targetDevices"],
+        )
+    }
+
+    @Test
+    fun testWaitLogsIncludesTargetDevicesEvenOnMissingBaseline() {
+        val target = device("RF8M82H39HD", name = "samsung-sm_n9750", api = 31)
+        val adb = Mockito.mock(com.sickworm.intellij.jugg.deploy.IDeviceAdb::class.java).also {
+            Mockito.`when`(it.serial).thenReturn("RF8M82H39HD")
+            Mockito.`when`(it.isOnline).thenReturn(true)
+        }
+        val manager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(manager.getSelectedDevices()).thenReturn(listOf(target))
+        Mockito.`when`(manager.getConnectedDevices()).thenReturn(listOf(target))
+        Mockito.`when`(manager.createDeviceAdb(target)).thenReturn(adb)
+
+        val result = WaitLogsMcpToolAction(
+            timestampRegistry = com.sickworm.intellij.jugg.ai.mcp.util.LastDeployTimestampRegistry(),
+        ).execute(
+            mapOf("projectDir" to "/project", "marker" to "READY"),
+            runtime(manager),
+        )
+
+        assertEquals(McpToolStatus.ERROR, result.status)
+        assertEquals(McpErrorCode.NO_DEPLOY_BASELINE, result.errorCode)
+        @Suppress("UNCHECKED_CAST")
+        val data = result.data as Map<String, Any>
+        assertEquals(
+            listOf(mapOf("serial" to "RF8M82H39HD", "name" to "samsung-sm_n9750", "api" to 31)),
+            data["targetDevices"],
+        )
     }
 
     private fun runtime(
@@ -141,12 +237,17 @@ class DeviceSerialActionTest {
         }
     }
 
-    private fun device(serial: String, isOnline: Boolean = true): IDevice {
+    private fun device(
+        serial: String,
+        isOnline: Boolean = true,
+        name: String = serial,
+        api: Int = 34,
+    ): IDevice {
         return Mockito.mock(IDevice::class.java).also {
             Mockito.`when`(it.serialNumber).thenReturn(serial)
-            Mockito.`when`(it.name).thenReturn(serial)
+            Mockito.`when`(it.name).thenReturn(name)
             Mockito.`when`(it.isOnline).thenReturn(isOnline)
-            Mockito.`when`(it.version).thenReturn(AndroidVersion(34))
+            Mockito.`when`(it.version).thenReturn(AndroidVersion(api))
         }
     }
 }

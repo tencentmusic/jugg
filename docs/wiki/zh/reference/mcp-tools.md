@@ -75,6 +75,7 @@ Android Studio 和 Standalone 均支持下表中的全部 21 个公开工具，�
 - `restart` 未传 serial 时重启全部目标设备。
 - UI、Activity 栈和日志等待等单设备工具发现多个目标设备时返回 `MULTIPLE_DEVICE`，不会转成 HTTP 500。
 - `report-prepare` 兼容但忽略 serial，尽力收集全部目标设备的错误日志。
+- 面向设备的工具（`deploy`、`clean-reinstall`、`gradle-build`、`instrument`、`get-compile-status`、`restart`、`status`、`layout-dump`、`view-locate`、`view-inspect`、`tap`、`activity-stack`、`wait-logs`）在解析到目标设备后会返回 `data.targetDevices`（`[{serial, name, api}]` 对象列表；无在线目标时 `status` 返回 `[]`，`compile`、运行中任务及未进入部署阶段的编译失败不返回该字段）。
 
 ## 编译类异步行为
 

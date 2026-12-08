@@ -14,6 +14,8 @@ import com.sickworm.intellij.jugg.compiler.CompileTaskResult
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.compiler.JuggCompilerHelper
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
+import com.sickworm.intellij.jugg.compiler.ui.TargetDeviceInfo
+import com.sickworm.intellij.jugg.compiler.ui.toTargetDeviceInfo
 import com.sickworm.intellij.jugg.deploy.LastChangedDeployRegistry
 import com.sickworm.intellij.jugg.deploy.LastChangedDeploySnapshot
 import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
@@ -108,6 +110,7 @@ class JuggRunningTask(
     private var didInstall = false
     private var fallbackPath: String? = null
     private var hasAttemptedDeploy = false
+    private var lastTargetDevices: List<TargetDeviceInfo> = emptyList()
 
     private val indicatorListener = object : ProgressIndicatorListener {
         override fun cancelled() {
@@ -274,6 +277,7 @@ class JuggRunningTask(
             isCancel = processHandler.isCanceled,
             errorLog = compileResult?.errorLog.orEmpty(),
             failedReason = error.message,
+            targetDevices = lastTargetDevices,
         )
         try {
             val sw = StringWriter()
@@ -343,6 +347,7 @@ class JuggRunningTask(
     private fun doRun(options: JuggGradleCompileOptions): RunResult {
         // A recursive fallback must not inherit the preceding successful compile outcome.
         lastCompileResult = null
+        lastTargetDevices = emptyList()
         val detailMap = mutableMapOf<String, String>()
         detailMap["isForceGradleCompile"] = compileUiHandler.isForceGradleCompile.toString()
 
@@ -452,6 +457,8 @@ class JuggRunningTask(
             title = "Deploy started",
             detail = devices.joinToString { it.name },
         )
+        val targetDeviceInfos = devices.map { it.toTargetDeviceInfo() }
+        lastTargetDevices = targetDeviceInfos
         val isMultipleDevices = devices.size > 1
         hasAttemptedDeploy = true
         devices.forEachIndexed { index, device ->
@@ -500,7 +507,7 @@ class JuggRunningTask(
                 val isNeedResetHasRun = deployType == JuggDeployData.DeployType.INSTALL
                 return RunResult(isGradleCompile = compileTaskResult.isGradleCompile, isCompileSuccess = true,
                     isDeploySuccess = false, isNeedResetHasRun = isNeedResetHasRun, isCancel = processHandler.isCanceled,
-                    failedReason = failedReason)
+                    failedReason = failedReason, targetDevices = targetDeviceInfos)
             } else {
                 // fallback to gradle compile
                 logger.warn("Deploy Failed. Going to restart with fallback gradle compile.")
@@ -528,7 +535,7 @@ class JuggRunningTask(
             initIncrementalCompileTask.invoke()
         }
 
-        return RunResult(isGradleCompile = compileTaskResult.isGradleCompile, isCompileSuccess = true, isDeploySuccess = true, isCancel = processHandler.isCanceled)
+        return RunResult(isGradleCompile = compileTaskResult.isGradleCompile, isCompileSuccess = true, isDeploySuccess = true, isCancel = processHandler.isCanceled, targetDevices = targetDeviceInfos)
     }
 
     private fun deployDevice(

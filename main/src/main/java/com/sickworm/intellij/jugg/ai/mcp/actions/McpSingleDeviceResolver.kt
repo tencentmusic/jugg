@@ -6,11 +6,16 @@ import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
 import com.sickworm.intellij.jugg.ai.mcp.McpErrorCode
 import com.sickworm.intellij.jugg.ai.mcp.McpToolResult
 import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
+import com.sickworm.intellij.jugg.compiler.ui.TargetDeviceInfo
+import com.sickworm.intellij.jugg.compiler.ui.toTargetDeviceInfo
 import com.sickworm.intellij.jugg.deploy.IDeviceAdb
+import com.sickworm.intellij.jugg.deploy.api.IDevice
 
 /** Carries either the single online adb target or a structured device-selection failure. */
 internal sealed class McpSingleDeviceResult {
-    data class Selected(val adb: IDeviceAdb) : McpSingleDeviceResult()
+    data class Selected(val adb: IDeviceAdb, val device: IDevice) : McpSingleDeviceResult() {
+        fun targetDevices(): List<TargetDeviceInfo> = listOf(device.toTargetDeviceInfo(fallbackSerial = adb.serial))
+    }
     data class Failure(val result: McpToolResult) : McpSingleDeviceResult()
 }
 
@@ -34,7 +39,7 @@ internal fun resolveMcpSingleDevice(
         ?: return McpSingleDeviceResult.Failure(
             deviceSelectionError(toolName, "No connected device is available.", McpErrorCode.NO_DEVICE),
         )
-    return McpSingleDeviceResult.Selected(adb)
+    return McpSingleDeviceResult.Selected(adb, device)
 }
 
 private fun deviceSelectionError(toolName: String, reason: String, errorCode: String): McpToolResult {

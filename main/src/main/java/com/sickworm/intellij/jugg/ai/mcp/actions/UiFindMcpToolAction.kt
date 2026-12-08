@@ -92,19 +92,23 @@ class UiFindMcpToolAction : McpToolAction {
             maxResults,
         ) ?: return invalidParams("target must have at least one selector")
         val targetDeviceSerial = arguments.deviceSerial()
-        val adb = when (val result = resolveMcpSingleDevice(runtime, toolName, targetDeviceSerial)) {
-            is McpSingleDeviceResult.Selected -> result.adb
+        val selected = when (val result = resolveMcpSingleDevice(runtime, toolName, targetDeviceSerial)) {
+            is McpSingleDeviceResult.Selected -> result
             is McpSingleDeviceResult.Failure -> return result.result
         }
+        val adb = selected.adb
+        val targetDevices = selected.targetDevices()
         val preWaitResult = McpAppReadyGuard.waitBeforeRuntimeObserve(runtime, toolName, targetDeviceSerial)
         if (!preWaitResult.isReady) {
-            return preWaitResult.errorResult
-                ?: McpToolResult.internalErrorResult(toolName, "app is not ready")
+            return (preWaitResult.errorResult
+                ?: McpToolResult.internalErrorResult(toolName, "app is not ready"))
+                .withTargetDevices(targetDevices)
         }
         val packageName = runCatching { runtime.deployTargetManager.getPackageName() }
             .getOrNull()?.takeIf { it.isNotBlank() }
             ?: return McpToolResult.internalErrorResult(toolName, "failed to resolve package name")
-        return executeLookup(runtime, adb, packageName, request)
+                .withTargetDevices(targetDevices)
+        return executeLookup(runtime, adb, packageName, request).withTargetDevices(targetDevices)
     }
 
     private fun parseRequest(

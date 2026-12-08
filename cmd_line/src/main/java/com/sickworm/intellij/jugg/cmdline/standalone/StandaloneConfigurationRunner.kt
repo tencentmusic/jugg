@@ -14,6 +14,8 @@ import com.sickworm.intellij.jugg.compiler.RemoteCommandExecutionResult
 import com.sickworm.intellij.jugg.compiler.RemoteCommandTargetResolution
 import com.sickworm.intellij.jugg.gradle.compile.RemoteCommandExecutor
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
+import com.sickworm.intellij.jugg.compiler.ui.TargetDeviceInfo
+import com.sickworm.intellij.jugg.compiler.ui.toTargetDeviceInfo
 import com.sickworm.intellij.jugg.deploy.LastChangedDeploySnapshot
 import com.sickworm.intellij.jugg.deploy.LastChangedDeployRegistry
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestResultModel
@@ -182,6 +184,7 @@ internal class StandaloneConfigurationRunner(
         hasAttemptedDeploy = false
         val previousDeploy = LastChangedDeployRegistry.INSTANCE.get(options.projectRootPath)
         var compileResult: CompileTaskResult? = null
+        var lastTargetDevices: List<TargetDeviceInfo> = emptyList()
         var unexpectedFailure = false
         val invocation = try {
             services.refreshCustomConfig()
@@ -191,6 +194,7 @@ internal class StandaloneConfigurationRunner(
             while (true) {
                 // Clear previous attempt state so a fallback failure never reuses an earlier compile result.
                 compileResult = null
+                lastTargetDevices = emptyList()
                 val startTime = System.currentTimeMillis()
                 val compiled = services.compilerHelper.compile(
                     options, handler, isAndroidTestRun = request.androidTestRunSpec != null,
@@ -208,6 +212,7 @@ internal class StandaloneConfigurationRunner(
                 val deployOutcome = deploy(
                     options, compiled, handler, request.androidTestRunSpec, request.isCleanReinstall,
                     allowFallback, logCollector,
+                    onTargetDevicesResolved = { lastTargetDevices = it },
                 )
                 if (deployOutcome == null) {
                     allowFallback = false
@@ -225,6 +230,7 @@ internal class StandaloneConfigurationRunner(
                 compileResult?.isGradleCompile ?: handler.isForceGradleCompile,
                 compileResult?.isSuccess == true, false, handler.isCanceled,
                 errorLog = compileResult?.errorLog.orEmpty(), failedReason = e.message ?: e.javaClass.name,
+                targetDevices = lastTargetDevices,
             )
             result(failed, request.isSkipDeploy, logCollector).copy(isSuccess = false, detail = e.stackTraceToString())
         }
@@ -283,6 +289,7 @@ internal class StandaloneConfigurationRunner(
         isCleanReinstall: Boolean,
         allowFallback: Boolean,
         logCollector: RunLogCollector,
+        onTargetDevicesResolved: (List<TargetDeviceInfo>) -> Unit,
     ): JuggRunInvocationResult? {
         val devices = services.deployTargetManager.getTargetDevices(handler.targetDeviceSerial)
         if (devices.isEmpty()) {
@@ -299,6 +306,8 @@ internal class StandaloneConfigurationRunner(
             )
             return result(runResult, false, logCollector)
         }
+        val targetDeviceInfos = devices.map { it.toTargetDeviceInfo() }
+        onTargetDevicesResolved(targetDeviceInfos)
         hasAttemptedDeploy = true
         val androidTestResultModel = if (androidTestRunSpec != null) AndroidTestResultModel() else null
         val deployResults = devices.mapIndexed { index, device ->
@@ -336,6 +345,7 @@ internal class StandaloneConfigurationRunner(
             compileResult.isGradleCompile, true, allSuccess, handler.isCanceled,
             isNeedResetHasRun = isNeedResetHasRun,
             failedReason = failedReason,
+            targetDevices = targetDeviceInfos,
         )
         return result(runResult, false, logCollector)
     }
@@ -403,6 +413,7 @@ internal class StandaloneForceGradleCompileHelper(
             isCompileSuccess = isCompileSuccess,
             isDeploySuccess = isDeploySuccess,
             detail = invocation.detail,
+            targetDevices = runResult?.targetDevices.orEmpty(),
         )
     }
 

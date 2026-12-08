@@ -29,7 +29,11 @@ def cmd_restart(args: list[str]) -> None:
     status = structured.get("status", "")
     if status != "OK":
         msg = structured.get("message", "Unknown error")
-        print(f"status: ERROR\nmessage: {msg}", file=sys.stderr)
+        error_output = f"status: ERROR\nmessage: {msg}"
+        target_devices = structured.get("data", {}).get("targetDevices")
+        if target_devices:
+            error_output += f"\ntargetDevices: {json.dumps(target_devices, ensure_ascii=False)}"
+        print(error_output, file=sys.stderr)
         sys.exit(1)
 
     jugglib.print_kv(structured)

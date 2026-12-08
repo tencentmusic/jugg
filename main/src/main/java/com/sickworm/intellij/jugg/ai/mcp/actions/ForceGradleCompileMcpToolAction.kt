@@ -40,6 +40,7 @@ class ForceGradleCompileMcpToolAction : McpToolAction {
                         "triggered" to McpJsonSchemaProperty(type = "boolean"),
                         "isCompileSuccess" to McpJsonSchemaProperty(type = "boolean", description = "Whether compilation succeeded. Absent when unknown."),
                         "isDeploySuccess" to McpJsonSchemaProperty(type = "boolean", description = "Whether deployment after the Gradle build succeeded."),
+                        "targetDevices" to McpToolSchemas.targetDevicesProperty,
                         "detail" to McpJsonSchemaProperty(type = "string", description = "Preview of compile/deploy diagnostic output when available."),
                         "detailLength" to McpJsonSchemaProperty(type = "number", description = "Original diagnostic output length before preview truncation."),
                         "detailTruncated" to McpJsonSchemaProperty(type = "boolean", description = "Whether detail only contains a tail preview."),
@@ -84,6 +85,9 @@ class ForceGradleCompileMcpToolAction : McpToolAction {
             )
             trigger.isCompileSuccess?.let { data["isCompileSuccess"] = it }
             trigger.isDeploySuccess?.let { data["isDeploySuccess"] = it }
+            if (trigger.targetDevices.isNotEmpty()) {
+                data["targetDevices"] = trigger.targetDevices.toPublicTargetDevices()
+            }
             val artifacts = mutableListOf<com.sickworm.intellij.jugg.ai.mcp.McpArtifact>()
             if (status == McpToolStatus.ERROR) {
                 CompileAndDeployMcpToolAction.attachDetailToData(

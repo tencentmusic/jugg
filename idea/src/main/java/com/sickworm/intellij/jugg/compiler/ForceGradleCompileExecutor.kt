@@ -310,6 +310,7 @@ class IdeaForceGradleCompileHelper(
                 isCompileSuccess = runResult.isCompileSuccess,
                 isDeploySuccess = runResult.isDeploySuccess,
                 detail = detail,
+                targetDevices = runResult.targetDevices,
             )
         } else {
             val status = if (runResult.isCancel) "canceled" else "failed"
@@ -319,6 +320,7 @@ class IdeaForceGradleCompileHelper(
                 isCompileSuccess = runResult.isCompileSuccess,
                 isDeploySuccess = runResult.isDeploySuccess,
                 detail = detail,
+                targetDevices = runResult.targetDevices,
             )
         }
     }

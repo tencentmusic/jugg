@@ -1787,7 +1787,11 @@ def simple_call(tool: str, *, json_mode: Optional[bool] = None,
     status = structured.get("status", "")
     if status != "OK":
         msg = structured.get("message", "Unknown error")
-        print(f"status: ERROR\nmessage: {msg}", file=sys.stderr)
+        error_output = f"status: ERROR\nmessage: {msg}"
+        target_devices = structured.get("data", {}).get("targetDevices")
+        if target_devices:
+            error_output += f"\ntargetDevices: {json.dumps(target_devices, ensure_ascii=False)}"
+        print(error_output, file=sys.stderr)
         sys.exit(1)
 
     print_kv(structured)
@@ -1854,11 +1858,14 @@ def compile_call(tool: str, *, json_mode: Optional[bool] = None,
         log_path = structured.get("data", {}).get("logPath", "")
         is_compile_success = structured.get("data", {}).get("isCompileSuccess")
         is_deploy_success = structured.get("data", {}).get("isDeploySuccess")
+        target_devices = structured.get("data", {}).get("targetDevices")
         error_output = "status: ERROR"
         if tool != "compile" and is_compile_success is not None:
             error_output += f"\nisCompileSuccess: {str(is_compile_success).lower()}"
         if tool != "compile" and is_deploy_success is not None:
             error_output += f"\nisDeploySuccess: {str(is_deploy_success).lower()}"
+        if tool != "compile" and target_devices:
+            error_output += f"\ntargetDevices: {json.dumps(target_devices, ensure_ascii=False)}"
         error_output += f"\nmessage: {msg}"
         if log_path:
             error_output += f"\nfull log: {log_path}"
@@ -1880,6 +1887,9 @@ def compile_call(tool: str, *, json_mode: Optional[bool] = None,
         is_deploy_success = data.get("isDeploySuccess")
         if is_deploy_success is not None:
             print(f"isDeploySuccess: {str(is_deploy_success).lower()}")
+        target_devices = data.get("targetDevices")
+        if target_devices:
+            print(f"targetDevices: {json.dumps(target_devices, ensure_ascii=False)}")
     # Prefer data.message (compile job result) over top-level message.
     message = data.get("message") or structured.get("message", "")
     if message:

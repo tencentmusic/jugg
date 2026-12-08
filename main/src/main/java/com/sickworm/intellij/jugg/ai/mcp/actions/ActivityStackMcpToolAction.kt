@@ -39,6 +39,7 @@ class ActivityStackMcpToolAction : McpToolAction {
                         ),
                         "dumpFile" to McpJsonSchemaProperty(type = "string", pattern = "^/.+\\.txt$"),
                         "sourceCommand" to McpJsonSchemaProperty(type = "string"),
+                        "targetDevices" to McpToolSchemas.targetDevicesProperty,
                     ),
                     required = listOf("activities", "dumpFile", "sourceCommand"),
                     additionalProperties = false,
@@ -56,9 +57,11 @@ class ActivityStackMcpToolAction : McpToolAction {
             is McpSingleDeviceResult.Selected -> result
             is McpSingleDeviceResult.Failure -> return result.result
         }
+        val targetDevices = selected.targetDevices()
         val preWaitResult = McpAppReadyGuard.waitBeforeRuntimeObserve(runtime, toolName, targetDeviceSerial)
         if (!preWaitResult.isReady) {
-            return preWaitResult.errorResult ?: McpToolResult.internalErrorResult(toolName, "app is not ready")
+            return (preWaitResult.errorResult ?: McpToolResult.internalErrorResult(toolName, "app is not ready"))
+                .withTargetDevices(targetDevices)
         }
         val adb = selected.adb
         val sourceCommand = "dumpsys activity activities"
@@ -101,7 +104,7 @@ class ActivityStackMcpToolAction : McpToolAction {
             } catch (e: Exception) {
                 McpToolResult.internalErrorResult(toolName, e.message ?: "unknown error")
             }
-        }
+        }.withTargetDevices(targetDevices)
     }
 
     /**

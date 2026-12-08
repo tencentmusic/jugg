@@ -75,6 +75,7 @@ Both Android Studio and Standalone support all 21 public tools in this table, in
 - `restart` restarts all selected devices when no serial is provided.
 - Single-device UI, Activity stack, and log-wait tools return `MULTIPLE_DEVICE` when several target devices are available instead of producing HTTP 500.
 - `report-prepare` accepts the serial for compatibility but ignores it and collects error logs from all target devices on a best-effort basis.
+- Device-targeting tools (`deploy`, `clean-reinstall`, `gradle-build`, `instrument`, `get-compile-status`, `restart`, `status`, `layout-dump`, `view-locate`, `view-inspect`, `tap`, `activity-stack`, and `wait-logs`) include `data.targetDevices` as `[{serial, name, api}]` once target devices are resolved (`status` returns `[]` when no target is online; `compile`, running jobs, and compile-before-deploy failures omit it).
 
 ## Asynchronous behavior of compilation tools
 

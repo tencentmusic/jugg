@@ -9,6 +9,7 @@ import com.sickworm.intellij.jugg.ai.mcp.McpToolDefinition
 import com.sickworm.intellij.jugg.ai.mcp.McpToolResult
 import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
 import com.sickworm.intellij.jugg.compiler.BuildTarget
+import com.sickworm.intellij.jugg.compiler.ui.toTargetDeviceInfo
 import com.sickworm.intellij.jugg.deploy.FullBuildInfoSerializer
 import com.sickworm.intellij.jugg.deploy.JuggDeployState
 import com.sickworm.intellij.jugg.ai.mcp.util.LastCompileTimestampRegistry
@@ -112,6 +113,7 @@ class GetStatusMcpToolAction(
                             type = "boolean",
                             description = "True when a Jugg compile/deploy run task is currently executing.",
                         ),
+                        "targetDevices" to McpToolSchemas.targetDevicesProperty,
                     ),
                     required = listOf(
                         "hasDevice",
@@ -239,10 +241,18 @@ class GetStatusMcpToolAction(
         } else {
             targetDevice != null
         }
+        val resolvedTargetDevices = if (targetDeviceSerial != null) {
+            listOfNotNull(targetDevice?.toTargetDeviceInfo())
+        } else {
+            runCatching { runtime.deployTargetManager.getTargetDevices(null) }
+                .getOrDefault(emptyList())
+                .map { it.toTargetDeviceInfo() }
+        }
         val stateMessage = selectedDeviceError ?: deployState.msg
 
         val data: Map<String, Any> = mapOf(
             "hasDevice" to hasDevice,
+            "targetDevices" to resolvedTargetDevices.toPublicTargetDevices(),
             "needFallback" to needFallback,
             "executionType" to runtime.forceGradleCompileHelper.resolveExecutionType(),
             "stateMessage" to stateMessage,

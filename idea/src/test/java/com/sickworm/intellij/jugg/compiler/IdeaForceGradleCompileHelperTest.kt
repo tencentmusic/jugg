@@ -3,6 +3,7 @@ package com.sickworm.intellij.jugg.compiler
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
+import com.sickworm.intellij.jugg.compiler.ui.TargetDeviceInfo
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
@@ -20,6 +21,7 @@ class IdeaForceGradleCompileHelperTest {
 
     @Test
     fun `gradle build should fail when deploy fails`() {
+        val targetDevice = TargetDeviceInfo(serial = "emulator-5554", name = "Pixel_6 [emulator-5554]", api = 35)
         val helper = createHelper(
             JuggRunInvocationResult(
                 isSuccess = true,
@@ -28,6 +30,7 @@ class IdeaForceGradleCompileHelperTest {
                     isCompileSuccess = true,
                     isDeploySuccess = false,
                     isCancel = false,
+                    targetDevices = listOf(targetDevice),
                 ),
             )
         )
@@ -37,6 +40,7 @@ class IdeaForceGradleCompileHelperTest {
         Assert.assertEquals("failed", result.status)
         Assert.assertEquals(true, result.isCompileSuccess)
         Assert.assertEquals(false, result.isDeploySuccess)
+        Assert.assertEquals(listOf(targetDevice), result.targetDevices)
     }
 
     @Test
