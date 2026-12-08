@@ -418,7 +418,8 @@ open class ResourceCompileTest {
         )
 
         val result = resourceOverlayCompiler.compile(task)
-        checkArscResult(task, result, 36, isRJavaChanged = false)
+        // Keep in sync with android_demo_project/app/src/main/res (includes activity_e2e_probe.xml).
+        checkArscResult(task, result, 37, isRJavaChanged = false)
     }
 
     @Test

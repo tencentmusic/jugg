@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import time
-from typing import Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+import unittest
 
 from tools.e2e.harness import (
     AdbDevice,
@@ -34,6 +38,68 @@ from tools.e2e.suites.tier2_device_core._helpers import (
 
 JAVA_PROBE_REL = "app/src/main/java/com/sickworm/jugg/demo/testcase/e2e/E2eJavaProbe.java"
 APP_BUILD_GRADLE_REL = "app/build.gradle"
+MAIN_COMPOSE_ACTIVITY = (
+    "com.example.myapplication/com.sickworm.jugg.demo.testcase.compose.MainComposeActivity"
+)
+COMPOSE_CLICK_LOG_TAG = "ContentPreview"
+
+
+def _detect_java_major_version() -> Optional[int]:
+    """Detect the major JDK version used by JAVA_HOME or PATH java."""
+    java_home = os.environ.get("JAVA_HOME", "").strip()
+    java_exe = "java.exe" if sys.platform == "win32" else "java"
+    java_bin = str(Path(java_home) / "bin" / java_exe) if java_home else java_exe
+    try:
+        proc = subprocess.run(
+            [java_bin, "-version"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except OSError:
+        return None
+    output = (proc.stderr or "") + "\n" + (proc.stdout or "")
+    match = re.search(r'version\s+"(\d+)(?:\.(\d+))?', output)
+    if not match:
+        return None
+    major = int(match.group(1))
+    if major == 1 and match.group(2):
+        return int(match.group(2))
+    return major
+
+
+def _collect_layout_nodes(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Flatten every view/compose node dict under ``payload['windows']`` recursively."""
+    nodes: List[Dict[str, Any]] = []
+
+    def _walk(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        nodes.append(node)
+        children = node.get("children")
+        if isinstance(children, list):
+            for child in children:
+                _walk(child)
+
+    windows = payload.get("windows")
+    if isinstance(windows, list):
+        for window in windows:
+            if isinstance(window, dict):
+                _walk(window.get("root"))
+    return nodes
+
+
+def _has_valid_bounds(node: Dict[str, Any]) -> bool:
+    """Return True when ``node['bounds']`` is a 4-number rect with positive width and height."""
+    bounds = node.get("bounds")
+    if not isinstance(bounds, list) or len(bounds) != 4:
+        return False
+    try:
+        left, top, right, bottom = (float(v) for v in bounds)
+    except (TypeError, ValueError):
+        return False
+    return right > left and bottom > top
 
 
 def _cleanup_proc(
@@ -696,3 +762,398 @@ class TestDeployModesAndUi(E2eTestCase):
             )
         finally:
             self.workspace.restore_sources()
+
+    def test_07_hot_reload_added_method_structural_redefinition(self) -> None:
+        """DEV-05a: Verify adding new methods hot-reloads in-process without resetting PID or mem."""
+        try:
+            # Establish a live process with non-zero in-memory counter so any silent restart is caught.
+            snap0 = launch_probe_and_read_snapshot(self.device)
+            self.assertEqual(snap0.get("java"), "java_v1", f"Unexpected baseline snapshot: {snap0}")
+            self.assert_cli_ok(
+                self.client.tap(resource_id="btn_e2e_increment", timeout=30),
+                "tap btn_e2e_increment before structural redefinition",
+            )
+            snap1 = read_next_probe_snapshot(self.device, prev_snapshot=snap0)
+            pid_before = int(snap1["pid"])
+            mem_before = int(snap1["mem"])
+            self.assertGreater(pid_before, 0, f"Expected valid PID before hot reload: {snap1}")
+            self.assertGreater(mem_before, 0, f"Expected mem > 0 before hot reload: {snap1}")
+
+            # Round 1: add a brand-new method inside E2eJavaProbe and call it from getValue().
+            self.workspace.replace_text(
+                JAVA_PROBE_REL,
+                '    public static String getValue() {\n'
+                '        return "java_v1";\n'
+                '    }',
+                '    public static String getValue() {\n'
+                '        return addedMethodValue();\n'
+                '    }\n\n'
+                '    private static String addedMethodValue() {\n'
+                '        return "java_added_method_v2";\n'
+                '    }',
+            )
+            self.assert_cli_ok(
+                self.client.status(refresh_changes=True, timeout=60),
+                "structural redefinition round 1 status",
+            )
+            hot_res = self.client.deploy(always_restart_app=False, timeout=240)
+            assert_incremental_deploy_ok(
+                self,
+                hot_res,
+                expected_filenames=("E2eJavaProbe.java",),
+                context="DEV-05a added-method hot reload round 1",
+            )
+
+            snap_hot1 = launch_probe_and_read_snapshot(self.device)
+            self.assertEqual(
+                snap_hot1.get("java"),
+                "java_added_method_v2",
+                f"Expected device to return newly added method result: {snap_hot1}",
+            )
+            self.assertEqual(
+                int(snap_hot1["pid"]),
+                pid_before,
+                f"Expected structural redefinition to keep PID {pid_before} (no process restart): {snap_hot1}",
+            )
+            self.assertEqual(
+                int(snap_hot1["mem"]),
+                mem_before,
+                f"Expected in-memory counter mem={mem_before} preserved (not reset to 0): {snap_hot1}",
+            )
+
+            # Round 2: add another method and compose both to verify repeated structural redefinition.
+            self.workspace.replace_text(
+                JAVA_PROBE_REL,
+                '    private static String addedMethodValue() {\n'
+                '        return "java_added_method_v2";\n'
+                '    }',
+                '    private static String addedMethodValue() {\n'
+                '        return "java_added_method_v2" + secondAddedMethod();\n'
+                '    }\n\n'
+                '    private static String secondAddedMethod() {\n'
+                '        return "_r2";\n'
+                '    }',
+            )
+            self.assert_cli_ok(
+                self.client.status(refresh_changes=True, timeout=60),
+                "structural redefinition round 2 status",
+            )
+            hot_res2 = self.client.deploy(always_restart_app=False, timeout=240)
+            assert_incremental_deploy_ok(
+                self,
+                hot_res2,
+                expected_filenames=("E2eJavaProbe.java",),
+                context="DEV-05a added-method hot reload round 2",
+            )
+
+            snap_hot2 = launch_probe_and_read_snapshot(self.device)
+            self.assertEqual(
+                snap_hot2.get("java"),
+                "java_added_method_v2_r2",
+                f"Expected second added method result on device: {snap_hot2}",
+            )
+            self.assertEqual(
+                int(snap_hot2["pid"]),
+                pid_before,
+                f"Expected PID {pid_before} preserved across second structural redefinition: {snap_hot2}",
+            )
+            self.assertEqual(
+                int(snap_hot2["mem"]),
+                mem_before,
+                f"Expected mem={mem_before} preserved across second structural redefinition: {snap_hot2}",
+            )
+
+            # Restore back to baseline (removing added methods) and verify clean recovery.
+            self._restore_and_sync_baseline("test_07_structural_redefinition_restore_check")
+            snap_restored = launch_probe_and_read_snapshot(self.device)
+            self.assertEqual(
+                snap_restored.get("java"),
+                "java_v1",
+                f"Expected baseline java_v1 after restoring E2eJavaProbe: {snap_restored}",
+            )
+        finally:
+            self._restore_and_sync_baseline("test_07_structural_redefinition")
+
+
+class TestComposeInteractionLayoutDumpE2e(E2eTestCase):
+    """MCP-02b: Verify Compose controls in default interaction layout-dump using Kotlin 2.3 + AGP 8.13.2."""
+
+    device: AdbDevice
+    device_manager: Optional[DeviceManager]
+    workspace: ProjectWorkspace
+    worker: IsolatedWorker
+    client: JuggClient
+    baseline_result: CliResult
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        if shutil.which("bash") is None:
+            raise unittest.SkipTest("bash is required to execute switch-kotlin-version.sh")
+        java_major = _detect_java_major_version()
+        if java_major is not None and java_major < 17:
+            raise unittest.SkipTest(
+                f"AGP 8.13.2 requires JDK 17+, host JDK is {java_major}"
+            )
+        ctx = get_runtime_context()
+        cls.device_manager = None
+        cls.workspace = None  # type: ignore[assignment]
+        cls.worker = None  # type: ignore[assignment]
+        try:
+            cls.device, cls.device_manager = resolve_tier2_device(ctx)
+            cls.device.uninstall(APP_PACKAGE)
+            cls.workspace = ProjectWorkspace.from_demo_project(
+                repo_root=ctx.repo_root,
+                keep_dir=ctx.keep_artifacts,
+            )
+
+            # Switch the isolated copy to Kotlin 2.3 + AGP 8.13.2 (compileSdk 35, Compose 1.10.x)
+            # and bump ui-tooling from 1.2.0-rc02 so both CompositionDataKt.findCompositionInstance
+            # and SlotTreeKt.mapTree$default are packaged for Dragonfly Compose extraction.
+            switcher = cls.workspace.path("switch-kotlin-version.sh")
+            switch_proc = subprocess.run(
+                ["bash", str(switcher), "2.3"],
+                cwd=str(cls.workspace.project_dir),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if switch_proc.returncode != 0:
+                raise RuntimeError(
+                    f"switch-kotlin-version.sh 2.3 failed (rc={switch_proc.returncode}):\n"
+                    f"STDOUT:\n{switch_proc.stdout}\nSTDERR:\n{switch_proc.stderr}"
+                )
+            backup_dir = cls.workspace.path(".kotlin-version-backup")
+            if backup_dir.exists():
+                shutil.rmtree(str(backup_dir))
+
+            cls.workspace.replace_text(
+                APP_BUILD_GRADLE_REL,
+                "debugImplementation 'androidx.compose.ui:ui-tooling:1.2.0-rc02'",
+                "debugImplementation 'androidx.compose.ui:ui-tooling:1.7.6'",
+            )
+            cls.workspace.commit(
+                "e2e fixture: switch to Kotlin 2.3 + AGP 8.13.2 and ui-tooling 1.7.6 for Compose extraction"
+            )
+
+            cls.worker = IsolatedWorker(ctx=ctx, name="tier2_compose_layout_dump")
+            cls.client = JuggClient(
+                cls.worker,
+                project_dir=cls.workspace.project_dir,
+                default_serial=cls.device.serial,
+            )
+
+            cls.baseline_result = cls.client.gradle_build(timeout=900)
+            if (
+                not cls.baseline_result.ok
+                or cls.baseline_result.is_compile_success is not True
+                or cls.baseline_result.is_deploy_success is not True
+            ):
+                raise RuntimeError(
+                    "Compose baseline gradle-build failed in setUpClass: "
+                    f"rc={cls.baseline_result.returncode}, "
+                    f"message={cls.baseline_result.message!r}\n"
+                    f"STDOUT:\n{cls.baseline_result.stdout}\n"
+                    f"STDERR:\n{cls.baseline_result.stderr}"
+                )
+        except BaseException:
+            try:
+                ArtifactCollector(ctx.artifacts_dir).collect(
+                    f"{cls.__module__}.{cls.__name__}.setUpClass",
+                    worker=cls.worker,
+                    project_dir=(
+                        cls.workspace.project_dir if cls.workspace is not None else None
+                    ),
+                )
+            except Exception:
+                pass
+            try:
+                if cls.worker is not None:
+                    try:
+                        cls.worker.stop(timeout=30)
+                    finally:
+                        cls.worker.close()
+            finally:
+                try:
+                    if cls.workspace is not None:
+                        cls.workspace.close()
+                finally:
+                    if cls.device_manager is not None:
+                        cls.device_manager.stop_started_emulators()
+            raise
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        try:
+            if getattr(cls, "worker", None) is not None:
+                try:
+                    cls.worker.stop(timeout=30)
+                finally:
+                    cls.worker.close()
+        finally:
+            try:
+                if getattr(cls, "workspace", None) is not None:
+                    cls.workspace.close()
+            finally:
+                try:
+                    if getattr(cls, "device_manager", None) is not None:
+                        cls.device_manager.stop_started_emulators()
+                finally:
+                    super().tearDownClass()
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._e2e_workers.append(self.worker)
+        self._e2e_workspaces.append(self.workspace)
+
+    def _wait_top_activity_contains(
+        self,
+        fragment: str,
+        timeout_s: float = 15.0,
+    ) -> CliResult:
+        deadline = time.monotonic() + timeout_s
+        last: Optional[CliResult] = None
+        while True:
+            res = self.client.activity_stack(timeout=30)
+            last = res
+            if res.ok:
+                top = str(res.data.get("topActivity", ""))
+                if fragment in top:
+                    return res
+            if time.monotonic() >= deadline:
+                self.fail(
+                    f"Timed out waiting for topActivity containing {fragment!r}; "
+                    f"last={last.json_data if last else None}"
+                )
+            time.sleep(0.5)
+
+    def test_01_compose_interaction_layout_dump_locate_and_tap(self) -> None:
+        """MCP-02b: Verify default interaction layout-dump exposes Compose controls and supports locate/tap."""
+        self.device.wake_and_unlock()
+        self.device.force_stop(APP_PACKAGE)
+        self.device.start_activity(MAIN_COMPOSE_ACTIVITY, wait=True, check=True)
+        self._wait_top_activity_contains("MainComposeActivity")
+
+        # 1. Default layout-dump (interaction mode, without switching to --mode ui).
+        dump_res = self.client.layout_dump(timeout=30)
+        self.assert_cli_ok(dump_res, "MCP-02b default interaction layout-dump on MainComposeActivity")
+        self.assertIn(
+            "shown in interaction mode",
+            dump_res.message,
+            f"Expected interaction coverage summary in layout-dump message: {dump_res.message!r}",
+        )
+        dump_file = Path(str(dump_res.data.get("file", "")))
+        self.assertTrue(dump_file.is_file(), f"Missing layout-dump file: {dump_res.json_data}")
+        parsed = json.loads(dump_file.read_text(encoding="utf-8"))
+        self.assertIsInstance(parsed, dict)
+        self.assertEqual(parsed.get("mode"), "interaction", f"Expected default mode='interaction': {parsed}")
+        self.assertFalse(
+            parsed.get("warnings"),
+            f"Expected complete Compose extraction without warnings, got: {parsed.get('warnings')}",
+        )
+
+        nodes = _collect_layout_nodes(parsed)
+        text_nodes = [n for n in nodes if n.get("text") == "Never Gonna Give You Up"]
+        self.assertTrue(
+            text_nodes,
+            f"Expected Compose text 'Never Gonna Give You Up' in interaction dump; nodes={nodes}",
+        )
+        self.assertTrue(
+            _has_valid_bounds(text_nodes[0]),
+            f"Expected valid positive bounds on Compose text node: {text_nodes[0]}",
+        )
+
+        hello_nodes = [n for n in nodes if n.get("text") == "Hello world"]
+        self.assertTrue(
+            hello_nodes,
+            f"Expected Compose text 'Hello world' in interaction dump; nodes={nodes}",
+        )
+        self.assertTrue(
+            _has_valid_bounds(hello_nodes[0]),
+            f"Expected valid positive bounds on Compose 'Hello world' node: {hello_nodes[0]}",
+        )
+
+        # Clickable Compose Image with merged semantics contentDescription="a image" & OnClick.
+        clickable_nodes = [
+            n for n in nodes
+            if n.get("contentDesc") == "a image" and n.get("clickable") is True
+        ]
+        self.assertTrue(
+            clickable_nodes,
+            f"Expected clickable Compose control (contentDesc='a image', clickable=True) "
+            f"in default interaction dump; nodes={nodes}",
+        )
+        self.assertTrue(
+            _has_valid_bounds(clickable_nodes[0]),
+            f"Expected valid positive bounds on clickable Compose control: {clickable_nodes[0]}",
+        )
+
+        # 2. view-locate and tap on Compose controls; verify real onClick log on device.
+        loc_text = self.client.view_locate(text="Never Gonna Give You Up", timeout=30)
+        self.assert_cli_ok(loc_text, "MCP-02b view-locate Compose text")
+        self.assertEqual(loc_text.data.get("matchCount"), 1, f"Unexpected locate: {loc_text.json_data}")
+        self.assertIn("bounds", loc_text.data)
+
+        loc_clickable = self.client.view_locate(content_desc="a image", timeout=30)
+        self.assert_cli_ok(loc_clickable, "MCP-02b view-locate clickable Compose Image")
+        self.assertEqual(
+            loc_clickable.data.get("matchCount"),
+            1,
+            f"Expected unique match for contentDesc='a image': {loc_clickable.json_data}",
+        )
+        self.assertIn("bounds", loc_clickable.data)
+
+        self.device.logcat_clear()
+        tap_compose = self.client.tap(content_desc="a image", timeout=30)
+        self.assert_cli_ok(tap_compose, "MCP-02b tap clickable Compose Image")
+        click_line = self.device.wait_for_log("click", tag=COMPOSE_CLICK_LOG_TAG, timeout=10.0)
+        self.assertIn("click", click_line)
+
+        # 3. Negative case: nonexistent selectors fail with explicit not-found errors without mis-clicking.
+        self.device.logcat_clear()
+        miss_locate = self.client.view_locate(text="NONEXISTENT_COMPOSE_NODE_E2E_999", timeout=30)
+        self.assertFalse(
+            miss_locate.ok,
+            f"Expected view-locate for nonexistent Compose text to fail: {miss_locate.json_data}",
+        )
+        self.assertEqual(
+            miss_locate.error_code,
+            "ELEMENT_NOT_FOUND",
+            f"Expected ELEMENT_NOT_FOUND (complete hierarchy) for missing Compose selector: {miss_locate.json_data}",
+        )
+
+        # TapMcpToolAction's NotFound contract returns INTERNAL_ERROR with matchCount=0 and
+        # "No matching UI element found" (distinct from UI_HIERARCHY_INCOMPLETE).
+        miss_tap = self.client.tap(content_desc="NONEXISTENT_COMPOSE_DESC_E2E_999", timeout=30)
+        self.assertFalse(
+            miss_tap.ok,
+            f"Expected tap for nonexistent Compose selector to fail: {miss_tap.json_data}",
+        )
+        self.assertNotEqual(
+            miss_tap.error_code,
+            "UI_HIERARCHY_INCOMPLETE",
+            f"Complete Compose hierarchy must not report UI_HIERARCHY_INCOMPLETE: {miss_tap.json_data}",
+        )
+        self.assertEqual(
+            miss_tap.error_code,
+            "INTERNAL_ERROR",
+            f"Expected TapMcpToolAction NotFound errorCode INTERNAL_ERROR: {miss_tap.json_data}",
+        )
+        self.assertEqual(
+            miss_tap.data.get("matchCount"),
+            0,
+            f"Expected matchCount=0 for missing tap selector: {miss_tap.json_data}",
+        )
+        self.assertIn(
+            "No matching UI element found",
+            miss_tap.message,
+            f"Expected 'No matching UI element found' in tap failure message: {miss_tap.json_data}",
+        )
+        time.sleep(0.5)
+        spurious_logs = self.device.logcat_dump(tag=COMPOSE_CLICK_LOG_TAG, lines=50)
+        self.assertNotIn(
+            "click",
+            spurious_logs,
+            f"Failed tap must not accidentally trigger Compose clickable control: {spurious_logs!r}",
+        )

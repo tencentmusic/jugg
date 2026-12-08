@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -38,8 +39,11 @@ KOTLIN_PROBE_REL = (
 STRINGS_XML_REL = "app/src/main/res/values/strings.xml"
 
 SENTINEL_SECRET = "E2E_TOP_SECRET_PW_999"
+PUBLIC_REPORT_URL = "https://jugg.sickworm.com/report_issue"
 _LOCAL_FILE_RE = re.compile(r"^\s*Local file:\s*(.+?)\s*$", re.MULTILINE)
 _REPORT_HTTPS_SANDBOX_OPTS = (
+    "-Dhttp.proxyHost=127.0.0.1 "
+    "-Dhttp.proxyPort=1 "
     "-Dhttps.proxyHost=127.0.0.1 "
     "-Dhttps.proxyPort=1 "
     "-Dhttp.nonProxyHosts=127.0.0.1|localhost"
@@ -522,7 +526,12 @@ class TestReportAndMockServerE2e(E2eTestCase):
             cls.worker = IsolatedWorker(
                 ctx=ctx,
                 name="tier2_report_and_mock",
-                extra_env={"JUGG_STANDALONE_OPTS": _REPORT_HTTPS_SANDBOX_OPTS},
+                extra_env={
+                    # Inject via both JUGG_STANDALONE_OPTS (dist launcher) and JAVA_TOOL_OPTIONS
+                    # (installed bundle launcher) so outbound report uploads can never escape loopback.
+                    "JUGG_STANDALONE_OPTS": _REPORT_HTTPS_SANDBOX_OPTS,
+                    "JAVA_TOOL_OPTIONS": _REPORT_HTTPS_SANDBOX_OPTS,
+                },
             )
             cls.client = JuggClient(
                 cls.worker,
@@ -832,3 +841,178 @@ class TestReportAndMockServerE2e(E2eTestCase):
                 self.mock_server.base_url,
                 f"Expected automatic serverUrl to replace mock URL when expiry > 0: {get_after.json_data}",
             )
+
+    def _assert_sandbox_network_upload_failure(self, text: str, context: str) -> None:
+        """Assert that a report-upload failure happened at the sandboxed network layer, not locally."""
+        self.assertIn(
+            "report-upload failed.",
+            text,
+            f"{context}: expected failure in report-upload stage:\n{text}",
+        )
+        lower = text.lower()
+        for unexpected_local_err in (
+            "changed after confirmation",
+            "invalid report id",
+            "invalid diagnostics",
+            "does not exist",
+            "unredacted",
+            "upload url",
+            "not found",
+            "unknown tool",
+            "tool_not_found",
+            "invalid_params",
+        ):
+            self.assertNotIn(
+                unexpected_local_err,
+                lower,
+                f"{context}: expected network/proxy failure rather than local error "
+                f"{unexpected_local_err!r}:\n{text}",
+            )
+        network_tokens = (
+            "127.0.0.1",
+            "connect",
+            "refused",
+            "proxy",
+            "socket",
+            "timeout",
+            "ssl",
+            "eof",
+        )
+        self.assertTrue(
+            any(token in lower for token in network_tokens),
+            f"{context}: expected explicit network/proxy rejection token {network_tokens} in:\n{text}",
+        )
+
+    def test_05_report_confirm_upload_sandbox_failure_preserves_zip(self) -> None:
+        """REP-01b: Confirming ``jugg report`` reaches report-upload, fails cleanly under HTTPS sandbox, and preserves local ZIP.
+
+        CLI ``report-prepare`` / ``report-upload`` intentionally targets the fixed public endpoint
+        (``https://jugg.sickworm.com/report_issue``) rather than custom ``serverUrl`` so logs remain
+        redacted. Positive HTTP 200 multipart upload coverage is owned by L1 tests
+        (``IssueReportUploaderTest`` / ``ReportIssueMcpToolActionTest``), while this E2E verifies the
+        live interactive confirmation -> local SHA-256 verification -> network failure -> local ZIP
+        preservation flow without leaking any outbound traffic past loopback.
+        """
+        self.mock_server.clear_requests()
+
+        # Part 1: interactive `jugg report` with 'y\n' under _REPORT_HTTPS_SANDBOX_OPTS.
+        res = self.client.report(stdin_text="y\n", console="plain", timeout=120)
+        self.assertNotEqual(
+            res.returncode,
+            0,
+            f"Expected jugg report confirmation to fail under HTTPS loopback sandbox:\n"
+            f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+        )
+        self.assertIn("Diagnostics bundle prepared:", res.stdout)
+        self.assertIn(
+            f"Upload destination: {PUBLIC_REPORT_URL}",
+            res.stdout,
+            f"Expected public upload destination in review output:\n{res.stdout}",
+        )
+        self.assertIn("Upload this diagnostics bundle? [Y/n]:", res.stdout)
+        self.assertNotIn(
+            "Upload canceled.",
+            res.stdout,
+            f"Confirming with 'y' must not be treated as user cancellation:\n{res.stdout}",
+        )
+
+        self.assertIn(
+            "status: ERROR",
+            res.stderr,
+            f"Expected structured CLI error on stderr:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+        )
+        self._assert_sandbox_network_upload_failure(res.stderr, "CLI jugg report confirm upload")
+        self.assertEqual(
+            len(self.mock_server.report_requests),
+            0,
+            "CLI report-upload must not redirect redacted public uploads to custom serverUrl",
+        )
+
+        # Verify local ZIP remains intact, valid, and redacted on disk after upload failure.
+        cli_zip_path = _extract_report_zip_path(res.stdout)
+        self.assertTrue(
+            cli_zip_path.is_file(),
+            f"Expected local diagnostics ZIP to remain on disk after upload failure: {cli_zip_path}",
+        )
+        self.assertTrue(
+            zipfile.is_zipfile(str(cli_zip_path)),
+            f"Expected valid ZIP archive preserved at {cli_zip_path}",
+        )
+        with zipfile.ZipFile(str(cli_zip_path), "r") as zf:
+            names = zf.namelist()
+            self.assertIn("diagnostics/manifest.json", names)
+            manifest = json.loads(zf.read("diagnostics/manifest.json").decode("utf-8"))
+            self.assertEqual(
+                manifest.get("reportId"),
+                cli_zip_path.stem,
+                f"Manifest reportId should match local ZIP filename: {manifest}",
+            )
+            for entry_name in names:
+                text = zf.read(entry_name).decode("utf-8", errors="replace")
+                self.assertNotIn(
+                    SENTINEL_SECRET,
+                    text,
+                    f"Sentinel secret leaked inside preserved ZIP entry {entry_name!r}",
+                )
+
+        # Part 2: direct MCP report-prepare -> report-upload proves exact SHA-256 passes local
+        # verification, fails at HTTPS network layer, and keeps byte-identical ZIP on disk.
+        port = _discover_worker_mcp_port(self.worker)
+        prepared = _call_mcp_tool(
+            port,
+            "report-prepare",
+            {"projectDir": str(self.workspace.project_dir)},
+        )
+        self.assertEqual(
+            prepared.get("status"),
+            "OK",
+            f"Direct MCP report-prepare failed: {prepared}",
+        )
+        prep_data = prepared.get("data", {})
+        report_id = str(prep_data.get("reportId", ""))
+        prep_sha256 = str(prep_data.get("sha256", ""))
+        prep_file_path = Path(str(prep_data.get("filePath", "")))
+        self.assertEqual(
+            prep_data.get("uploadUrl"),
+            PUBLIC_REPORT_URL,
+            f"Expected report-prepare uploadUrl={PUBLIC_REPORT_URL!r}, got: {prep_data}",
+        )
+        self.assertTrue(prep_file_path.is_file(), f"Missing prepared ZIP: {prep_file_path}")
+        sha_before = hashlib.sha256(prep_file_path.read_bytes()).hexdigest()
+        self.assertEqual(
+            sha_before,
+            prep_sha256.lower(),
+            "On-disk ZIP SHA-256 before upload must match report-prepare digest",
+        )
+
+        upload_resp = _call_mcp_tool(
+            port,
+            "report-upload",
+            {
+                "projectDir": str(self.workspace.project_dir),
+                "reportId": report_id,
+                "sha256": prep_sha256,
+            },
+        )
+        self.assertEqual(
+            upload_resp.get("status"),
+            "ERROR",
+            f"Expected sandboxed report-upload to fail at network layer: {upload_resp}",
+        )
+        upload_msg = str(upload_resp.get("message", ""))
+        self._assert_sandbox_network_upload_failure(upload_msg, "Direct MCP report-upload")
+        self.assertTrue(
+            prep_file_path.is_file(),
+            f"Prepared ZIP must remain on disk after report-upload network failure: {prep_file_path}",
+        )
+        sha_after = hashlib.sha256(prep_file_path.read_bytes()).hexdigest()
+        self.assertEqual(
+            sha_after,
+            prep_sha256.lower(),
+            "On-disk ZIP SHA-256 after failed report-upload must remain byte-identical to prepare",
+        )
+        self.assertEqual(
+            len(self.mock_server.report_requests),
+            0,
+            "No request should be sent to MockJuggServer during public report-upload",
+        )

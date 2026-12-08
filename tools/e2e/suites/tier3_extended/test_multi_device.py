@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import re
 import select
 import socket
@@ -13,6 +14,8 @@ from typing import Dict, Iterable, List, Optional, Set
 from tools.e2e.harness import (
     AdbDevice,
     ArtifactCollector,
+    CliResult,
+    CliRunConfigurationHelper,
     DeviceManager,
     E2eTestCase,
     IsolatedWorker,
@@ -27,9 +30,19 @@ from tools.e2e.suites.tier2_device_core._helpers import (
 )
 
 JAVA_PROBE_REL = "app/src/main/java/com/sickworm/jugg/demo/testcase/e2e/E2eJavaProbe.java"
+APP_LOGIC_TEST_REL = (
+    "app/src/androidTest/java/com/example/myapplication/AppLogicInstrumentedTest.kt"
+)
+APP_TEST_LOG_TAG = "AppLogicInstrumentedTest"
+APP_TEST_METHOD = "targetContextUsesAppPackage"
+APP_TEST_MARKER = "[targetContextUsesAppPackage] in"
 NONEXISTENT_SERIAL = "nonexistent-e2e-serial-000"
 
 _TRANSPORT_ID_RE = re.compile(r"\btransport_id:(\d+)\b")
+_DEVICE_RUNNING_TESTS_RE = re.compile(r"\[Device: [^\]]+\] Running tests\.\.\.")
+_DEVICE_PASS_SUMMARY_RE = re.compile(
+    r"\[Device: [^\]]+\] Tests summary: 1 passed, 0 failed, 0 ignored"
+)
 
 
 def _recv_exact(sock: socket.socket, count: int) -> Optional[bytes]:
@@ -781,5 +794,317 @@ class TestMultiDeviceE2e(E2eTestCase):
         finally:
             try:
                 self.workspace.write_text(JAVA_PROBE_REL, original_java_probe)
+            except Exception:
+                pass
+
+    def _assert_instrument_incremental_ok(self, result: CliResult, context: str) -> None:
+        """Assert that a standalone ``jugg instrument`` call passed incrementally."""
+        self.assert_cli_ok(result, context)
+        self.assertIs(
+            result.is_compile_success,
+            True,
+            f"{context}: expected isCompileSuccess=True, got {result.json_data}",
+        )
+        self.assertIs(
+            result.is_deploy_success,
+            True,
+            f"{context}: expected isDeploySuccess=True, got {result.json_data}",
+        )
+        self.assertNotIn(
+            "Gradle build completed",
+            result.message,
+            f"{context}: unexpected full Gradle fallback: {result.json_data}",
+        )
+        run_result = result.data.get("runResult")
+        self.assertIsInstance(
+            run_result,
+            dict,
+            f"{context}: expected dict runResult in instrument response: {result.json_data}",
+        )
+        assert isinstance(run_result, dict)
+        self.assertIs(
+            run_result.get("isGradleCompile"),
+            False,
+            f"{context}: expected incremental instrument (isGradleCompile=False): {result.json_data}",
+        )
+
+    @staticmethod
+    def _log_file_size(log_path_raw: str) -> int:
+        """Return current byte size of ``log_path_raw`` (or 0 if absent)."""
+        if not log_path_raw:
+            return 0
+        log_path = Path(log_path_raw)
+        try:
+            return log_path.stat().st_size if log_path.is_file() else 0
+        except OSError:
+            return 0
+
+    @staticmethod
+    def _collect_instrument_output(
+        result: CliResult,
+        *,
+        log_path_before: str = "",
+        log_offset_before: int = 0,
+    ) -> str:
+        """Return a single non-duplicated output stream scoped to this invocation.
+
+        Prefers a full log artifact or inline ``data.detail`` when present; for fast
+        synchronous runs that omit ``data.detail``, reads only the bytes appended to
+        ``data.logPath`` after ``log_offset_before``.
+        """
+        if isinstance(result.json_data, dict):
+            artifacts = result.json_data.get("artifacts")
+            if isinstance(artifacts, list):
+                for artifact in artifacts:
+                    if isinstance(artifact, dict) and artifact.get("type") == "log":
+                        artifact_path = Path(str(artifact.get("path") or ""))
+                        if artifact_path.is_file():
+                            try:
+                                content = artifact_path.read_text(encoding="utf-8", errors="replace")
+                                if content.strip():
+                                    return content
+                            except OSError:
+                                pass
+        detail = str(result.data.get("detail") or "")
+        if detail.strip():
+            return detail
+        log_path_raw = str(result.data.get("logPath") or log_path_before or "").strip()
+        if log_path_raw:
+            log_path = Path(log_path_raw)
+            if log_path.is_file():
+                try:
+                    raw = log_path.read_bytes()
+                    same_file = (
+                        bool(log_path_before)
+                        and Path(log_path_before).resolve() == log_path.resolve()
+                    )
+                    start_offset = log_offset_before if same_file and log_offset_before <= len(raw) else 0
+                    appended = raw[start_offset:].decode("utf-8", errors="replace")
+                    if appended.strip():
+                        return appended
+                except OSError:
+                    pass
+        return result.message
+
+    def test_06_multi_device_and_single_device_instrument_routing(self) -> None:
+        """TEST-05: Verify ``jugg instrument`` single-serial, multi-device fan-out, and ghost-serial rejection."""
+        assert self.workspace is not None
+        run_config = CliRunConfigurationHelper(self.workspace.project_dir)
+        original_config = run_config.load_current()
+        try:
+            # Ensure ANDROID_TEST baseline is built and installed on both online emulators.
+            run_config.switch_to_android_test(
+                module_name="app",
+                variant="debug",
+                compile_command="./gradlew :app:assembleDebug :app:assembleDebugAndroidTest",
+                output_apk_name="build/app/outputs/apk/debug/*.apk",
+            )
+            baseline = self.client.gradle_build(timeout=600)
+            self.assert_cli_ok(baseline, "TEST-05 ANDROID_TEST multi-device baseline gradle-build")
+            self.assertIs(
+                baseline.is_compile_success,
+                True,
+                f"Expected isCompileSuccess=True for ANDROID_TEST baseline: {baseline.json_data}",
+            )
+            self.assertIs(
+                baseline.is_deploy_success,
+                True,
+                f"Expected isDeploySuccess=True for ANDROID_TEST baseline: {baseline.json_data}",
+            )
+            self.assertTrue(
+                self.device_a.is_installed(f"{APP_PACKAGE}.test"),
+                f"Expected {APP_PACKAGE}.test installed on device A ({self.device_a.serial})",
+            )
+            self.assertTrue(
+                self.device_b.is_installed(f"{APP_PACKAGE}.test"),
+                f"Expected {APP_PACKAGE}.test installed on device B ({self.device_b.serial})",
+            )
+            status_res = self.client.status(timeout=60)
+            self.assert_cli_ok(status_res, "TEST-05 post-baseline status")
+            self.assertIs(
+                status_res.data.get("enabledAndroidTest"),
+                True,
+                f"Expected enabledAndroidTest=True after ANDROID_TEST baseline: {status_res.json_data}",
+            )
+
+            known_log_path = str(baseline.data.get("logPath") or "").strip()
+            if not known_log_path:
+                known_log_path = str(
+                    self.workspace.project_dir / "build" / "jugg" / "log" / "compile_latest.log"
+                )
+
+            # Positive 1: --serial <s1> runs instrumentation ONLY on device A and does not touch device B.
+            self.device_a.logcat_clear()
+            self.device_b.logcat_clear()
+            single_log_offset = self._log_file_size(known_log_path)
+            single_res = self.client.instrument(
+                APP_LOGIC_TEST_REL,
+                method=APP_TEST_METHOD,
+                serial=self.device_a.serial,
+                timeout=300,
+            )
+            self._assert_instrument_incremental_ok(
+                single_res,
+                "TEST-05 single-device instrument --serial A",
+            )
+            logs_a_single = self.device_a.logcat_dump(tag=APP_TEST_LOG_TAG, lines=200)
+            logs_b_single = self.device_b.logcat_dump(tag=APP_TEST_LOG_TAG, lines=200)
+            self.assertIn(
+                APP_TEST_MARKER,
+                logs_a_single,
+                f"Expected test execution log on device A ({self.device_a.serial}):\n{logs_a_single}",
+            )
+            self.assertNotIn(
+                APP_TEST_MARKER,
+                logs_b_single,
+                f"Device B ({self.device_b.serial}) must NOT execute when --serial A is specified:\n{logs_b_single}",
+            )
+            single_output = self._collect_instrument_output(
+                single_res,
+                log_path_before=known_log_path,
+                log_offset_before=single_log_offset,
+            )
+            if str(single_res.data.get("logPath") or "").strip():
+                known_log_path = str(single_res.data.get("logPath") or "").strip()
+            self.assertEqual(
+                len(_DEVICE_RUNNING_TESTS_RE.findall(single_output)),
+                1,
+                f"Expected exactly 1 device run banner for --serial A:\n{single_output[:2000]}",
+            )
+            self.assertEqual(
+                len(_DEVICE_PASS_SUMMARY_RE.findall(single_output)),
+                1,
+                f"Expected exactly 1 prefixed device pass summary for --serial A:\n{single_output[:2000]}",
+            )
+            self.assertNotIn(
+                "Android Test Results Matrix",
+                single_output,
+                f"Single-device instrument should not print multi-device matrix:\n{single_output[:2000]}",
+            )
+
+            # Positive 2: without --serial, instrument executes on BOTH devices and aggregates results.
+            self.device_a.logcat_clear()
+            self.device_b.logcat_clear()
+            multi_log_offset = self._log_file_size(known_log_path)
+            multi_res = self.client.instrument(
+                APP_LOGIC_TEST_REL,
+                method=APP_TEST_METHOD,
+                timeout=360,
+            )
+            self._assert_instrument_incremental_ok(
+                multi_res,
+                "TEST-05 multi-device instrument without --serial",
+            )
+            logs_a_multi = self.device_a.logcat_dump(tag=APP_TEST_LOG_TAG, lines=200)
+            logs_b_multi = self.device_b.logcat_dump(tag=APP_TEST_LOG_TAG, lines=200)
+            self.assertIn(
+                APP_TEST_MARKER,
+                logs_a_multi,
+                f"Expected test execution log on device A ({self.device_a.serial}):\n{logs_a_multi}",
+            )
+            self.assertIn(
+                APP_TEST_MARKER,
+                logs_b_multi,
+                f"Expected test execution log on device B ({self.device_b.serial}):\n{logs_b_multi}",
+            )
+            multi_output = self._collect_instrument_output(
+                multi_res,
+                log_path_before=known_log_path,
+                log_offset_before=multi_log_offset,
+            )
+            self.assertIn(
+                "Android Test Results Matrix",
+                multi_output,
+                f"Expected aggregated multi-device test matrix in instrument output:\n{multi_output[:3000]}",
+            )
+            # StandaloneDeployEnvironment instantiates one TestLauncher per device sharing a
+            # single AndroidTestResultModel (keyed by displayName in AndroidTestResultModel.kt:13,
+            # so identical model+API emulators can report '1 devices', and TestLauncher's local
+            # globalPassed counts only the last launcher's pass count). Exact two-device execution
+            # is locked down by prefixed per-device banners/summaries (== 2) plus both device logcats.
+            self.assertRegex(
+                multi_output,
+                r"All devices:\s*[12]\s+devices,\s*[12]\s+passed,\s*0\s+failed,\s*0\s+ignored\.",
+                f"Expected aggregated multi-device summary line with 0 failed/ignored:\n{multi_output[:3000]}",
+            )
+            self.assertEqual(
+                len(_DEVICE_RUNNING_TESTS_RE.findall(multi_output)),
+                2,
+                f"Expected exactly 2 per-device TestLauncher runs in single-run output:\n{multi_output[:3000]}",
+            )
+            self.assertEqual(
+                len(_DEVICE_PASS_SUMMARY_RE.findall(multi_output)),
+                2,
+                f"Expected exactly 2 prefixed per-device pass summaries in single-run output:\n{multi_output[:3000]}",
+            )
+
+            # Negative: nonexistent --serial fails with explicit device error without running on online devices.
+            self.device_a.logcat_clear()
+            self.device_b.logcat_clear()
+            ghost_serial = "ghost-serial"
+            bad_res = self.client.instrument(
+                APP_LOGIC_TEST_REL,
+                method=APP_TEST_METHOD,
+                serial=ghost_serial,
+                timeout=180,
+            )
+            self.assertFalse(
+                bad_res.ok,
+                f"Expected instrument with ghost serial to fail: {bad_res.json_data}",
+            )
+            self.assertIsNot(
+                bad_res.is_deploy_success,
+                True,
+                f"Expected isDeploySuccess != True for ghost serial: {bad_res.json_data}",
+            )
+            bad_diag = f"{bad_res.message}\n{bad_res.data.get('detail') or ''}"
+            bad_lower = bad_diag.lower()
+            self.assertIn(
+                ghost_serial,
+                bad_diag,
+                f"Expected ghost serial {ghost_serial!r} in instrument diagnostics: {bad_diag!r}",
+            )
+            self.assertTrue(
+                "not connected" in bad_lower
+                or "not found" in bad_lower
+                or "not online" in bad_lower,
+                f"Expected device-not-connected/not-found diagnostic, got: {bad_diag!r}",
+            )
+            self.assertNotIn(
+                APP_TEST_MARKER,
+                self.device_a.logcat_dump(tag=APP_TEST_LOG_TAG, lines=200),
+                "Ghost serial instrument must not run tests on device A",
+            )
+            self.assertNotIn(
+                APP_TEST_MARKER,
+                self.device_b.logcat_dump(tag=APP_TEST_LOG_TAG, lines=200),
+                "Ghost serial instrument must not run tests on device B",
+            )
+
+            # Both online emulators remain healthy and discoverable after ghost-serial rejection.
+            devices_after = self.client.devices(timeout=60)
+            self.assert_cli_ok(devices_after, "TEST-05 devices health check after ghost serial")
+            online_serials = {
+                entry.get("serial")
+                for entry in (devices_after.data.get("devices") or [])
+                if isinstance(entry, dict) and entry.get("isOnline") is True
+            }
+            self.assertIn(self.device_a.serial, online_serials)
+            self.assertIn(self.device_b.serial, online_serials)
+        finally:
+            try:
+                if original_config is not None:
+                    run_config.save_and_select(original_config)
+                else:
+                    run_config.save_and_select(
+                        CliRunConfigurationHelper.default_config(
+                            output_apk_name="build/app/outputs/apk/debug/*.apk",
+                        )
+                    )
+            except Exception:
+                pass
+            type(self)._both_devices_baselined = False
+            try:
+                self.workspace.restore_sources()
             except Exception:
                 pass

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -482,6 +483,351 @@ class TestAgentHooksIsolatedE2e(E2eTestCase):
                     run_cfg.save_and_select(original_cfg)
                 else:
                     run_cfg.save_and_select(CliRunConfigurationHelper.default_config())
+            except Exception:
+                pass
+
+    def test_04_parent_workspace_nested_project_hooks_and_out_of_project_negative(self) -> None:
+        """Verify nested-project relative edits, parent command/stop gates (#89/#91/#92), and out-of-project allow."""
+        ws, worker, client = self._ensure_shared_baseline()
+        self._e2e_workers.append(worker)
+        self._e2e_workspaces.append(ws)
+        isolated_home, debug_log = self._create_hook_fixture(worker)
+
+        parent_workspace = ws.base_dir.resolve()
+        child_project = ws.project_dir.resolve()
+        self.assertFalse(
+            (parent_workspace / "settings.gradle").exists(),
+            f"Parent workspace must not be a Gradle project itself: {parent_workspace}",
+        )
+        self.assertTrue(
+            (child_project / COMPLETE_FLAG_REL).is_file(),
+            f"Nested child project must have complete_flag baseline: {child_project / COMPLETE_FLAG_REL}",
+        )
+
+        # Create a real external Kotlin file completely outside both parent_workspace and child_project.
+        external_dir = Path(tempfile.mkdtemp(prefix="jugg-e2e-outside-proj-")).resolve()
+        self.addCleanup(shutil.rmtree, str(external_dir), True)
+        external_kt = external_dir / "OutsideProject.kt"
+        external_kt.write_text("package outside\n\nclass OutsideProject\n", encoding="utf-8")
+
+        def _hook_state_file(state_cwd: Path, session_id: str) -> Path:
+            scope = f"{state_cwd.resolve()}\n{session_id}"
+            digest = hashlib.sha1(scope.encode("utf-8")).hexdigest()
+            return worker.jugg_root_dir / "skills" / "hooks" / ".state" / f"{digest}.json"
+
+        # Relative path from parent_workspace into the nested child Android project.
+        rel_from_parent = f"{child_project.name}/{E2E_KOTLIN_PROBE_REL}"
+
+        # Ensure lastWriteTimeMs crosses Jugg status's 1-second lastCompileTime boundary.
+        time.sleep(1.1)
+
+        try:
+            edited_file = ws.replace_text(
+                E2E_KOTLIN_PROBE_REL,
+                'fun getValue(): String = "kotlin_v1"',
+                'fun getValue(): String = "kotlin_nested_parent_hook_v2"',
+            ).resolve()
+
+            # Ensure Jugg daemon sees the modified Kotlin file in the nested project.
+            dirty_status = client.status(refresh_changes=True, full_info=True, timeout=60)
+            self.assert_cli_ok(dirty_status, "nested project dirty status")
+            self.assertGreaterEqual(
+                dirty_status.data.get("pendingModifiedFiles", {}).get("total", 0),
+                1,
+                f"Expected pending edit in nested project before hook checks: {dirty_status.json_data}",
+            )
+
+            # --- Part A: Antigravity client from parent workspace with relative path ---
+            agy_session = "e2e-agy-nested-parent"
+            agy_base = {
+                "conversationId": agy_session,
+                "cwd": str(parent_workspace),
+                "workspacePaths": [str(parent_workspace)],
+            }
+            agy_edit = _run_hook_script(
+                self.e2e_ctx.repo_root,
+                "edit.py",
+                {
+                    **agy_base,
+                    "toolCall": {
+                        "name": "replace_file_content",
+                        "args": {"TargetFile": rel_from_parent},
+                    },
+                },
+                worker=worker,
+                isolated_home=isolated_home,
+                debug_log=debug_log,
+                cwd=isolated_home,
+                client="antigravity",
+            )
+            self.assertEqual(agy_edit.returncode, 0, f"antigravity edit.py failed: {agy_edit.stderr}")
+            self.assertEqual(json.loads(agy_edit.stdout).get("decision"), "allow")
+
+            agy_state_path = _hook_state_file(parent_workspace, agy_session)
+            self.assertTrue(agy_state_path.is_file(), f"Missing antigravity hook state: {agy_state_path}")
+            agy_state = json.loads(agy_state_path.read_text(encoding="utf-8"))
+            self.assertIn(
+                str(edited_file),
+                agy_state.get("sessionWriteFiles", []),
+                f"Antigravity relative path must resolve against workspace root: {agy_state}",
+            )
+            self.assertIn(
+                str(child_project),
+                agy_state.get("projectCwds", []),
+                f"Antigravity edit must bind nested child project: {agy_state}",
+            )
+
+            agy_cmd = _run_hook_script(
+                self.e2e_ctx.repo_root,
+                "command.py",
+                {
+                    **agy_base,
+                    "toolCall": {
+                        "name": "run_command",
+                        "args": {
+                            "CommandLine": f"cd {child_project.name} && ./gradlew :app:assembleDebug"
+                        },
+                    },
+                },
+                worker=worker,
+                isolated_home=isolated_home,
+                debug_log=debug_log,
+                cwd=isolated_home,
+                client="antigravity",
+            )
+            self.assertEqual(agy_cmd.returncode, 0, f"antigravity command.py failed: {agy_cmd.stderr}")
+            agy_cmd_json = json.loads(agy_cmd.stdout)
+            self.assertEqual(
+                agy_cmd_json.get("decision"),
+                "deny",
+                f"Expected antigravity command.py to block parent->child raw Gradle: {agy_cmd_json}\n"
+                f"debug_log:\n{self._read_debug_log(debug_log)}",
+            )
+            self.assertIn("COMMAND GATE:", agy_cmd_json.get("reason", ""))
+
+            agy_stop = _run_hook_script(
+                self.e2e_ctx.repo_root,
+                "stop.py",
+                {**agy_base, "terminationReason": "model_stop"},
+                worker=worker,
+                isolated_home=isolated_home,
+                debug_log=debug_log,
+                cwd=isolated_home,
+                client="antigravity",
+            )
+            self.assertEqual(agy_stop.returncode, 0, f"antigravity stop.py failed: {agy_stop.stderr}")
+            agy_stop_json = json.loads(agy_stop.stdout)
+            self.assertEqual(
+                agy_stop_json.get("decision"),
+                "continue",
+                f"Expected antigravity stop.py to block with continue decision: {agy_stop_json}\n"
+                f"debug_log:\n{self._read_debug_log(debug_log)}",
+            )
+            self.assertIn("STOP GATE:", agy_stop_json.get("reason", ""))
+
+            # --- Part B: Non-Antigravity client (claude) from parent workspace with relative path ---
+            claude_session = "e2e-claude-nested-parent"
+            claude_edit = _run_hook_script(
+                self.e2e_ctx.repo_root,
+                "edit.py",
+                {
+                    "session_id": claude_session,
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": rel_from_parent},
+                },
+                worker=worker,
+                isolated_home=isolated_home,
+                debug_log=debug_log,
+                cwd=parent_workspace,
+                client="claude",
+            )
+            self.assertEqual(claude_edit.returncode, 0, f"claude edit.py failed: {claude_edit.stderr}")
+
+            claude_state_path = _hook_state_file(parent_workspace, claude_session)
+            self.assertTrue(claude_state_path.is_file(), f"Missing claude hook state: {claude_state_path}")
+            claude_state = json.loads(claude_state_path.read_text(encoding="utf-8"))
+            self.assertIn(
+                str(edited_file),
+                claude_state.get("sessionWriteFiles", []),
+                f"Claude relative path must resolve against parent workspace root: {claude_state}",
+            )
+            self.assertIn(
+                str(child_project),
+                claude_state.get("projectCwds", []),
+                f"Claude edit must bind nested child project: {claude_state}",
+            )
+
+            claude_cmd = _run_hook_script(
+                self.e2e_ctx.repo_root,
+                "command.py",
+                {
+                    "session_id": claude_session,
+                    "tool_name": "Bash",
+                    "tool_input": {
+                        "command": f"cd {child_project.name} && ./gradlew :app:assembleDebug"
+                    },
+                },
+                worker=worker,
+                isolated_home=isolated_home,
+                debug_log=debug_log,
+                cwd=parent_workspace,
+                client="claude",
+            )
+            self.assertEqual(
+                claude_cmd.returncode,
+                2,
+                f"Expected claude command.py to block parent->child raw Gradle (no #89 bypass): "
+                f"rc={claude_cmd.returncode}, stderr={claude_cmd.stderr!r}\n"
+                f"debug_log:\n{self._read_debug_log(debug_log)}",
+            )
+            self.assertIn("COMMAND GATE:", claude_cmd.stderr)
+
+            claude_stop = _run_hook_script(
+                self.e2e_ctx.repo_root,
+                "stop.py",
+                {"session_id": claude_session},
+                worker=worker,
+                isolated_home=isolated_home,
+                debug_log=debug_log,
+                cwd=parent_workspace,
+                client="claude",
+            )
+            self.assertEqual(
+                claude_stop.returncode,
+                2,
+                f"Expected claude stop.py to block pending nested edit: "
+                f"rc={claude_stop.returncode}, stderr={claude_stop.stderr!r}\n"
+                f"debug_log:\n{self._read_debug_log(debug_log)}",
+            )
+            self.assertIn("STOP GATE:", claude_stop.stderr)
+
+            # --- Part C (Negative #92): Out-of-project edit on non-Antigravity client must NOT block ---
+            # Even while child_project STILL has pending E2eKotlinProbe.kt changes in Jugg status,
+            # a separate non-Antigravity session that only edited an external file outside the project
+            # must be allowed cleanly by both command.py and stop.py (from both child and parent cwds).
+            external_kt_resolved = str(external_kt.resolve())
+            for label, hook_cwd, gradle_cmd in (
+                ("child_project_cwd", child_project, "./gradlew :app:assembleDebug"),
+                ("parent_workspace_cwd", parent_workspace, f"cd {child_project.name} && ./gradlew :app:assembleDebug"),
+            ):
+                with self.subTest(out_of_project=label):
+                    log_offset = len(self._read_debug_log(debug_log))
+                    out_session = f"e2e-claude-out-of-project-{label}"
+                    out_edit = _run_hook_script(
+                        self.e2e_ctx.repo_root,
+                        "edit.py",
+                        {
+                            "session_id": out_session,
+                            "tool_name": "Edit",
+                            "tool_input": {"file_path": str(external_kt)},
+                        },
+                        worker=worker,
+                        isolated_home=isolated_home,
+                        debug_log=debug_log,
+                        cwd=hook_cwd,
+                        client="claude",
+                    )
+                    self.assertEqual(out_edit.returncode, 0, f"out-of-project edit.py failed: {out_edit.stderr}")
+
+                    out_state_path = _hook_state_file(hook_cwd, out_session)
+                    self.assertTrue(
+                        out_state_path.is_file(),
+                        f"Missing out-of-project claude hook state ({label}): {out_state_path}",
+                    )
+                    out_state = json.loads(out_state_path.read_text(encoding="utf-8"))
+                    self.assertIn(
+                        external_kt_resolved,
+                        out_state.get("sessionWriteFiles", []),
+                        f"Expected external file in sessionWriteFiles ({label}): {out_state}",
+                    )
+                    self.assertEqual(
+                        out_state.get("projectCwds"),
+                        [],
+                        f"Out-of-project edit ({label}) must leave projectCwds empty: {out_state}",
+                    )
+
+                    out_cmd = _run_hook_script(
+                        self.e2e_ctx.repo_root,
+                        "command.py",
+                        {
+                            "session_id": out_session,
+                            "tool_name": "Bash",
+                            "tool_input": {"command": gradle_cmd},
+                        },
+                        worker=worker,
+                        isolated_home=isolated_home,
+                        debug_log=debug_log,
+                        cwd=hook_cwd,
+                        client="claude",
+                    )
+                    cmd_delta_log = self._read_debug_log(debug_log)[log_offset:]
+                    self.assertEqual(
+                        out_cmd.returncode,
+                        0,
+                        f"Out-of-project edit ({label}) must NOT trigger command.py block: "
+                        f"rc={out_cmd.returncode}, stderr={out_cmd.stderr!r}\n"
+                        f"delta_log:\n{cmd_delta_log}",
+                    )
+                    self.assertNotIn("COMMAND GATE:", out_cmd.stderr)
+                    self.assertIn(
+                        "exit: allow raw gradle command because session writes were already covered by Jugg verification",
+                        cmd_delta_log,
+                        f"Expected command.py to allow via #92 file-level verification filter ({label}):\n"
+                        f"{cmd_delta_log}",
+                    )
+                    self.assertNotIn(
+                        "project is not available to jugg",
+                        cmd_delta_log,
+                        f"command.py must not short-circuit as unavailable project ({label}):\n{cmd_delta_log}",
+                    )
+
+                    stop_log_offset = len(self._read_debug_log(debug_log))
+                    out_stop = _run_hook_script(
+                        self.e2e_ctx.repo_root,
+                        "stop.py",
+                        {"session_id": out_session},
+                        worker=worker,
+                        isolated_home=isolated_home,
+                        debug_log=debug_log,
+                        cwd=hook_cwd,
+                        client="claude",
+                    )
+                    stop_delta_log = self._read_debug_log(debug_log)[stop_log_offset:]
+                    self.assertEqual(
+                        out_stop.returncode,
+                        0,
+                        f"Out-of-project edit ({label}) must NOT trigger stop.py block: "
+                        f"rc={out_stop.returncode}, stderr={out_stop.stderr!r}\n"
+                        f"delta_log:\n{stop_delta_log}",
+                    )
+                    self.assertEqual(out_stop.stdout.strip(), "")
+                    self.assertEqual(out_stop.stderr.strip(), "")
+                    self.assertIn(
+                        "exit: allow stop because session writes have no pending changes requiring verification",
+                        stop_delta_log,
+                        f"Expected stop.py to allow via #92 file-level verification filter ({label}):\n"
+                        f"{stop_delta_log}",
+                    )
+                    self.assertNotIn(
+                        "no Jugg project status was available",
+                        stop_delta_log,
+                        f"stop.py must not short-circuit on missing status ({label}):\n{stop_delta_log}",
+                    )
+                    self.assertNotIn(
+                        "allow stop after repeated block",
+                        stop_delta_log,
+                        f"stop.py must not fall back to repeated-block allow ({label}):\n{stop_delta_log}",
+                    )
+
+            self.record_artifact_text("hook_nested_parent_debug.log", self._read_debug_log(debug_log))
+        finally:
+            try:
+                ws.restore_sources()
+            except Exception:
+                pass
+            try:
+                client.status(refresh_changes=True, timeout=60)
+                client.compile(timeout=240)
             except Exception:
                 pass
 

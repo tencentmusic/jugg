@@ -12,6 +12,10 @@ compileKotlin {
     kotlinOptions.jvmTarget = "11"
 }
 
+compileTestKotlin {
+    kotlinOptions.jvmTarget = "11"
+}
+
 buildSearchableOptions {
     enabled = false
 }
@@ -34,6 +38,17 @@ dependencies {
 
     implementation "org.jetbrains.kotlin:kotlin-stdlib"
     implementation project(':deploy_compat:interface')
+
+    testImplementation project(':deploy_compat:standalone_deployer')
+    testImplementation files('../standalone_deployer/libs/deploy_java_proto.jar', '../standalone_deployer/libs/studio-proto.jar')
+    testImplementation 'com.android.tools.ddms:ddmlib:31.3.2'
+    testImplementation 'com.android.tools:common:31.3.2'
+    testImplementation 'com.android.tools:sdklib:31.0.2'
+    testImplementation "junit:junit:4.12"
+    testImplementation "org.mockito:mockito-core:5.4.0"
+    testImplementation "org.mockito.kotlin:mockito-kotlin:5.0.0"
+    testImplementation "org.jetbrains.kotlin:kotlin-test:1.9.23"
+    testRuntimeOnly "org.junit.vintage:junit-vintage-engine:5.9.3"
 }
 
 test {

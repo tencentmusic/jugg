@@ -400,6 +400,153 @@ class TestLifecycleAndRoutingE2e(E2eTestCase):
         self.assertNotIn("Internal Server Error", combined_plain)
         self.assertFalse(missing_project_dir.exists())
 
+    def test_parent_workspace_unique_child_auto_resolution_and_ambiguity(self) -> None:
+        """Verify parent workspace resolves a unique child (depth <= 2), ignores depth 3, and fails on ambiguity."""
+        # Register temp dir cleanups BEFORE create_worker so LIFO teardown stops the daemon first.
+        parent_dir = Path(tempfile.mkdtemp(prefix="jugg-e2e-parent-ws-")).resolve()
+        deep_only_parent = Path(tempfile.mkdtemp(prefix="jugg-e2e-deep-only-")).resolve()
+        self.addCleanup(shutil.rmtree, str(parent_dir), True)
+        self.addCleanup(shutil.rmtree, str(deep_only_parent), True)
+        worker = self.create_worker(name="parent_unique_child")
+
+        # Positive setup: parent_dir has NO settings.gradle, 1 valid child at depth 2,
+        # plus 1 decoy project at depth 3 (beyond max_depth=2, must not be discovered or trigger ambiguity).
+        child_one = parent_dir / "repo_a" / "android_one"
+        child_one.mkdir(parents=True, exist_ok=True)
+        (child_one / "settings.gradle").write_text("rootProject.name = 'android_one'\n", encoding="utf-8")
+        (child_one / "build.gradle").write_text("// Child Android project 1\n", encoding="utf-8")
+        CliRunConfigurationHelper(child_one).configure_remote_ssh(
+            host="127.0.0.1",
+            user="parent-route-user",
+            remote_sync_path="/tmp/parent-route-one",
+        )
+
+        depth3_decoy = parent_dir / "lvl1" / "lvl2" / "depth3_decoy"
+        depth3_decoy.mkdir(parents=True, exist_ok=True)
+        (depth3_decoy / "settings.gradle").write_text("rootProject.name = 'depth3_decoy'\n", encoding="utf-8")
+        (depth3_decoy / "build.gradle").write_text("// Depth-3 decoy project\n", encoding="utf-8")
+
+        client = self.create_client(worker)
+
+        # 1. Positive: invoking `jugg status` from parent_dir without --project-dir auto-resolves child_one.
+        status_unique = client.status(project_dir=None, cwd=parent_dir, timeout=90)
+        self.assert_cli_ok(status_unique, "status from parent workspace with unique depth-2 child")
+        self.assertEqual(
+            status_unique.data.get("executionType"),
+            "remote",
+            f"Expected unique child run config (remote), got {status_unique.json_data}",
+        )
+        registered = {_norm_case(p["projectDir"]) for p in _mcp_list_projects(worker)}
+        self.assertIn(_norm_case(_canonical_path(child_one)), registered)
+        self.assertNotIn(_norm_case(_canonical_path(parent_dir)), registered)
+        self.assertNotIn(_norm_case(_canonical_path(depth3_decoy)), registered)
+        self.assertFalse(
+            (parent_dir / "build" / "jugg").exists(),
+            f"Parent workspace must not receive build/jugg: {parent_dir / 'build' / 'jugg'}",
+        )
+        self.assertFalse(
+            (depth3_decoy / "build" / "jugg").exists(),
+            f"Depth-3 decoy project must not be initialized: {depth3_decoy / 'build' / 'jugg'}",
+        )
+
+        # 2a. Negative (disk scan ambiguity): add a 2nd child at depth 1 and stop daemon so
+        # resolution scans disk; parent status must fail loudly listing both depth<=2 candidates.
+        child_two = parent_dir / "android_two"
+        child_two.mkdir(parents=True, exist_ok=True)
+        (child_two / "settings.gradle.kts").write_text('rootProject.name = "android_two"\n', encoding="utf-8")
+        (child_two / "build.gradle").write_text("// Child Android project 2\n", encoding="utf-8")
+        CliRunConfigurationHelper(child_two).save_and_select({
+            "moduleName": "app",
+            "variant": "debug",
+            "isRemoteCompile": False,
+        })
+
+        stop_res = worker.stop(timeout=30)
+        self.assertEqual(stop_res.returncode, 0, f"stop before ambiguity check failed: {stop_res.stderr}")
+        self.assertEqual(worker.list_active_lease_pids(), [])
+
+        ambiguous_disk = client.status(project_dir=None, cwd=parent_dir, console="plain", timeout=60)
+        self.assertNotEqual(
+            ambiguous_disk.returncode,
+            0,
+            f"Expected ambiguity failure with 2 child projects, got rc=0 stdout={ambiguous_disk.stdout!r}",
+        )
+        disk_err = ambiguous_disk.stderr + "\n" + ambiguous_disk.stdout
+        self.assertIn("Multiple Android/Gradle projects found under", disk_err)
+        self.assertIn(child_one.name, disk_err)
+        self.assertIn(child_two.name, disk_err)
+        self.assertNotIn(
+            depth3_decoy.name,
+            disk_err,
+            f"Depth-3 project must not appear in ambiguity candidates:\n{disk_err}",
+        )
+        self.assertEqual(
+            worker.list_active_lease_pids(),
+            [],
+            "Ambiguous parent status must fail before spawning a standalone daemon",
+        )
+        self.assertFalse((parent_dir / "build" / "jugg").exists())
+
+        # 2b. Endpoint precedence & endpoint-only ambiguity (decoupled from disk scan):
+        # (a) With both child_one and child_two on disk, registering ONLY child_one on the daemon
+        #     lets unique running endpoint win over the two on-disk candidates.
+        self.assert_cli_ok(client.status(project_dir=child_one, timeout=90), "explicit status child_one")
+        endpoint_wins = client.status(project_dir=None, cwd=parent_dir, timeout=60)
+        self.assert_cli_ok(
+            endpoint_wins,
+            "unique running endpoint child_one must take precedence over two on-disk children",
+        )
+        self.assertEqual(
+            endpoint_wins.data.get("executionType"),
+            "remote",
+            f"Expected unique running endpoint child_one (remote), got {endpoint_wins.json_data}",
+        )
+
+        # (b) Register depth3_decoy (invisible to disk max_depth=2 scan) alongside child_one;
+        #     ambiguity must now come from _child_projects_in_endpoints() and list depth3_decoy.
+        self.assert_cli_ok(client.status(project_dir=depth3_decoy, timeout=60), "explicit status depth3_decoy")
+
+        ambiguous_endpoint = client.status(project_dir=None, cwd=parent_dir, console="plain", timeout=60)
+        self.assertNotEqual(
+            ambiguous_endpoint.returncode,
+            0,
+            f"Expected endpoint ambiguity failure when child_one and depth3_decoy are registered: "
+            f"{ambiguous_endpoint.stdout!r}",
+        )
+        endpoint_err = ambiguous_endpoint.stderr + "\n" + ambiguous_endpoint.stdout
+        self.assertIn("Multiple Android/Gradle projects found under", endpoint_err)
+        self.assertIn(child_one.name, endpoint_err)
+        self.assertIn(
+            depth3_decoy.name,
+            endpoint_err,
+            f"Expected depth3_decoy in endpoint ambiguity candidates:\n{endpoint_err}",
+        )
+
+        # 3. Boundary (depth-3 only parent): a project nested at depth 3 must never be auto-discovered;
+        #    status must fall back to registering deep_only_parent itself as a regular directory.
+        deep_only_child = deep_only_parent / "d1" / "d2" / "too_deep_project"
+        deep_only_child.mkdir(parents=True, exist_ok=True)
+        (deep_only_child / "settings.gradle").write_text("rootProject.name = 'too_deep_project'\n", encoding="utf-8")
+        (deep_only_child / "build.gradle").write_text("// Depth-3 only child\n", encoding="utf-8")
+
+        deep_res = client.status(project_dir=None, cwd=deep_only_parent, timeout=60)
+        self.assert_cli_ok(deep_res, "status from parent with only depth-3 child")
+        registered_after_deep = {_norm_case(p["projectDir"]) for p in _mcp_list_projects(worker)}
+        self.assertIn(
+            _norm_case(_canonical_path(deep_only_parent)),
+            registered_after_deep,
+            f"Expected status to fall back to deep_only_parent when only depth-3 child exists: {registered_after_deep}",
+        )
+        self.assertNotIn(
+            _norm_case(_canonical_path(deep_only_child)),
+            registered_after_deep,
+            f"Depth-3 project must not be discovered from parent workspace: {registered_after_deep}",
+        )
+        self.assertFalse(
+            (deep_only_child / "build" / "jugg").exists(),
+            f"Depth-3 project must not be initialized: {deep_only_child / 'build' / 'jugg'}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import re
+import shutil
 import sys
+import tempfile
 import time
-from typing import Callable, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from tools.e2e.harness import (
     AdbDevice,
     ArtifactCollector,
     CliResult,
+    CliRunConfigurationHelper,
     DeviceManager,
     E2eTestCase,
     IncrementalCaseSpec,
@@ -76,6 +81,89 @@ BUTTERKNIFE_ACTIVITY_COMPONENT = (
     "com.example.myapplication/"
     "com.sickworm.jugg.demo.testcase.butterknife.ButterKnifeDemoActivity"
 )
+STYLE_MERGE_PROBE_COMPONENT = (
+    "com.example.myapplication/"
+    "com.sickworm.jugg.demo.testcase.style.StyleMergeProbeActivity"
+)
+STYLE_PROBE_LOG_TAG = "StyleMergeProbe"
+STYLE_PROBE_FRAMEWORK_REL = "app/src/main/res/values/style_probe_framework.xml"
+STYLE_PROBE_LOCAL_REL = "app/src/main/res/values/style_probe_local.xml"
+STYLE_PROBE_PARENT_REL = "app/src/main/res/values/style_probe_parent.xml"
+_STYLE_SUMMARY_RE = re.compile(
+    r"(1 Framework item|2 Local item|3 Delete item|4 Remove parent|5 Configuration):\s*"
+    r"color=([^,]+),\s*size=([^,]+),\s*token=(\S+)"
+)
+
+
+def _build_path_without_adb(shim_root: Path) -> str:
+    """Return a PATH string with every directory containing ``adb`` excluded or shimmed.
+
+    When a PATH directory contains ``adb`` alongside essential system binaries (such as
+    ``java``, ``git``, or ``sh``), a symlink shim directory excluding only ``adb`` is
+    created under ``shim_root`` so subprocesses can still launch the JVM and Gradle.
+    """
+    adb_names = {"adb", "adb.exe"}
+    essential_tools = ("java", "java.exe", "git", "git.exe", "sh", "python3", "python")
+    kept_entries: List[str] = []
+    raw_path = os.environ.get("PATH", "")
+    shim_idx = 0
+
+    for raw_entry in raw_path.split(os.pathsep):
+        if not raw_entry:
+            continue
+        entry_dir = Path(raw_entry)
+        if not entry_dir.is_dir():
+            kept_entries.append(raw_entry)
+            continue
+        has_adb = any((entry_dir / name).exists() for name in adb_names)
+        if not has_adb:
+            kept_entries.append(raw_entry)
+            continue
+        has_essential = any((entry_dir / tool).exists() for tool in essential_tools)
+        if not has_essential:
+            # Typical Android SDK platform-tools directory: drop completely.
+            continue
+        shim_dir = shim_root / f"bin_{shim_idx}"
+        shim_idx += 1
+        shim_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            for child in entry_dir.iterdir():
+                if child.name.lower() in adb_names:
+                    continue
+                target_link = shim_dir / child.name
+                if not target_link.exists():
+                    try:
+                        os.symlink(str(child), str(target_link))
+                    except OSError:
+                        pass
+            kept_entries.append(str(shim_dir))
+        except OSError:
+            continue
+    return os.pathsep.join(kept_entries)
+
+
+def _collect_project_diagnostic_text(result: CliResult, project_dir: Path) -> str:
+    """Collect diagnostics strictly scoped to ``result`` and ``project_dir`` (never cross-project logs)."""
+    chunks: List[str] = [
+        result.message,
+        str(result.data.get("detail") or ""),
+    ]
+    log_path_raw = str(result.data.get("logPath") or "").strip()
+    if log_path_raw:
+        log_path = Path(log_path_raw)
+        if log_path.is_file():
+            try:
+                chunks.append(log_path.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
+    proj_logs = project_dir / "build" / "jugg" / "log"
+    if proj_logs.is_dir():
+        for log_path in sorted(proj_logs.rglob("*.log")):
+            try:
+                chunks.append(log_path.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+    return "\n".join(chunks)
 
 
 class TestDeployCoreFlow(E2eTestCase):
@@ -865,3 +953,400 @@ class TestDeployCoreFlow(E2eTestCase):
             self.assertEqual(snap_clean.get("pref"), "0")
         finally:
             self.workspace.restore_sources()
+
+    def _launch_style_probe_and_read_values(self) -> Dict[str, Dict[str, str]]:
+        """Launch StyleMergeProbeActivity fresh and parse all rendered style summaries."""
+        self.device.wake_and_unlock()
+        self.device.force_stop(APP_PACKAGE)
+        self.device.logcat_clear()
+        self.device.start_activity(STYLE_MERGE_PROBE_COMPONENT, wait=True, check=True)
+        self._wait_top_activity_contains("StyleMergeProbeActivity")
+        self.device.wait_for_log("5 Configuration:", tag=STYLE_PROBE_LOG_TAG, timeout=15.0)
+        dump = self.device.logcat_dump(tag=STYLE_PROBE_LOG_TAG, lines=200)
+        parsed: Dict[str, Dict[str, str]] = {}
+        for line in dump.splitlines():
+            match = _STYLE_SUMMARY_RE.search(line)
+            if match:
+                parsed[match.group(1)] = {
+                    "color": match.group(2).strip(),
+                    "size": match.group(3).strip(),
+                    "token": match.group(4).strip(),
+                    "raw": match.group(0).strip(),
+                }
+        self.assertIn(
+            "1 Framework item",
+            parsed,
+            f"Missing StyleProbeFramework summary in logcat:\n{dump}",
+        )
+        self.assertIn(
+            "2 Local item",
+            parsed,
+            f"Missing StyleProbeLocal summary in logcat:\n{dump}",
+        )
+        self.assertIn(
+            "4 Remove parent",
+            parsed,
+            f"Missing StyleProbeParentRemoval summary in logcat:\n{dump}",
+        )
+        return parsed
+
+    def test_09_style_override_baseline_multi_round_and_restore(self) -> None:
+        """RES-02b: Verify incremental style overrides replace baseline items/parent across rounds and restore."""
+        try:
+            # 1. Confirm baseline style values rendered on device before any edit.
+            base = self._launch_style_probe_and_read_values()
+            self.assertEqual(base["1 Framework item"]["color"], "#FFFF0000", f"base={base}")
+            self.assertEqual(base["1 Framework item"]["token"], "10", f"base={base}")
+            self.assertEqual(base["2 Local item"]["color"], "#FF008800", f"base={base}")
+            self.assertEqual(base["2 Local item"]["token"], "101", f"base={base}")
+            self.assertEqual(base["4 Remove parent"]["color"], "#FF008800", f"base={base}")
+            self.assertEqual(base["4 Remove parent"]["token"], "10", f"base={base}")
+
+            loc_base = self.client.view_locate(text=base["1 Framework item"]["raw"], timeout=30)
+            self.assert_cli_ok(loc_base, "view-locate baseline style probe TextView")
+            self.assertEqual(loc_base.data.get("matchCount"), 1)
+
+            # 2. Round 1: override framework item, local custom attr item, and remove style parent.
+            self.workspace.replace_text(
+                STYLE_PROBE_FRAMEWORK_REL,
+                '<item name="android:textColor">#FFFF0000</item>',
+                '<item name="android:textColor">#FF0000FF</item>',
+            )
+            self.workspace.replace_text(
+                STYLE_PROBE_LOCAL_REL,
+                '<item name="styleProbeToken">101</item>',
+                '<item name="styleProbeToken">202</item>',
+            )
+            self.workspace.replace_text(
+                STYLE_PROBE_PARENT_REL,
+                '<style name="StyleProbeParentRemoval" parent="StyleProbeBase">',
+                '<style name="StyleProbeParentRemoval">',
+            )
+            self.assert_cli_ok(
+                self.client.status(refresh_changes=True, timeout=60),
+                "style override round 1 status",
+            )
+            res_r1 = self.client.deploy(timeout=240)
+            assert_incremental_deploy_ok(
+                self,
+                res_r1,
+                expected_filenames=(
+                    "style_probe_framework.xml",
+                    "style_probe_local.xml",
+                    "style_probe_parent.xml",
+                ),
+                context="style override round 1 deploy",
+            )
+
+            r1 = self._launch_style_probe_and_read_values()
+            self.assertEqual(
+                r1["1 Framework item"]["color"],
+                "#FF0000FF",
+                f"Expected StyleProbeFramework color overridden to #FF0000FF (not stale #FFFF0000): {r1}",
+            )
+            self.assertEqual(
+                r1["1 Framework item"]["token"],
+                "10",
+                f"Expected StyleProbeFramework to keep inherited parent token=10: {r1}",
+            )
+            self.assertEqual(
+                r1["2 Local item"]["token"],
+                "202",
+                f"Expected StyleProbeLocal token overridden to 202 (not stale 101): {r1}",
+            )
+            self.assertEqual(
+                r1["4 Remove parent"]["color"],
+                "unset",
+                f"Expected StyleProbeParentRemoval color unset after removing parent: {r1}",
+            )
+            self.assertEqual(
+                r1["4 Remove parent"]["token"],
+                "unset",
+                f"Expected StyleProbeParentRemoval token unset after removing parent: {r1}",
+            )
+
+            # Confirm live UI reflects the new summary and no longer shows the stale baseline text.
+            loc_r1 = self.client.view_locate(text=r1["1 Framework item"]["raw"], timeout=30)
+            self.assert_cli_ok(loc_r1, "view-locate round 1 style summary")
+            self.assertEqual(loc_r1.data.get("matchCount"), 1)
+            loc_stale = self.client.view_locate(text=base["1 Framework item"]["raw"], timeout=30)
+            self.assertFalse(
+                loc_stale.ok,
+                f"Stale baseline style summary should no longer exist on screen: {loc_stale.json_data}",
+            )
+            self.assertEqual(
+                loc_stale.error_code,
+                "ELEMENT_NOT_FOUND",
+                f"Expected ELEMENT_NOT_FOUND for stale baseline style summary: {loc_stale.json_data}",
+            )
+
+            # 3. Round 2: consecutive override on the same style items must cleanly replace Round 1.
+            self.workspace.replace_text(
+                STYLE_PROBE_FRAMEWORK_REL,
+                '<item name="android:textColor">#FF0000FF</item>',
+                '<item name="android:textColor">#FF00CC66</item>',
+            )
+            self.workspace.replace_text(
+                STYLE_PROBE_LOCAL_REL,
+                '<item name="styleProbeToken">202</item>',
+                '<item name="styleProbeToken">303</item>',
+            )
+            self.assert_cli_ok(
+                self.client.status(refresh_changes=True, timeout=60),
+                "style override round 2 status",
+            )
+            res_r2 = self.client.deploy(timeout=240)
+            assert_incremental_deploy_ok(
+                self,
+                res_r2,
+                expected_filenames=("style_probe_framework.xml", "style_probe_local.xml"),
+                context="style override round 2 deploy",
+            )
+
+            r2 = self._launch_style_probe_and_read_values()
+            self.assertEqual(
+                r2["1 Framework item"]["color"],
+                "#FF00CC66",
+                f"Expected round 2 StyleProbeFramework color=#FF00CC66 (replacing #FF0000FF): {r2}",
+            )
+            self.assertEqual(
+                r2["2 Local item"]["token"],
+                "303",
+                f"Expected round 2 StyleProbeLocal token=303 (replacing 202): {r2}",
+            )
+
+            # 4. Restore sources and verify original baseline style values return on device.
+            self._restore_and_sync_baseline("test_09_style_override_restore_check")
+            restored = self._launch_style_probe_and_read_values()
+            self.assertEqual(restored["1 Framework item"]["color"], "#FFFF0000", f"restored={restored}")
+            self.assertEqual(restored["2 Local item"]["token"], "101", f"restored={restored}")
+            self.assertEqual(restored["4 Remove parent"]["color"], "#FF008800", f"restored={restored}")
+            self.assertEqual(restored["4 Remove parent"]["token"], "10", f"restored={restored}")
+        finally:
+            self._restore_and_sync_baseline("test_09_style_override")
+
+    def test_10_sdk_resolution_via_local_properties_without_env_or_adb_in_path(self) -> None:
+        """INS-09: Verify standalone compile/deploy succeeds solely via local.properties sdk.dir and fails clearly without it."""
+        ctx = get_runtime_context()
+        self.assertTrue(
+            self.workspace.exists("local.properties"),
+            "Expected baseline workspace to contain local.properties",
+        )
+        local_props_text = self.workspace.read_text("local.properties")
+        self.assertIn("sdk.dir=", local_props_text, f"Unexpected local.properties: {local_props_text!r}")
+
+        shim_root = Path(tempfile.mkdtemp(prefix="jugg-e2e-noadb-path-")).resolve()
+        sanitized_path = _build_path_without_adb(shim_root)
+        self.assertIsNone(
+            shutil.which("adb", path=sanitized_path),
+            f"adb must be absent from sanitized PATH: {sanitized_path}",
+        )
+
+        sdk_worker: Optional[IsolatedWorker] = None
+        bad_missing_ws: Optional[ProjectWorkspace] = None
+        bad_corrupt_ws: Optional[ProjectWorkspace] = None
+        try:
+            # Release runtime.lock held by the class worker before opening the same workspace
+            # with a clean-environment worker lacking ANDROID_HOME, ANDROID_SDK_ROOT, and PATH adb.
+            self.worker.stop(timeout=30)
+
+            sdk_worker = IsolatedWorker(
+                ctx=ctx,
+                name="tier2_ins09_local_props_only",
+                extra_env={
+                    "ANDROID_HOME": None,
+                    "ANDROID_SDK_ROOT": None,
+                    "PATH": sanitized_path,
+                },
+            )
+            sdk_client = JuggClient(
+                sdk_worker,
+                project_dir=self.workspace.project_dir,
+                default_serial=self.device.serial,
+            )
+
+            # Positive case: devices + incremental compile/deploy succeed using only local.properties sdk.dir.
+            dev_res = sdk_client.devices(timeout=60)
+            self.assert_cli_ok(dev_res, "INS-09 devices via local.properties")
+            listed = dev_res.data.get("devices")
+            self.assertIsInstance(listed, list)
+            matching = [
+                d for d in listed
+                if isinstance(d, dict) and d.get("serial") == self.device.serial and d.get("isOnline") is True
+            ]
+            self.assertEqual(
+                len(matching),
+                1,
+                f"Expected online device {self.device.serial!r} resolved via local.properties: {dev_res.json_data}",
+            )
+
+            self.workspace.replace_text(
+                JAVA_PROBE_REL,
+                'return "java_v1";',
+                'return "java_local_props_only";',
+            )
+            self.assert_cli_ok(
+                sdk_client.status(refresh_changes=True, timeout=60),
+                "INS-09 status refresh",
+            )
+            deploy_res = sdk_client.deploy(timeout=240)
+            assert_incremental_deploy_ok(
+                self,
+                deploy_res,
+                expected_filenames=("E2eJavaProbe.java",),
+                context="INS-09 deploy via local.properties only",
+            )
+
+            snap = launch_probe_and_read_snapshot(self.device)
+            self.assertEqual(
+                snap.get("java"),
+                "java_local_props_only",
+                f"Expected device to reflect incremental deploy using local.properties SDK: {snap}",
+            )
+
+            # Negative case 1: missing local.properties + no SDK env + no PATH adb -> clear SDK/ADB error.
+            bad_missing_ws = ProjectWorkspace.from_demo_project(
+                repo_root=ctx.repo_root,
+                keep_dir=ctx.keep_artifacts,
+            )
+            bad_missing_ws.delete_file("local.properties", missing_ok=True)
+            CliRunConfigurationHelper(bad_missing_ws.project_dir).save_and_select(
+                CliRunConfigurationHelper.default_config(
+                    output_apk_name="build/app/outputs/apk/debug/*.apk",
+                )
+            )
+
+            missing_dev = sdk_client.devices(
+                project_dir=bad_missing_ws.project_dir,
+                serial=self.device.serial,
+                timeout=60,
+            )
+            self.assertFalse(
+                missing_dev.ok,
+                f"Expected devices to fail when SDK env and local.properties are absent: {missing_dev.json_data}",
+            )
+            self.assertEqual(
+                missing_dev.error_code,
+                "NO_DEVICE",
+                f"Expected NO_DEVICE when adb cannot be located: {missing_dev.json_data}",
+            )
+
+            missing_build = sdk_client.gradle_build(
+                project_dir=bad_missing_ws.project_dir,
+                serial=self.device.serial,
+                timeout=180,
+            )
+            self.assertFalse(
+                missing_build.ok,
+                f"Expected gradle-build to fail when SDK is missing: {missing_build.json_data}",
+            )
+            self.assertIs(
+                missing_build.is_compile_success,
+                False,
+                f"Expected isCompileSuccess=False without SDK: {missing_build.json_data}",
+            )
+            missing_diag = _collect_project_diagnostic_text(
+                missing_build,
+                bad_missing_ws.project_dir,
+            ).lower()
+            self.assertTrue(
+                any(
+                    token in missing_diag
+                    for token in (
+                        "sdk location not found",
+                        "sdk.dir",
+                        "android_home",
+                        "adb executable not found",
+                    )
+                ),
+                f"Expected explicit missing-SDK diagnostic, got:\n{missing_diag[:3000]}",
+            )
+
+            # Negative case 2: corrupted local.properties pointing to a nonexistent SDK directory.
+            bad_corrupt_ws = ProjectWorkspace.from_demo_project(
+                repo_root=ctx.repo_root,
+                keep_dir=ctx.keep_artifacts,
+            )
+            bad_corrupt_ws.write_text(
+                "local.properties",
+                "sdk.dir=/nonexistent/jugg-e2e-missing-android-sdk\n",
+            )
+            CliRunConfigurationHelper(bad_corrupt_ws.project_dir).save_and_select(
+                CliRunConfigurationHelper.default_config(
+                    output_apk_name="build/app/outputs/apk/debug/*.apk",
+                )
+            )
+
+            corrupt_dev = sdk_client.devices(
+                project_dir=bad_corrupt_ws.project_dir,
+                serial=self.device.serial,
+                timeout=60,
+            )
+            self.assertFalse(
+                corrupt_dev.ok,
+                f"Expected devices to fail with invalid local.properties sdk.dir: {corrupt_dev.json_data}",
+            )
+            self.assertEqual(
+                corrupt_dev.error_code,
+                "NO_DEVICE",
+                f"Expected NO_DEVICE when local.properties sdk.dir is invalid: {corrupt_dev.json_data}",
+            )
+
+            corrupt_build = sdk_client.gradle_build(
+                project_dir=bad_corrupt_ws.project_dir,
+                serial=self.device.serial,
+                timeout=180,
+            )
+            self.assertFalse(
+                corrupt_build.ok,
+                f"Expected gradle-build to fail with invalid local.properties sdk.dir: {corrupt_build.json_data}",
+            )
+            self.assertIs(
+                corrupt_build.is_compile_success,
+                False,
+                f"Expected isCompileSuccess=False with invalid sdk.dir: {corrupt_build.json_data}",
+            )
+            corrupt_diag = _collect_project_diagnostic_text(
+                corrupt_build,
+                bad_corrupt_ws.project_dir,
+            ).lower()
+            self.assertTrue(
+                any(
+                    token in corrupt_diag
+                    for token in (
+                        "does not exist",
+                        "jugg-e2e-missing-android-sdk",
+                        "sdk location not found",
+                        "adb executable not found",
+                    )
+                ),
+                f"Expected explicit invalid-SDK-path diagnostic, got:\n{corrupt_diag[:3000]}",
+            )
+
+            # Daemon must stay alive and responsive after missing/corrupt SDK errors.
+            self.assertTrue(
+                sdk_worker.list_active_lease_pids(),
+                "Expected isolated daemon to remain alive after missing-SDK errors",
+            )
+        finally:
+            try:
+                for ws in (bad_missing_ws, bad_corrupt_ws):
+                    if ws is not None:
+                        try:
+                            ws.close()
+                        except Exception:
+                            pass
+            finally:
+                try:
+                    if sdk_worker is not None:
+                        try:
+                            sdk_worker.stop(timeout=30)
+                        except Exception:
+                            pass
+                        finally:
+                            sdk_worker.close()
+                finally:
+                    try:
+                        shutil.rmtree(str(shim_root), ignore_errors=True)
+                    finally:
+                        self._restore_and_sync_baseline("test_10_sdk_local_props")
