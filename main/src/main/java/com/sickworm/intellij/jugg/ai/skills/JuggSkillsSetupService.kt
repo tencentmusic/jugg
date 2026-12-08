@@ -59,6 +59,9 @@ data class SkillsSetupReport(
  */
 object JuggSkillsSetupService {
 
+    private val SUCCESS_HOOK_STATUSES = setOf("ok", "already_installed", "skip")
+    private val OK_CLIENT_HOOK_STATUSES = setOf("ok", "already_installed", "skipped")
+
     fun parseClient(raw: String): InstallClient? {
         val normalized = raw.trim().lowercase()
         return InstallClient.values().firstOrNull { it.cliName == normalized }
@@ -241,11 +244,17 @@ object JuggSkillsSetupService {
                     "fail"
                 }
                 agentHookResults.isEmpty() -> "ok"
-                agentHookResults.all { it.status == "ok" } -> "ok"
+                agentHookResults.all { it.status in SUCCESS_HOOK_STATUSES } -> {
+                    when {
+                        agentHookResults.any { it.status == "ok" } -> "ok"
+                        agentHookResults.any { it.status == "already_installed" } -> "already_installed"
+                        else -> "skipped"
+                    }
+                }
                 else -> {
                     agentHookResults
-                        .filter { it.status != "ok" }
-                        .mapNotNull { it.reason }
+                        .filter { it.status !in SUCCESS_HOOK_STATUSES }
+                        .map { it.reason?.takeIf(String::isNotBlank) ?: it.status }
                         .forEach { reasons.add("HOOK:$it") }
                     "fail"
                 }
@@ -267,7 +276,7 @@ object JuggSkillsSetupService {
         }
 
         val allOk = globalHookError == null && clientResults.all {
-            it.skillStatus == "ok" && (it.hookStatus == "ok" || it.hookStatus == "skipped")
+            it.skillStatus == "ok" && it.hookStatus in OK_CLIENT_HOOK_STATUSES
         }
         val status = if (allOk) "OK" else "ERROR"
         val message = if (allOk) {
@@ -275,7 +284,7 @@ object JuggSkillsSetupService {
             "Installed Jugg $scope for: ${selectedAgents.joinToString(", ")}."
         } else {
             val failedAgents = clientResults
-                .filter { it.skillStatus != "ok" || (it.hookStatus != "ok" && it.hookStatus != "skipped") }
+                .filter { it.skillStatus != "ok" || it.hookStatus !in OK_CLIENT_HOOK_STATUSES }
                 .map { it.agent }
             val detail = globalHookError?.let { " ($it)" } ?: ""
             "Install completed with issues for: ${failedAgents.joinToString(", ")}$detail."

@@ -139,6 +139,24 @@ class JuggSkillsSetupServiceTest {
         assertTrue(File(tempUserHome, ".codex/rules/default.rules").isFile)
         assertTrue(File(JuggGlobalPathManager.hooksDir, "start.py").isFile)
         assertFalse(File(JuggGlobalPathManager.hooksDir, JuggSkillInstaller.HOOK_BLOCK_DISABLED_FLAG_FILE_NAME).exists())
+
+        // Re-running installation when hooks are already up-to-date must still succeed.
+        val secondReport = JuggSkillsSetupService.execute(
+            request = SkillsSetupRequest(
+                selectionMode = AgentSelectionMode.AUTO,
+                installHooks = true,
+                disableHookBlock = false,
+            ),
+            logger = logger,
+            userHome = tempUserHome,
+            pythonCommandProvider = { "python3" },
+        )
+        assertEquals("OK", secondReport.status)
+        secondReport.results.forEach { result ->
+            assertEquals("ok", result.skillStatus)
+            assertEquals("already_installed", result.hookStatus)
+            assertTrue(result.reasons.isEmpty())
+        }
     }
 
     @Test
