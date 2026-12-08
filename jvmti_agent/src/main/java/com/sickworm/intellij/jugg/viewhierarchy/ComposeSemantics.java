@@ -137,9 +137,18 @@ final class ComposeSemantics {
 
     static void applyProperties(ViewNode target, Iterator<?> properties, Method keyName)
         throws ReflectiveOperationException {
+        if (target == null || properties == null || keyName == null) return;
+        boolean needsText = target.text == null || target.text.isEmpty();
+        String semanticsText = null;
+        String editableText = null;
         while (properties.hasNext()) {
-            Map.Entry<?, ?> entry = (Map.Entry<?, ?>) properties.next();
-            String key = (String) keyName.invoke(entry.getKey());
+            Object rawEntry = properties.next();
+            if (!(rawEntry instanceof Map.Entry)) continue;
+            Map.Entry<?, ?> entry = (Map.Entry<?, ?>) rawEntry;
+            if (entry.getKey() == null) continue;
+            Object rawKey = keyName.invoke(entry.getKey());
+            if (!(rawKey instanceof String)) continue;
+            String key = (String) rawKey;
             switch (key) {
                 case "OnClick":
                     target.clickable = true;
@@ -157,8 +166,43 @@ final class ComposeSemantics {
                         }
                     }
                     break;
+                case "Text":
+                    if (needsText && semanticsText == null && entry.getValue() instanceof Iterable) {
+                        StringBuilder joined = new StringBuilder();
+                        for (Object item : (Iterable<?>) entry.getValue()) {
+                            if (item instanceof CharSequence) {
+                                // AnnotatedString implements CharSequence and returns raw text from toString().
+                                String text = item.toString();
+                                if (text != null && !text.trim().isEmpty()) {
+                                    if (joined.length() > 0) {
+                                        joined.append(' ');
+                                    }
+                                    joined.append(text);
+                                }
+                            }
+                        }
+                        if (joined.length() > 0) {
+                            semanticsText = joined.toString();
+                        }
+                    }
+                    break;
+                case "EditableText":
+                    if (needsText && editableText == null && entry.getValue() instanceof CharSequence) {
+                        String text = entry.getValue().toString();
+                        if (text != null && !text.isEmpty()) {
+                            editableText = text;
+                        }
+                    }
+                    break;
                 default:
                     break;
+            }
+        }
+        if (needsText) {
+            if (editableText != null) {
+                target.text = editableText;
+            } else if (semanticsText != null) {
+                target.text = semanticsText;
             }
         }
     }

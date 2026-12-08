@@ -35,6 +35,109 @@ public class DragonflyHierarchySourceTest {
         Assert.assertFalse(button.enabled);
     }
 
+    @Test
+    public void composeSemantics_shouldExtractSingleAndMultiSegmentText() throws Exception {
+        ViewNode single = new ViewNode();
+        ComposeSemantics.applyProperties(single, Collections.singletonList(
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"),
+                Collections.singletonList(new StringBuilder("Play")))
+        ).iterator(), SemanticsKey.class.getMethod("getName"));
+        Assert.assertEquals("Play", single.text);
+
+        ViewNode merged = new ViewNode();
+        ComposeSemantics.applyProperties(merged, Collections.singletonList(
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"),
+                Arrays.asList(null, "", "   ", Integer.valueOf(42), "Save", new StringBuilder("Draft")))
+        ).iterator(), SemanticsKey.class.getMethod("getName"));
+        Assert.assertEquals("Save Draft", merged.text);
+    }
+
+    @Test
+    public void composeSemantics_shouldExtractEditableText() throws Exception {
+        ViewNode input = new ViewNode();
+        ComposeSemantics.applyProperties(input, Collections.singletonList(
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("EditableText"),
+                new StringBuilder("alice@example.com"))
+        ).iterator(), SemanticsKey.class.getMethod("getName"));
+        Assert.assertEquals("alice@example.com", input.text);
+    }
+
+    @Test
+    public void composeSemantics_shouldNotOverwriteExistingText() throws Exception {
+        ViewNode existing = new ViewNode();
+        existing.text = "Dragonfly text";
+        ComposeSemantics.applyProperties(existing, Arrays.asList(
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"),
+                Collections.singletonList("Semantics text")),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("EditableText"),
+                "Editable text")
+        ).iterator(), SemanticsKey.class.getMethod("getName"));
+        Assert.assertEquals("Dragonfly text", existing.text);
+    }
+
+    @Test
+    public void composeSemantics_shouldPreferEditableTextOverTextRegardlessOfOrder() throws Exception {
+        ViewNode textFirst = new ViewNode();
+        ComposeSemantics.applyProperties(textFirst, Arrays.asList(
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"),
+                Collections.singletonList("Email label")),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("EditableText"),
+                new StringBuilder("alice@example.com"))
+        ).iterator(), SemanticsKey.class.getMethod("getName"));
+        Assert.assertEquals("alice@example.com", textFirst.text);
+
+        ViewNode editableFirst = new ViewNode();
+        ComposeSemantics.applyProperties(editableFirst, Arrays.asList(
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("EditableText"),
+                new StringBuilder("alice@example.com")),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"),
+                Collections.singletonList("Email label"))
+        ).iterator(), SemanticsKey.class.getMethod("getName"));
+        Assert.assertEquals("alice@example.com", editableFirst.text);
+
+        ViewNode emptyEditableFallback = new ViewNode();
+        ComposeSemantics.applyProperties(emptyEditableFallback, Arrays.asList(
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("EditableText"), ""),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"),
+                Collections.singletonList("Email label"))
+        ).iterator(), SemanticsKey.class.getMethod("getName"));
+        Assert.assertEquals("Email label", emptyEditableFallback.text);
+    }
+
+    @Test
+    public void composeSemantics_shouldIgnoreEmptyOrInvalidTextValuesSafely() throws Exception {
+        ViewNode node = new ViewNode();
+        ComposeSemantics.applyProperties(node, Collections.singletonList(
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"),
+                Collections.singletonList("Ignored"))
+        ).iterator(), null);
+        Assert.assertEquals("", node.text);
+
+        ComposeSemantics.applyProperties(node, Arrays.asList(
+            null,
+            new AbstractMap.SimpleImmutableEntry<>(null, "ignored"),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey(null), "ignored"),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"), null),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"), "not-an-iterable"),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"),
+                Arrays.asList(null, "", "   ", Integer.valueOf(7))),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("EditableText"), null),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("EditableText"),
+                Collections.singletonList("not-a-char-sequence")),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("EditableText"), "")
+        ).iterator(), SemanticsKey.class.getMethod("getName"));
+        Assert.assertEquals("", node.text);
+
+        ViewNode nullTextNode = new ViewNode();
+        nullTextNode.text = null;
+        ComposeSemantics.applyProperties(nullTextNode, Arrays.asList(
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("Text"),
+                Collections.singletonList("")),
+            new AbstractMap.SimpleImmutableEntry<>(new SemanticsKey("EditableText"), "")
+        ).iterator(), SemanticsKey.class.getMethod("getName"));
+        Assert.assertNull(nullTextNode.text);
+    }
+
     public static final class SemanticsKey {
         private final String name;
 
