@@ -5,19 +5,32 @@ import com.sickworm.intellij.jugg.project.runtime.parseSettingsJson
 import com.sickworm.intellij.jugg.server.protocols.RunConfigurationTemplate
 import kotlin.reflect.KMutableProperty0
 import kotlin.reflect.KProperty0
-import kotlin.reflect.full.memberProperties
+
+/**
+ * Explicit runtime value types for settings and template fields.
+ * Avoids KProperty.returnType and kotlin-reflect on delegated properties compiled with Kotlin 1.9,
+ * which fails with NoSuchFieldException under Kotlin 2.x kotlin-reflect in newer Android Studio hosts.
+ */
+enum class SettingValueType(val expectedType: String, val nullable: Boolean = false) {
+    BOOLEAN("kotlin.Boolean"),
+    INT("kotlin.Int"),
+    LONG("kotlin.Long"),
+    STRING("kotlin.String"),
+    NULLABLE_STRING("kotlin.String?", nullable = true),
+    RUN_CONFIGURATION_TEMPLATE(RunConfigurationTemplate::class.java.name),
+}
 
 /** Shared metadata and typed values for settings exposed by IDE, MCP, and CLI. */
 class JuggSettingDefinition(
     val property: KProperty0<*>,
+    val valueType: SettingValueType,
     val label: String,
     val description: String,
     val writable: Boolean = property is KMutableProperty0<*>,
 ) {
     val key get() = property.name
-    val expectedType get() = property.returnType.toString()
+    val expectedType get() = valueType.expectedType
     internal val storageKey get() = if (key == "defaultCompileSettings") "defaultCompileSettingsJson" else key
-    private val type get() = property.returnType.classifier
     private val gson = Gson()
 
     fun defaultValue(): JsonElement = when {
@@ -37,13 +50,13 @@ class JuggSettingDefinition(
     }
 
     fun parse(raw: String): JsonElement = try {
-        val value = when (type) {
-            Boolean::class -> { require(raw == "true" || raw == "false"); JsonPrimitive(raw.toBooleanStrict()) }
-            Int::class -> JsonPrimitive(raw.toInt())
-            Long::class -> JsonPrimitive(raw.toLong())
-            String::class -> if (key == "serverUrl" && (raw.isBlank() || raw == "null")) JsonNull.INSTANCE else JsonPrimitive(raw)
-            RunConfigurationTemplate::class -> parseSettingsJson(raw)
-            else -> error("Unsupported setting type: $key")
+        val value = when (valueType) {
+            SettingValueType.BOOLEAN -> { require(raw == "true" || raw == "false"); JsonPrimitive(raw.toBooleanStrict()) }
+            SettingValueType.INT -> JsonPrimitive(raw.toInt())
+            SettingValueType.LONG -> JsonPrimitive(raw.toLong())
+            SettingValueType.STRING -> JsonPrimitive(raw)
+            SettingValueType.NULLABLE_STRING -> if (raw.isBlank() || raw == "null") JsonNull.INSTANCE else JsonPrimitive(raw)
+            SettingValueType.RUN_CONFIGURATION_TEMPLATE -> parseSettingsJson(raw)
         }
         validate(value)
     } catch (e: InvalidSettingValue) {
@@ -54,12 +67,13 @@ class JuggSettingDefinition(
 
     private fun validate(value: JsonElement): JsonElement {
         val primitive = value.takeIf { it.isJsonPrimitive }?.asJsonPrimitive
-        when (type) {
-            Boolean::class -> require(primitive?.isBoolean == true)
-            Int::class -> require(primitive?.isNumber == true && primitive.asString.toIntOrNull() != null)
-            Long::class -> require(primitive?.isNumber == true && primitive.asString.toLongOrNull() != null)
-            String::class -> require(primitive?.isString == true || (key == "serverUrl" && value.isJsonNull))
-            RunConfigurationTemplate::class -> validateTemplate(value)
+        when (valueType) {
+            SettingValueType.BOOLEAN -> require(primitive?.isBoolean == true)
+            SettingValueType.INT -> require(primitive?.isNumber == true && primitive.asString.toIntOrNull() != null)
+            SettingValueType.LONG -> require(primitive?.isNumber == true && primitive.asString.toLongOrNull() != null)
+            SettingValueType.STRING -> require(primitive?.isString == true)
+            SettingValueType.NULLABLE_STRING -> require(primitive?.isString == true || value.isJsonNull)
+            SettingValueType.RUN_CONFIGURATION_TEMPLATE -> validateTemplate(value)
         }
         when (key) {
             "maxCompileSourceModules", "maxCompileSourceFilePoints" -> require(value.asInt > 0)
@@ -102,24 +116,23 @@ class JuggSettingDefinition(
     private fun validateTemplate(value: JsonElement) {
         require(value.isJsonObject)
         val defaults = gson.toJsonTree(RunConfigurationTemplate.default).asJsonObject
-        val properties = RunConfigurationTemplate::class.memberProperties.associateBy { it.name }
         value.asJsonObject.entrySet().forEach { (name, field) ->
             val path = "$key.$name"
-            val property = properties[name] ?: throw InvalidSettingValue(key, expectedType, path)
-            val valid = if (field.isJsonNull) property.returnType.isMarkedNullable else when (property.returnType.classifier) {
-                Boolean::class -> field.isJsonPrimitive && field.asJsonPrimitive.isBoolean
-                Int::class -> field.isJsonPrimitive && field.asJsonPrimitive.isNumber && field.asString.toIntOrNull() != null
-                String::class -> field.isJsonPrimitive && field.asJsonPrimitive.isString
+            val fieldType = TEMPLATE_FIELD_TYPES[name] ?: throw InvalidSettingValue(key, expectedType, path)
+            val valid = if (field.isJsonNull) fieldType.nullable else when (fieldType) {
+                SettingValueType.BOOLEAN -> field.isJsonPrimitive && field.asJsonPrimitive.isBoolean
+                SettingValueType.INT -> field.isJsonPrimitive && field.asJsonPrimitive.isNumber && field.asString.toIntOrNull() != null
+                SettingValueType.STRING, SettingValueType.NULLABLE_STRING -> field.isJsonPrimitive && field.asJsonPrimitive.isString
                 else -> false
             }
-            if (!valid) throw InvalidSettingValue(key, property.returnType.toString(), path)
+            if (!valid) throw InvalidSettingValue(key, fieldType.expectedType, path)
             if (name in SECRET_FIELDS && !field.isJsonNull && field.asString == REDACTED) {
                 throw InvalidSettingValue(key, "an unmasked value", path)
             }
         }
         // Partial templates inherit the same defaults as a new IDE run configuration.
         defaults.entrySet().forEach { (name, field) -> if (!value.asJsonObject.has(name)) value.asJsonObject.add(name, field) }
-        properties.values.filterNot { it.returnType.isMarkedNullable }.forEach { require(value.asJsonObject.has(it.name)) }
+        TEMPLATE_FIELD_TYPES.filterValues { !it.nullable }.keys.forEach { require(value.asJsonObject.has(it)) }
         for (name in listOf("remoteSshPort", "httpProxyPort")) {
             if (value.asJsonObject[name].asInt !in 0..65535) throw InvalidSettingValue(key, "port 0..65535", "$key.$name")
         }
@@ -142,43 +155,65 @@ class JuggSettingDefinition(
     companion object {
         const val REDACTED = "<redacted>"
         private val SECRET_FIELDS = setOf("remoteSshPassword", "environmentVariables")
+        internal val TEMPLATE_FIELD_TYPES: Map<String, SettingValueType> = mapOf(
+            "templateName" to SettingValueType.STRING,
+            "compileCommand" to SettingValueType.NULLABLE_STRING,
+            "outputApkName" to SettingValueType.NULLABLE_STRING,
+            "isRemoteCompile" to SettingValueType.BOOLEAN,
+            "remoteSshUser" to SettingValueType.NULLABLE_STRING,
+            "remoteSshPassword" to SettingValueType.NULLABLE_STRING,
+            "remoteSshIp" to SettingValueType.NULLABLE_STRING,
+            "remoteSshPort" to SettingValueType.INT,
+            "localToRemoteIftConfigName" to SettingValueType.NULLABLE_STRING,
+            "localToRemoteSyncPath" to SettingValueType.NULLABLE_STRING,
+            "remoteSyncPath" to SettingValueType.NULLABLE_STRING,
+            "remoteToLocalIftConfigName" to SettingValueType.NULLABLE_STRING,
+            "remoteToLocalSyncPath" to SettingValueType.NULLABLE_STRING,
+            "httpProxyIp" to SettingValueType.NULLABLE_STRING,
+            "httpProxyPort" to SettingValueType.INT,
+            "isSyncAllProjects" to SettingValueType.BOOLEAN,
+            "syncMode" to SettingValueType.NULLABLE_STRING,
+            "environmentVariables" to SettingValueType.NULLABLE_STRING,
+            "remoteSyncExcludePatterns" to SettingValueType.NULLABLE_STRING,
+            "isRemoteSyncExcludePatternsCustomized" to SettingValueType.BOOLEAN,
+        )
         val all: List<JuggSettingDefinition> by lazy { listOf(
-            JuggSettingDefinition(JuggSettings::compileOnSave, "Compile on save", "Compile detected file changes in IDEA; standalone does not consume this setting."),
-            JuggSettingDefinition(JuggSettings::deployOnSave, "Deploy on save", "Persisted save preference; currently no runtime consumes this setting."),
-            JuggSettingDefinition(JuggSettings::isConfirmFallbackWhenNoFileChanges, "Confirm fallback when no files changed", "Ask before running a full Gradle build."),
-            JuggSettingDefinition(JuggSettings::isConfirmFallbackWhenTooManyChanges, "Confirm fallback when too many changes", "Ask before running a full Gradle build."),
-            JuggSettingDefinition(JuggSettings::isAlwaysRestartAppAfterDeployment, "Always restart app after deployment", "Disables hot reload to ensure global state is reinitialized."),
-            JuggSettingDefinition(JuggSettings::isAutoFallbackToGradleWhenDeployError, "Auto fallback after deploy failure", "Recover with a full Gradle build."),
-            JuggSettingDefinition(JuggSettings::isEmbeddedToApk, "Embed changes into APK", "Supports Android RemoteViews with a slower deploy."),
-            JuggSettingDefinition(JuggSettings::isCheckChecksumWhenFileChanges, "Check file checksums", "Check checksums before treating a file as changed."),
-            JuggSettingDefinition(JuggSettings::isEnableNativeSandboxDeploy, "Native library hot update", "Deploy changed native libraries without reinstalling the APK."),
-            JuggSettingDefinition(JuggSettings::isGradleCompileNoDaemon, "Disable Gradle daemon", "Run full Gradle builds without retaining a daemon."),
-            JuggSettingDefinition(JuggSettings::isEnableDirectOverlayDeploy, "Quick deploy", "Skip app startup when direct overlay is available."),
-            JuggSettingDefinition(JuggSettings::isUseProjectKotlinCompiler, "Use project Kotlin compiler", "Matches the compiler configured by the project."),
-            JuggSettingDefinition(JuggSettings::isEnableBackupClasspath, "Backup classpath", "May improve recovery at the cost of extra storage."),
-            JuggSettingDefinition(JuggSettings::isIgnoreWontCompileModules, "Ignore modules excluded from compilation", "Ignore changes in modules that will not be compiled."),
-            JuggSettingDefinition(JuggSettings::maxCompileSourceModules, "Maximum source modules", "Maximum number of source modules before requesting full-build fallback."),
-            JuggSettingDefinition(JuggSettings::maxCompileSourceFilePoints, "Maximum source file points", "Maximum source file points before requesting full-build fallback; Kotlin counts 3, Java counts 2."),
-            JuggSettingDefinition(JuggSettings::isEnableWarmUp, "Compiler warmup", "Warm up compilers after full compilation."),
-            JuggSettingDefinition(JuggSettings::isEnableConstRefTasks, "Constant reference analysis", "Analyze references to constants for incremental compilation."),
-            JuggSettingDefinition(JuggSettings::serverUrl, "Custom server", "Server URL for remote compilation, issue reporting, updates, and compiler downloads; empty restores automatic selection."),
-            JuggSettingDefinition(JuggSettings::serverExpireTimeMill, "Server expiration", "Server expiration timestamp in milliseconds: -1 for trusted custom server, 0 for automatic reselection."),
-            JuggSettingDefinition(JuggSettings::deviceCompatRecordJson, "Device compatibility records", "JSON array of device compatibility deployment records."),
-            JuggSettingDefinition(JuggSettings::sliceDeployRecordJson, "Slice deployment records", "JSON array of device deployment slice sizes."),
-            JuggSettingDefinition(JuggSettings::defaultCompileSettings, "Default compile settings", "JSON template used when creating run configurations; credentials are redacted in output."),
-            JuggSettingDefinition(JuggSettings::isEnableInjectGradleCompile, "isEnableInjectGradleCompile", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::isEnableReadProjectInfoFromGradle, "isEnableReadProjectInfoFromGradle", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::finalIsEnableReadProjectInfoFromGradle, "finalIsEnableReadProjectInfoFromGradle", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::isEnableCompatibleDeploymentMode, "isEnableCompatibleDeploymentMode", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::finalIsEnableCompatibleDeploymentMode, "finalIsEnableCompatibleDeploymentMode", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::minErrorToRecreateCompiler, "minErrorToRecreateCompiler", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::sourceFileSizeToTriggerDetectRollback, "sourceFileSizeToTriggerDetectRollback", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::isQuickFallbackToHotFix, "isQuickFallbackToHotFix", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::overlayDeploySplitSize, "overlayDeploySplitSize", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::overlayDeploySplitSizeFirstSlice, "overlayDeploySplitSizeFirstSlice", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::isForceEnableBackupClasspath, "isForceEnableBackupClasspath", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::finalIsEnableBackupClasspath, "finalIsEnableBackupClasspath", "Read-only runtime capability or effective setting.", writable = false),
-            JuggSettingDefinition(JuggSettings::isCanUseBackupClasspath, "isCanUseBackupClasspath", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::compileOnSave, SettingValueType.BOOLEAN, "Compile on save", "Compile detected file changes in IDEA; standalone does not consume this setting."),
+            JuggSettingDefinition(JuggSettings::deployOnSave, SettingValueType.BOOLEAN, "Deploy on save", "Persisted save preference; currently no runtime consumes this setting."),
+            JuggSettingDefinition(JuggSettings::isConfirmFallbackWhenNoFileChanges, SettingValueType.BOOLEAN, "Confirm fallback when no files changed", "Ask before running a full Gradle build."),
+            JuggSettingDefinition(JuggSettings::isConfirmFallbackWhenTooManyChanges, SettingValueType.BOOLEAN, "Confirm fallback when too many changes", "Ask before running a full Gradle build."),
+            JuggSettingDefinition(JuggSettings::isAlwaysRestartAppAfterDeployment, SettingValueType.BOOLEAN, "Always restart app after deployment", "Disables hot reload to ensure global state is reinitialized."),
+            JuggSettingDefinition(JuggSettings::isAutoFallbackToGradleWhenDeployError, SettingValueType.BOOLEAN, "Auto fallback after deploy failure", "Recover with a full Gradle build."),
+            JuggSettingDefinition(JuggSettings::isEmbeddedToApk, SettingValueType.BOOLEAN, "Embed changes into APK", "Supports Android RemoteViews with a slower deploy."),
+            JuggSettingDefinition(JuggSettings::isCheckChecksumWhenFileChanges, SettingValueType.BOOLEAN, "Check file checksums", "Check checksums before treating a file as changed."),
+            JuggSettingDefinition(JuggSettings::isEnableNativeSandboxDeploy, SettingValueType.BOOLEAN, "Native library hot update", "Deploy changed native libraries without reinstalling the APK."),
+            JuggSettingDefinition(JuggSettings::isGradleCompileNoDaemon, SettingValueType.BOOLEAN, "Disable Gradle daemon", "Run full Gradle builds without retaining a daemon."),
+            JuggSettingDefinition(JuggSettings::isEnableDirectOverlayDeploy, SettingValueType.BOOLEAN, "Quick deploy", "Skip app startup when direct overlay is available."),
+            JuggSettingDefinition(JuggSettings::isUseProjectKotlinCompiler, SettingValueType.BOOLEAN, "Use project Kotlin compiler", "Matches the compiler configured by the project."),
+            JuggSettingDefinition(JuggSettings::isEnableBackupClasspath, SettingValueType.BOOLEAN, "Backup classpath", "May improve recovery at the cost of extra storage."),
+            JuggSettingDefinition(JuggSettings::isIgnoreWontCompileModules, SettingValueType.BOOLEAN, "Ignore modules excluded from compilation", "Ignore changes in modules that will not be compiled."),
+            JuggSettingDefinition(JuggSettings::maxCompileSourceModules, SettingValueType.INT, "Maximum source modules", "Maximum number of source modules before requesting full-build fallback."),
+            JuggSettingDefinition(JuggSettings::maxCompileSourceFilePoints, SettingValueType.INT, "Maximum source file points", "Maximum source file points before requesting full-build fallback; Kotlin counts 3, Java counts 2."),
+            JuggSettingDefinition(JuggSettings::isEnableWarmUp, SettingValueType.BOOLEAN, "Compiler warmup", "Warm up compilers after full compilation."),
+            JuggSettingDefinition(JuggSettings::isEnableConstRefTasks, SettingValueType.BOOLEAN, "Constant reference analysis", "Analyze references to constants for incremental compilation."),
+            JuggSettingDefinition(JuggSettings::serverUrl, SettingValueType.NULLABLE_STRING, "Custom server", "Server URL for remote compilation, issue reporting, updates, and compiler downloads; empty restores automatic selection."),
+            JuggSettingDefinition(JuggSettings::serverExpireTimeMill, SettingValueType.LONG, "Server expiration", "Server expiration timestamp in milliseconds: -1 for trusted custom server, 0 for automatic reselection."),
+            JuggSettingDefinition(JuggSettings::deviceCompatRecordJson, SettingValueType.STRING, "Device compatibility records", "JSON array of device compatibility deployment records."),
+            JuggSettingDefinition(JuggSettings::sliceDeployRecordJson, SettingValueType.STRING, "Slice deployment records", "JSON array of device deployment slice sizes."),
+            JuggSettingDefinition(JuggSettings::defaultCompileSettings, SettingValueType.RUN_CONFIGURATION_TEMPLATE, "Default compile settings", "JSON template used when creating run configurations; credentials are redacted in output."),
+            JuggSettingDefinition(JuggSettings::isEnableInjectGradleCompile, SettingValueType.BOOLEAN, "isEnableInjectGradleCompile", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::isEnableReadProjectInfoFromGradle, SettingValueType.BOOLEAN, "isEnableReadProjectInfoFromGradle", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::finalIsEnableReadProjectInfoFromGradle, SettingValueType.BOOLEAN, "finalIsEnableReadProjectInfoFromGradle", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::isEnableCompatibleDeploymentMode, SettingValueType.BOOLEAN, "isEnableCompatibleDeploymentMode", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::finalIsEnableCompatibleDeploymentMode, SettingValueType.BOOLEAN, "finalIsEnableCompatibleDeploymentMode", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::minErrorToRecreateCompiler, SettingValueType.INT, "minErrorToRecreateCompiler", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::sourceFileSizeToTriggerDetectRollback, SettingValueType.INT, "sourceFileSizeToTriggerDetectRollback", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::isQuickFallbackToHotFix, SettingValueType.BOOLEAN, "isQuickFallbackToHotFix", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::overlayDeploySplitSize, SettingValueType.INT, "overlayDeploySplitSize", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::overlayDeploySplitSizeFirstSlice, SettingValueType.INT, "overlayDeploySplitSizeFirstSlice", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::isForceEnableBackupClasspath, SettingValueType.BOOLEAN, "isForceEnableBackupClasspath", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::finalIsEnableBackupClasspath, SettingValueType.BOOLEAN, "finalIsEnableBackupClasspath", "Read-only runtime capability or effective setting.", writable = false),
+            JuggSettingDefinition(JuggSettings::isCanUseBackupClasspath, SettingValueType.BOOLEAN, "isCanUseBackupClasspath", "Read-only runtime capability or effective setting.", writable = false),
         ) }
         fun find(key: String): JuggSettingDefinition = all.firstOrNull { it.key == key }
             ?: throw IllegalArgumentException("Unknown setting: $key")

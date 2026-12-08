@@ -2,8 +2,18 @@ package com.sickworm.intellij.jugg.ide.bean
 
 import com.sickworm.intellij.jugg.mock.SettingsFileRule
 import com.google.gson.JsonElement
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
+import com.sickworm.intellij.jugg.server.protocols.RunConfigurationTemplate
+import kotlin.reflect.KMutableProperty0
+import kotlin.reflect.KParameter
+import kotlin.reflect.KProperty0
+import kotlin.reflect.KType
+import kotlin.reflect.KTypeParameter
+import kotlin.reflect.KVisibility
+import kotlin.reflect.full.memberProperties
 import kotlin.test.assertFailsWith
 import org.junit.Assert.*
 import org.junit.Rule
@@ -186,6 +196,300 @@ class JuggSettingsEditorTest {
         JuggSettingsEditor().set("defaultCompileSettings", """{"templateName":"Nullable","remoteSshUser":null}""")
         assertEquals("Nullable", JuggSettings.defaultCompileSettings.templateName)
         assertNull(JuggSettings.defaultCompileSettings.remoteSshUser)
+    }
+
+    @Test fun `definition and editor avoid property returnType reflection on Kotlin 2x runtime`() {
+        val boolDef = JuggSettingDefinition(
+            noReflectMutableProperty("isGradleCompileNoDaemon", { JuggSettings.isGradleCompileNoDaemon }, { JuggSettings.isGradleCompileNoDaemon = it }),
+            SettingValueType.BOOLEAN,
+            "Disable Gradle daemon",
+            "Run full Gradle builds without retaining a daemon.",
+        )
+        val intDef = JuggSettingDefinition(
+            noReflectMutableProperty("maxCompileSourceModules", { JuggSettings.maxCompileSourceModules }, { JuggSettings.maxCompileSourceModules = it }),
+            SettingValueType.INT,
+            "Maximum source modules",
+            "Maximum source modules.",
+        )
+        val longDef = JuggSettingDefinition(
+            noReflectMutableProperty("serverExpireTimeMill", { JuggSettings.serverExpireTimeMill }, { JuggSettings.serverExpireTimeMill = it }),
+            SettingValueType.LONG,
+            "Server expiration",
+            "Server expiration.",
+        )
+        val stringDef = JuggSettingDefinition(
+            noReflectMutableProperty("deviceCompatRecordJson", { JuggSettings.deviceCompatRecordJson }, { JuggSettings.deviceCompatRecordJson = it }),
+            SettingValueType.STRING,
+            "Device compatibility records",
+            "Device compatibility records.",
+        )
+        val nullableStringDef = JuggSettingDefinition(
+            noReflectMutableProperty("serverUrl", { JuggSettings.serverUrl }, { JuggSettings.serverUrl = it }),
+            SettingValueType.NULLABLE_STRING,
+            "Custom server",
+            "Custom server.",
+        )
+        val templateDef = JuggSettingDefinition(
+            noReflectMutableProperty("defaultCompileSettings", { JuggSettings.defaultCompileSettings }, { JuggSettings.defaultCompileSettings = it }),
+            SettingValueType.RUN_CONFIGURATION_TEMPLATE,
+            "Default compile settings",
+            "Default compile settings.",
+        )
+        val readOnlyDef = JuggSettingDefinition(
+            noReflectReadOnlyProperty("isEnableInjectGradleCompile") { JuggSettings.isEnableInjectGradleCompile },
+            SettingValueType.BOOLEAN,
+            "isEnableInjectGradleCompile",
+            "Read-only setting.",
+            writable = false,
+        )
+
+        assertEquals("kotlin.Boolean", boolDef.expectedType)
+        assertEquals("kotlin.Int", intDef.expectedType)
+        assertEquals("kotlin.Long", longDef.expectedType)
+        assertEquals("kotlin.String", stringDef.expectedType)
+        assertEquals("kotlin.String?", nullableStringDef.expectedType)
+        assertEquals(RunConfigurationTemplate::class.java.name, templateDef.expectedType)
+        assertEquals("kotlin.Boolean", readOnlyDef.expectedType)
+
+        assertEquals(true, boolDef.defaultValue().asBoolean)
+        assertEquals(25, intDef.defaultValue().asInt)
+        assertEquals(0L, longDef.defaultValue().asLong)
+        assertEquals("", stringDef.defaultValue().asString)
+        assertTrue(nullableStringDef.defaultValue().isJsonNull)
+        assertEquals("Default", templateDef.defaultValue().asJsonObject["templateName"].asString)
+        assertEquals(true, readOnlyDef.defaultValue().asBoolean)
+
+        assertEquals(false, boolDef.parse("false").asBoolean)
+        assertEquals(42, intDef.parse("42").asInt)
+        assertEquals(12345L, longDef.parse("12345").asLong)
+        assertEquals("""[{"displayName":"Pixel"}]""", stringDef.parse("""[{"displayName":"Pixel"}]""").asString)
+        assertTrue(nullableStringDef.parse("").isJsonNull)
+        assertEquals("https://example.com", nullableStringDef.parse("https://example.com").asString)
+        assertEquals("Custom", templateDef.parse("""{"templateName":"Custom"}""").asJsonObject["templateName"].asString)
+
+        val invalidBool = assertFailsWith<InvalidSettingValue> { boolDef.parse("not-a-bool") }
+        assertEquals("kotlin.Boolean", invalidBool.expectedType)
+        val invalidNullableUrl = assertFailsWith<InvalidSettingValue> { nullableStringDef.parse("ftp://invalid") }
+        assertEquals("kotlin.String?", invalidNullableUrl.expectedType)
+
+        val populatedSnapshot = JsonObject().apply {
+            add("isGradleCompileNoDaemon", JsonPrimitive(false))
+            add("maxCompileSourceModules", JsonPrimitive(12))
+            add("serverExpireTimeMill", JsonPrimitive(99L))
+            add("deviceCompatRecordJson", JsonPrimitive("""[{"displayName":"Pixel"}]"""))
+            add("serverUrl", JsonPrimitive("https://example.com"))
+            add("defaultCompileSettingsJson", JsonPrimitive("""{"templateName":"Persisted"}"""))
+        }
+        assertEquals(false, boolDef.value(populatedSnapshot).asBoolean)
+        assertEquals(12, intDef.value(populatedSnapshot).asInt)
+        assertEquals(99L, longDef.value(populatedSnapshot).asLong)
+        assertEquals("""[{"displayName":"Pixel"}]""", stringDef.value(populatedSnapshot).asString)
+        assertEquals("https://example.com", nullableStringDef.value(populatedSnapshot).asString)
+        assertEquals("Persisted", templateDef.value(populatedSnapshot).asJsonObject["templateName"].asString)
+        assertEquals(true, readOnlyDef.value(populatedSnapshot).asBoolean)
+
+        val editor = JuggSettingsEditor()
+        val setResult = editor.set("isGradleCompileNoDaemon", "false")
+        assertEquals(true, setResult["changed"])
+        assertEquals(false, (setResult["value"] as JsonElement).asBoolean)
+        assertEquals(false, (editor.get("isGradleCompileNoDaemon")["value"] as JsonElement).asBoolean)
+        assertFalse(JuggSettings.isGradleCompileNoDaemon)
+
+        val editInvalid = assertFailsWith<InvalidSettingValue> { editor.set("isGradleCompileNoDaemon", "1") }
+        assertEquals("kotlin.Boolean", editInvalid.expectedType)
+
+        val resetResult = editor.reset("isGradleCompileNoDaemon")
+        assertEquals(true, resetResult["changed"])
+        assertEquals(true, (resetResult["value"] as JsonElement).asBoolean)
+        assertTrue(JuggSettings.isGradleCompileNoDaemon)
+
+        val templateResult = editor.set(
+            "defaultCompileSettings",
+            """{"templateName":"NoReflect","remoteSshPassword":"secret"}""",
+        )
+        assertEquals(true, templateResult["changed"])
+        assertEquals(JuggSettingDefinition.REDACTED, (templateResult["value"] as JsonElement).asJsonObject["remoteSshPassword"].asString)
+        assertEquals(
+            JuggSettingDefinition.REDACTED,
+            (editor.get("defaultCompileSettings")["value"] as JsonElement).asJsonObject["remoteSshPassword"].asString,
+        )
+
+        val listed = editor.list()["items"] as List<*>
+        assertEquals(JuggSettingDefinition.all.size, listed.size)
+    }
+
+    @Test fun `compiled settings definitions and editor bytecode has no kotlin-reflect runtime calls`() {
+        val packagePath = "com/sickworm/intellij/jugg/ide/bean"
+        val targetPrefixes = setOf("JuggSettingDefinition", "JuggSettingsEditor", "SettingValueType")
+        val codeLocation = java.io.File(JuggSettingDefinition::class.java.protectionDomain.codeSource.location.toURI())
+        val classStreams = linkedMapOf<String, ByteArray>()
+        if (codeLocation.isDirectory) {
+            val packageDir = java.io.File(codeLocation, packagePath)
+            packageDir.listFiles()
+                .orEmpty()
+                .filter { file ->
+                    file.isFile && file.name.endsWith(".class") &&
+                        targetPrefixes.any { prefix -> file.name == "$prefix.class" || file.name.startsWith("$prefix$") }
+                }
+                .sortedBy { it.name }
+                .forEach { file -> classStreams[file.name] = file.readBytes() }
+        } else {
+            java.util.jar.JarFile(codeLocation).use { jar ->
+                jar.entries().asSequence()
+                    .filter { entry ->
+                        !entry.isDirectory && entry.name.startsWith("$packagePath/") && entry.name.endsWith(".class") &&
+                            targetPrefixes.any { prefix ->
+                                val simpleName = entry.name.removePrefix("$packagePath/")
+                                simpleName == "$prefix.class" || simpleName.startsWith("$prefix$")
+                            }
+                    }
+                    .sortedBy { it.name }
+                    .forEach { entry ->
+                        classStreams[entry.name.removePrefix("$packagePath/")] = jar.getInputStream(entry).use { it.readBytes() }
+                    }
+            }
+        }
+
+        assertTrue("Expected JuggSettingDefinition.class to be scanned", classStreams.containsKey("JuggSettingDefinition.class"))
+        assertTrue("Expected JuggSettingDefinition\$Companion.class to be scanned", classStreams.containsKey("JuggSettingDefinition\$Companion.class"))
+        assertTrue("Expected JuggSettingsEditor.class to be scanned", classStreams.containsKey("JuggSettingsEditor.class"))
+
+        val forbiddenCalls = mutableListOf<String>()
+        val forbiddenReflectMethods = setOf("getReturnType", "getGetter", "getSetter", "getVisibility", "call", "callBy")
+        classStreams.forEach { (className, bytes) ->
+            com.sickworm.intellij.jugg.org.objectweb.asm.ClassReader(bytes).accept(
+                object : com.sickworm.intellij.jugg.org.objectweb.asm.ClassVisitor(
+                    com.sickworm.intellij.jugg.org.objectweb.asm.Opcodes.ASM9,
+                ) {
+                    override fun visitMethod(
+                        access: Int,
+                        name: String?,
+                        descriptor: String?,
+                        signature: String?,
+                        exceptions: Array<out String>?,
+                    ): com.sickworm.intellij.jugg.org.objectweb.asm.MethodVisitor {
+                        return object : com.sickworm.intellij.jugg.org.objectweb.asm.MethodVisitor(
+                            com.sickworm.intellij.jugg.org.objectweb.asm.Opcodes.ASM9,
+                        ) {
+                            override fun visitMethodInsn(
+                                opcode: Int,
+                                owner: String,
+                                methodName: String,
+                                methodDescriptor: String,
+                                isInterface: Boolean,
+                            ) {
+                                if (owner.startsWith("kotlin/reflect/full/") ||
+                                    owner.startsWith("kotlin/reflect/jvm/") ||
+                                    (owner.startsWith("kotlin/reflect/") && methodName in forbiddenReflectMethods)
+                                ) {
+                                    forbiddenCalls += "$className->$owner.$methodName$methodDescriptor"
+                                }
+                            }
+                        }
+                    }
+                },
+                0,
+            )
+        }
+        assertEquals(
+            "JuggSettingDefinition and JuggSettingsEditor must not invoke kotlin-reflect at runtime",
+            emptyList<String>(),
+            forbiddenCalls,
+        )
+    }
+
+    @Test fun `all setting definitions and template field types match actual Kotlin property types`() {
+        val definitions = JuggSettingDefinition.all
+        assertTrue(definitions.isNotEmpty())
+        assertEquals(definitions.size, definitions.map { it.key }.toSet().size)
+        definitions.forEach { definition ->
+            val actualType = definition.property.returnType
+            val expectedClassifier = when (definition.valueType) {
+                SettingValueType.BOOLEAN -> Boolean::class
+                SettingValueType.INT -> Int::class
+                SettingValueType.LONG -> Long::class
+                SettingValueType.STRING, SettingValueType.NULLABLE_STRING -> String::class
+                SettingValueType.RUN_CONFIGURATION_TEMPLATE -> RunConfigurationTemplate::class
+            }
+            assertEquals(
+                "Setting ${definition.key} declared valueType classifier must match actual property returnType",
+                expectedClassifier,
+                actualType.classifier,
+            )
+            assertEquals(
+                "Setting ${definition.key} declared expectedType must match actual property returnType",
+                actualType.toString().removeSuffix("!"),
+                definition.expectedType,
+            )
+            assertEquals(
+                "Setting ${definition.key} declared nullability must match actual property returnType",
+                actualType.isMarkedNullable,
+                definition.valueType.nullable,
+            )
+        }
+
+        val actualTemplateProperties = RunConfigurationTemplate::class.memberProperties.associateBy { it.name }
+        assertEquals(
+            "TEMPLATE_FIELD_TYPES keys must match RunConfigurationTemplate properties",
+            actualTemplateProperties.keys,
+            JuggSettingDefinition.TEMPLATE_FIELD_TYPES.keys,
+        )
+        actualTemplateProperties.forEach { (name, property) ->
+            val declared = requireNotNull(JuggSettingDefinition.TEMPLATE_FIELD_TYPES[name])
+            assertEquals("Template field $name expectedType mismatch", property.returnType.toString(), declared.expectedType)
+            assertEquals("Template field $name nullability mismatch", property.returnType.isMarkedNullable, declared.nullable)
+        }
+    }
+
+    private fun <T> noReflectMutableProperty(
+        propertyName: String,
+        reader: () -> T,
+        writer: (T) -> Unit,
+    ): KMutableProperty0<T> = object : KMutableProperty0<T> {
+        override val name: String = propertyName
+        override fun get(): T = reader()
+        override fun set(value: T) = writer(value)
+        override fun invoke(): T = get()
+        override val returnType: KType get() = throw NoSuchFieldException(name)
+        override val getter: KProperty0.Getter<T> get() = throw AssertionError("Unexpected kotlin-reflect access: getter")
+        override val setter: KMutableProperty0.Setter<T> get() = throw AssertionError("Unexpected kotlin-reflect access: setter")
+        override fun getDelegate(): Any? = throw AssertionError("Unexpected kotlin-reflect access: getDelegate")
+        override val isConst: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isConst")
+        override val isLateinit: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isLateinit")
+        override val annotations: List<Annotation> get() = throw AssertionError("Unexpected kotlin-reflect access: annotations")
+        override val isAbstract: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isAbstract")
+        override val isFinal: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isFinal")
+        override val isOpen: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isOpen")
+        override val isSuspend: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isSuspend")
+        override val parameters: List<KParameter> get() = throw AssertionError("Unexpected kotlin-reflect access: parameters")
+        override val typeParameters: List<KTypeParameter> get() = throw AssertionError("Unexpected kotlin-reflect access: typeParameters")
+        override val visibility: KVisibility? get() = throw AssertionError("Unexpected kotlin-reflect access: visibility")
+        override fun call(vararg args: Any?): T = throw AssertionError("Unexpected kotlin-reflect access: call")
+        override fun callBy(args: Map<KParameter, Any?>): T = throw AssertionError("Unexpected kotlin-reflect access: callBy")
+    }
+
+    private fun <T> noReflectReadOnlyProperty(
+        propertyName: String,
+        reader: () -> T,
+    ): KProperty0<T> = object : KProperty0<T> {
+        override val name: String = propertyName
+        override fun get(): T = reader()
+        override fun invoke(): T = get()
+        override val returnType: KType get() = throw NoSuchFieldException(name)
+        override val getter: KProperty0.Getter<T> get() = throw AssertionError("Unexpected kotlin-reflect access: getter")
+        override fun getDelegate(): Any? = throw AssertionError("Unexpected kotlin-reflect access: getDelegate")
+        override val isConst: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isConst")
+        override val isLateinit: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isLateinit")
+        override val annotations: List<Annotation> get() = throw AssertionError("Unexpected kotlin-reflect access: annotations")
+        override val isAbstract: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isAbstract")
+        override val isFinal: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isFinal")
+        override val isOpen: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isOpen")
+        override val isSuspend: Boolean get() = throw AssertionError("Unexpected kotlin-reflect access: isSuspend")
+        override val parameters: List<KParameter> get() = throw AssertionError("Unexpected kotlin-reflect access: parameters")
+        override val typeParameters: List<KTypeParameter> get() = throw AssertionError("Unexpected kotlin-reflect access: typeParameters")
+        override val visibility: KVisibility? get() = throw AssertionError("Unexpected kotlin-reflect access: visibility")
+        override fun call(vararg args: Any?): T = throw AssertionError("Unexpected kotlin-reflect access: call")
+        override fun callBy(args: Map<KParameter, Any?>): T = throw AssertionError("Unexpected kotlin-reflect access: callBy")
     }
 
 }
