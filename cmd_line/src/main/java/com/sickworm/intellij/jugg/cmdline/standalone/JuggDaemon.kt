@@ -12,6 +12,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Level
+import kotlin.system.exitProcess
 
 private const val DEFAULT_IDLE_TIMEOUT_MILLIS = 4 * 60 * 60 * 1000L
 private const val DEFAULT_IDLE_RECHECK_MILLIS = 60 * 1000L
@@ -88,10 +89,13 @@ class JuggDaemon(
 }
 
 fun main(args: Array<String>) {
-    runStandaloneDaemon(args)
+    val exitCode = runStandaloneDaemon(args)
+    if (exitCode != 0) {
+        exitProcess(exitCode)
+    }
 }
 
-internal fun runStandaloneDaemon(args: Array<String>) {
+internal fun runStandaloneDaemon(args: Array<String>): Int {
     if (isStopAll(args)) {
         val stoppedPids = JuggProcessLease.stopStandaloneProcesses()
         if (stoppedPids.isEmpty()) {
@@ -99,7 +103,10 @@ internal fun runStandaloneDaemon(args: Array<String>) {
         } else {
             println("Stopped all Jugg standalone Runtimes (PID: ${stoppedPids.joinToString(", ")}).")
         }
-        return
+        return 0
+    }
+    if (StandaloneInstallSkillsCommand.isInstallSkills(args)) {
+        return StandaloneInstallSkillsCommand.execute(args)
     }
     val projectDirs = parseProjectDirs(args)
     val originalOut = System.out
@@ -170,6 +177,7 @@ internal fun runStandaloneDaemon(args: Array<String>) {
         }
         disposeStartupLogger()
     }
+    return 0
 }
 
 private fun isStopAll(args: Array<String>): Boolean {

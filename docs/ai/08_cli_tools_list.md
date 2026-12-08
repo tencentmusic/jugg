@@ -12,16 +12,17 @@
 | MCP implementation and host capability | `McpToolActionRegistry.kt`, `StandaloneProjectRegistry.kt` |
 | Installed CLI and skill update | `JuggCliAutoUpdater.kt`, `docs/skills/jugg-android-dev-loop/SKILL.md` |
 
-The public CLI is an MCP client, except `stop`, which invokes the standalone launcher locally. `list-projects` and `get-compile-status` are MCP tools used internally, not CLI subcommands. A registered action is not necessarily exposed by every Runtime; check `version` capabilities or `tools/list`.
+The public CLI is an MCP client, except `stop` and `install-skills`, which invoke the standalone launcher locally. `list-projects` and `get-compile-status` are MCP tools used internally, not CLI subcommands. A registered action is not necessarily exposed by every Runtime; check `version` capabilities or `tools/list`.
 
 ## 2. Public command index
 
-`jugg.py::COMMANDS` currently exposes 19 commands. The option column lists CLI-specific flags; global options below apply separately. Kebab-case flags also accept their camelCase MCP spelling where the parser defines that spelling. An omitted flag is omitted from the MCP request.
+`jugg.py::COMMANDS` currently exposes 20 commands. The option column lists CLI-specific flags; global options below apply separately. Kebab-case flags also accept their camelCase MCP spelling where the parser defines that spelling. An omitted flag is omitted from the MCP request.
 
 | CLI command | MCP tool | Command options and mapping |
 | --- | --- | --- |
 | `settings` | `settings` | Empty action means list; `list`, `get KEY`, `set KEY VALUE`, `reset KEY`; set/reset accept explicit `--confirm true/false`. Exact camelCase keys; typed parsing stays in Kotlin. |
 | `version` | `version` | No command options or MCP `projectDir`; reports `CLI_VERSION` plus Runtime/plugin version; JSON wraps them as `{cliVersion, plugin: structuredContent}`. |
+| `install-skills` | Local launcher | `--agents auto\|all\|<list>` (default `auto`), `--hooks`/`--no-hooks` (default `--hooks`), `--disable-hook-block`, `--dry-run`, `--list`; installs `jugg-android-dev-loop` skill and hooks via `JuggSkillsSetupService` without starting the daemon. `--serial`, `--if-compiling`, and `--runtime idea` fail. |
 | `stop` | Local launcher | No command options; stops all standalone processes under this Jugg root without deleting project history or logs. `--project-dir` does not narrow the scope; `--runtime idea` fails. |
 | `compile` | `compile` | No command options; compiles without deployment. |
 | `deploy` | `deploy` | `--always-restart-app true|false` → `alwaysRestartApp`. |

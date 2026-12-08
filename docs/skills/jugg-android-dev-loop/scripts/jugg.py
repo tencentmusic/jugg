@@ -58,6 +58,7 @@ _RUNTIME_VALUES = ("idea", "standalone")
 COMMANDS = {
     "settings":       ("cmd_settings",       "cmd_settings"),
     "version":        ("cmd_version",        "cmd_version"),
+    "install-skills": ("cmd_install_skills", "cmd_install_skills"),
     "stop":           ("cmd_stop",           "cmd_stop"),
     "compile":        ("cmd_compile",        "cmd_compile"),
     "deploy":         ("cmd_deploy",         "cmd_deploy"),
@@ -239,8 +240,8 @@ def main() -> None:
         print(format_command_help(COMMAND_HELP[subcmd]), file=sys.stderr, end="")
         sys.exit(0)
 
-    if subcmd == "settings" and has_project_only_flag:
-        print("jugg: settings does not accept --serial or --if-compiling", file=sys.stderr)
+    if subcmd in ("settings", "install-skills") and has_project_only_flag:
+        print(f"jugg: {subcmd} does not accept --serial or --if-compiling", file=sys.stderr)
         sys.exit(2)
 
     jugglib.reset_config()

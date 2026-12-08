@@ -51,6 +51,16 @@ class CmdLineDistributionArchitectureTest {
             }
             assertNotNull(zip.getEntry("cli/jugg.py"))
             assertNotNull(zip.getEntry("cli/py/cmd/cmd_stop.py"))
+            assertNotNull(zip.getEntry("cli/py/cmd/cmd_install_skills.py"))
+            val mainJarEntry = zip.entries().asSequence().single {
+                it.name.startsWith("jars/main-") && it.name.endsWith(".jar")
+            }
+            val hasBundledSkillsZip = zip.getInputStream(mainJarEntry).use { mainJarStream ->
+                java.util.zip.ZipInputStream(mainJarStream).use { inner ->
+                    generateSequence { inner.nextEntry }.any { it.name == "docs/skills/docs-skills.zip" }
+                }
+            }
+            assertTrue(hasBundledSkillsZip, "Standalone main JAR must bundle docs/skills/docs-skills.zip")
             val installSh = zip.readText("install.sh")
             val installCmd = zip.readText("install.cmd")
             val posixCli = zip.readText("cli/jugg")

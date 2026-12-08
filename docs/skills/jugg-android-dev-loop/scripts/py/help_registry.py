@@ -40,6 +40,40 @@ COMMAND_HELP: dict[str, CommandHelp] = {
         "Show CLI version and plugin version from all initialized projects.",
         "jugg version",
     ),
+    "install-skills": CommandHelp(
+        "install-skills",
+        "Install Jugg skill and agent hooks for detected or selected AI coding clients.",
+        "jugg install-skills [--agents auto|all|<list>] [--hooks|--no-hooks] [--disable-hook-block] [--dry-run] [--list]",
+        (
+            OptionHelp(
+                ("--agents", "--agent"),
+                "Target AI clients: comma-separated list of claude, codex, gemini, codebuddy, cursor, or auto (default) / all.",
+                "<list>",
+            ),
+            OptionHelp(
+                ("--hooks", "--no-hooks"),
+                "Install and configure agent hooks alongside the skill (default: --hooks).",
+            ),
+            OptionHelp(
+                ("--disable-hook-block",),
+                "Create ~/.jugg/skills/hooks/DISABLE_BLOCK to suppress hook stop/Gradle blocking.",
+            ),
+            OptionHelp(
+                ("--dry-run",),
+                "Preview target skill directories and hook files without writing changes.",
+            ),
+            OptionHelp(
+                ("--list",),
+                "List supported AI clients and their local detection/installation status.",
+            ),
+        ),
+        (
+            "jugg install-skills",
+            "jugg install-skills --list",
+            "jugg install-skills --agents claude,codex --no-hooks",
+            "jugg install-skills --agents all --dry-run",
+        ),
+    ),
     "stop": CommandHelp(
         "stop",
         "Stop all standalone Runtimes and hosted projects.",

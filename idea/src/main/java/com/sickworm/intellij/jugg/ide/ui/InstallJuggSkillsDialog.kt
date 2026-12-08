@@ -20,6 +20,7 @@ import com.sickworm.intellij.jugg.ai.skills.HookInstallSummary
 import com.sickworm.intellij.jugg.ai.skills.HookInstallResult
 import com.sickworm.intellij.jugg.ai.skills.JuggHookInstaller
 import com.sickworm.intellij.jugg.ai.skills.JuggSkillInstaller
+import com.sickworm.intellij.jugg.ai.skills.JuggSkillsSetupService
 import com.sickworm.intellij.jugg.ai.skills.PythonRuntimeResolver
 import com.sickworm.intellij.jugg.ai.skills.agents.InstallAgents
 import com.sickworm.intellij.jugg.ide.logic.StandaloneBundleInstallService
@@ -220,13 +221,7 @@ class InstallJuggSkillsDialog(
          * "skills" is not created yet.
          */
         internal fun shouldDefaultCheck(client: InstallClient, userHome: File): Boolean {
-            val agentRoot = InstallAgents.resolveAgentInstaller(client)
-                .resolvePrimarySkillRoot(userHome)
-                .parentFile
-            if (agentRoot?.exists() == true) {
-                return true
-            }
-            return JuggSkillInstaller.getInstallDirs(client, userHome).any { it.exists() }
+            return JuggSkillsSetupService.isClientDetected(client, userHome)
         }
 
         fun showAndGetResult(project: Project, projectDir: File): InstallOptions {

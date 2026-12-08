@@ -1,0 +1,304 @@
+package com.sickworm.intellij.jugg.ai.skills
+
+import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.ai.skills.agents.InstallAgents
+import java.io.File
+
+enum class AgentSelectionMode {
+    AUTO,
+    ALL,
+    EXPLICIT,
+}
+
+data class SkillsSetupRequest(
+    val selectionMode: AgentSelectionMode = AgentSelectionMode.AUTO,
+    val explicitClients: Set<InstallClient> = emptySet(),
+    val installHooks: Boolean = true,
+    val disableHookBlock: Boolean = false,
+    val dryRun: Boolean = false,
+    val listOnly: Boolean = false,
+)
+
+data class ClientInspection(
+    val agent: String,
+    val detected: Boolean,
+    val skillInstalled: Boolean,
+    val skillPaths: List<String>,
+    val hookFiles: List<String>,
+)
+
+data class ClientSetupResult(
+    val agent: String,
+    val detected: Boolean,
+    val skillStatus: String,
+    val skillPaths: List<String>,
+    val hookStatus: String,
+    val hookFiles: List<String>,
+    val reasons: List<String>,
+)
+
+data class SkillsSetupReport(
+    val status: String,
+    val message: String,
+    val dryRun: Boolean,
+    val listOnly: Boolean,
+    val hooksEnabled: Boolean,
+    val disableHookBlock: Boolean,
+    val detectedClients: List<String>,
+    val selectedClients: List<String>,
+    val clients: List<ClientInspection>,
+    val results: List<ClientSetupResult>,
+) {
+    val isSuccess: Boolean
+        get() = status == "OK"
+}
+
+/**
+ * Shared orchestration for detecting AI clients and installing Jugg skills and hooks
+ * across both the IDE dialog and the standalone CLI.
+ */
+object JuggSkillsSetupService {
+
+    fun parseClient(raw: String): InstallClient? {
+        val normalized = raw.trim().lowercase()
+        return InstallClient.values().firstOrNull { it.cliName == normalized }
+    }
+
+    /**
+     * A client is considered detected when its home root exists (e.g. ~/.claude, ~/.codex),
+     * even if its skills directory has not been created yet, or when any skill target exists.
+     */
+    fun isClientDetected(
+        client: InstallClient,
+        userHome: File = File(System.getProperty("user.home")),
+    ): Boolean {
+        val agentRoot = InstallAgents.resolveAgentInstaller(client)
+            .resolvePrimarySkillRoot(userHome)
+            .parentFile
+        if (agentRoot?.exists() == true) {
+            return true
+        }
+        return JuggSkillInstaller.getInstallDirs(client, userHome).any { it.exists() }
+    }
+
+    fun detectClients(userHome: File = File(System.getProperty("user.home"))): Set<InstallClient> {
+        return InstallClient.values().filterTo(LinkedHashSet()) { isClientDetected(it, userHome) }
+    }
+
+    fun inspectClients(userHome: File = File(System.getProperty("user.home"))): List<ClientInspection> {
+        return InstallClient.values()
+            .sortedBy { it.cliName }
+            .map { client ->
+                val skillDirs = JuggSkillInstaller.getInstallDirs(client, userHome)
+                val hookFiles = resolveHookFiles(client, userHome)
+                ClientInspection(
+                    agent = client.cliName,
+                    detected = isClientDetected(client, userHome),
+                    skillInstalled = skillDirs.any { File(it, "SKILL.md").isFile },
+                    skillPaths = skillDirs.map { it.path },
+                    hookFiles = hookFiles,
+                )
+            }
+    }
+
+    fun execute(
+        request: SkillsSetupRequest,
+        logger: Logger,
+        userHome: File = File(System.getProperty("user.home")),
+        projectDir: File = File("."),
+        pythonCommandProvider: () -> String = { PythonRuntimeResolver.requireCommand() },
+    ): SkillsSetupReport {
+        val inspections = inspectClients(userHome)
+        val inspectionByAgent = inspections.associateBy { it.agent }
+        val detectedAgents = inspections.filter { it.detected }.map { it.agent }
+
+        if (request.listOnly) {
+            val summary = if (detectedAgents.isEmpty()) {
+                "No supported AI agent directories detected under ${userHome.path}."
+            } else {
+                "Detected AI agents: ${detectedAgents.joinToString(", ")}."
+            }
+            return SkillsSetupReport(
+                status = "OK",
+                message = summary,
+                dryRun = request.dryRun,
+                listOnly = true,
+                hooksEnabled = request.installHooks,
+                disableHookBlock = request.disableHookBlock,
+                detectedClients = detectedAgents,
+                selectedClients = emptyList(),
+                clients = inspections,
+                results = emptyList(),
+            )
+        }
+
+        val selectedClients: List<InstallClient> = when (request.selectionMode) {
+            AgentSelectionMode.AUTO -> InstallClient.values().filter { isClientDetected(it, userHome) }
+            AgentSelectionMode.ALL -> InstallClient.values().toList()
+            AgentSelectionMode.EXPLICIT -> request.explicitClients.toList()
+        }.sortedBy { it.cliName }
+
+        val selectedAgents = selectedClients.map { it.cliName }
+        if (selectedClients.isEmpty()) {
+            val available = InstallClient.values().map { it.cliName }.sorted().joinToString("|")
+            return SkillsSetupReport(
+                status = "ERROR",
+                message = "No supported AI agent directories detected under ${userHome.path}. " +
+                    "Specify target agents explicitly with --agents <$available|all>.",
+                dryRun = request.dryRun,
+                listOnly = false,
+                hooksEnabled = request.installHooks,
+                disableHookBlock = request.disableHookBlock,
+                detectedClients = detectedAgents,
+                selectedClients = emptyList(),
+                clients = inspections,
+                results = emptyList(),
+            )
+        }
+
+        if (request.dryRun) {
+            val plannedResults = selectedClients.map { client ->
+                val inspection = inspectionByAgent.getValue(client.cliName)
+                ClientSetupResult(
+                    agent = client.cliName,
+                    detected = inspection.detected,
+                    skillStatus = "planned",
+                    skillPaths = inspection.skillPaths,
+                    hookStatus = if (request.installHooks) "planned" else "skipped",
+                    hookFiles = if (request.installHooks) inspection.hookFiles else emptyList(),
+                    reasons = emptyList(),
+                )
+            }
+            return SkillsSetupReport(
+                status = "OK",
+                message = "Dry run: planned installation for ${selectedAgents.joinToString(", ")}.",
+                dryRun = true,
+                listOnly = false,
+                hooksEnabled = request.installHooks,
+                disableHookBlock = request.disableHookBlock,
+                detectedClients = detectedAgents,
+                selectedClients = selectedAgents,
+                clients = inspections,
+                results = plannedResults,
+            )
+        }
+
+        val skillSummary = JuggSkillInstaller.install(projectDir, selectedClients.toSet(), logger, userHome)
+        val skillResultByAgent = skillSummary.results.associateBy { it.agent }
+
+        var globalHookError: String? = null
+        val hookSummary: HookInstallSummary = if (request.installHooks) {
+            runCatching {
+                val pythonCommand = pythonCommandProvider()
+                JuggSkillInstaller.installHooks(logger, userHome).getOrThrow()
+                JuggSkillInstaller.setHookBlockDisabled(request.disableHookBlock, logger, userHome).getOrThrow()
+                JuggHookInstaller.installForClients(
+                    clients = selectedClients.toSet(),
+                    userHome = userHome,
+                    logger = logger,
+                    pythonCommand = pythonCommand,
+                )
+            }.getOrElse { error ->
+                val reason = error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
+                globalHookError = "HOOKS:$reason"
+                logger.warn("[Install Jugg Skills] hook installation failed: $reason", error)
+                HookInstallSummary(emptyList())
+            }
+        } else {
+            if (request.disableHookBlock) {
+                JuggSkillInstaller.setHookBlockDisabled(true, logger, userHome)
+                    .onFailure { error ->
+                        val reason = error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
+                        globalHookError = "HOOK_BLOCK:$reason"
+                        logger.warn("[Install Jugg Skills] failed to update DISABLE_BLOCK: $reason", error)
+                    }
+            }
+            HookInstallSummary(emptyList())
+        }
+
+        val hookPathToAgent = selectedClients
+            .flatMap { client ->
+                resolveHookFiles(client, userHome).map { path -> path to client.cliName }
+            }
+            .toMap()
+        val hookResultsByAgent = hookSummary.results.groupBy { hookPathToAgent[it.path] }
+
+        val clientResults = selectedClients.map { client ->
+            val agentName = client.cliName
+            val skillResult = skillResultByAgent[agentName]
+            val skillStatus = skillResult?.skillStatus ?: "fail"
+            val reasons = mutableListOf<String>()
+            if (skillResult != null) {
+                reasons.addAll(skillResult.reasons)
+            }
+
+            val actualHookFiles = resolveHookFiles(client, userHome)
+            val agentHookResults = hookResultsByAgent[agentName].orEmpty()
+            val hookStatus = when {
+                !request.installHooks -> "skipped"
+                globalHookError != null -> {
+                    reasons.add(globalHookError!!)
+                    "fail"
+                }
+                agentHookResults.isEmpty() -> "ok"
+                agentHookResults.all { it.status == "ok" } -> "ok"
+                else -> {
+                    agentHookResults
+                        .filter { it.status != "ok" }
+                        .mapNotNull { it.reason }
+                        .forEach { reasons.add("HOOK:$it") }
+                    "fail"
+                }
+            }
+
+            ClientSetupResult(
+                agent = agentName,
+                detected = inspectionByAgent[agentName]?.detected == true,
+                skillStatus = skillStatus,
+                skillPaths = JuggSkillInstaller.getInstallDirs(client, userHome).map { it.path },
+                hookStatus = hookStatus,
+                hookFiles = if (request.installHooks) {
+                    agentHookResults.map { it.path }.ifEmpty { actualHookFiles }
+                } else {
+                    emptyList()
+                },
+                reasons = reasons.distinct(),
+            )
+        }
+
+        val allOk = globalHookError == null && clientResults.all {
+            it.skillStatus == "ok" && (it.hookStatus == "ok" || it.hookStatus == "skipped")
+        }
+        val status = if (allOk) "OK" else "ERROR"
+        val message = if (allOk) {
+            val scope = if (request.installHooks) "skills and hooks" else "skills"
+            "Installed Jugg $scope for: ${selectedAgents.joinToString(", ")}."
+        } else {
+            val failedAgents = clientResults
+                .filter { it.skillStatus != "ok" || (it.hookStatus != "ok" && it.hookStatus != "skipped") }
+                .map { it.agent }
+            val detail = globalHookError?.let { " ($it)" } ?: ""
+            "Install completed with issues for: ${failedAgents.joinToString(", ")}$detail."
+        }
+
+        return SkillsSetupReport(
+            status = status,
+            message = message,
+            dryRun = false,
+            listOnly = false,
+            hooksEnabled = request.installHooks,
+            disableHookBlock = request.disableHookBlock,
+            detectedClients = detectedAgents,
+            selectedClients = selectedAgents,
+            clients = inspectClients(userHome),
+            results = clientResults,
+        )
+    }
+
+    private fun resolveHookFiles(client: InstallClient, userHome: File): List<String> {
+        return InstallAgents.resolveAgentInstaller(client)
+            .resolveHookTargets(userHome)
+            .map { it.settingsFile.path }
+            .distinct()
+    }
+}
