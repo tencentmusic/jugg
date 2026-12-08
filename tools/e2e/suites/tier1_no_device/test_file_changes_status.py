@@ -22,7 +22,13 @@ from tools.e2e.harness import (
 )
 
 NO_DEVICE_SERIAL = "nonexistent-e2e-serial-000"
+ABC_JAVA_REL = "app/src/main/java/com/example/myapplication/ABC.java"
+ABC_JAVA_DEX_REL = "build/jugg/build/staging/classes/com/example/myapplication/ABC.dex"
 MAIN_ACTIVITY_REL = "app/src/main/java/com/example/myapplication/MainActivity.kt"
+MAIN_ACTIVITY2_REL = "app/src/main/java/com/example/myapplication/MainActivity2.java"
+MAIN_ACTIVITY2_DEX_REL = (
+    "build/jugg/build/staging/classes/com/example/myapplication/MainActivity2.dex"
+)
 E2E_KOTLIN_PROBE_REL = "app/src/main/java/com/sickworm/jugg/demo/testcase/e2e/E2eKotlinProbe.kt"
 E2E_KOTLIN_PROBE_DEX_REL = (
     "build/jugg/build/staging/classes/com/sickworm/jugg/demo/testcase/e2e/E2eKotlinProbe.dex"
@@ -351,6 +357,241 @@ class TestFileChangesAndStatus(E2eTestCase):
         finally:
             self.workspace.restore_sources()
             self.worker.stop(timeout=30)
+
+    def test_06_head_advance_discards_restored_pending_source_without_compiling(self) -> None:
+        """Verify advancing HEAD to a revision matching baseline discards stale pending edits without compiling."""
+        original_head = _run_git(self.workspace.project_dir, "rev-parse", "HEAD").stdout.strip()
+        target = _real_path(str(self.workspace.path(MAIN_ACTIVITY2_REL)))
+        original_text = self.workspace.read_text(MAIN_ACTIVITY2_REL)
+        staged_dex = self.workspace.path(MAIN_ACTIVITY2_DEX_REL)
+        try:
+            init_status = self.client.status(
+                refresh_changes=True,
+                env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL},
+                timeout=120,
+            )
+            self.assert_cli_ok(init_status, "initial status before HEAD advance test")
+            self.assertIs(init_status.data.get("hasBeenFullCompiled"), True)
+            if staged_dex.exists():
+                staged_dex.unlink()
+
+            # Mutate MainActivity2.java and confirm WatchService records it as pending.
+            self.workspace.write_text(
+                MAIN_ACTIVITY2_REL,
+                original_text + "\n// Pending edit before switching revision.\n",
+            )
+            detected = self._poll_status_for_file(
+                MAIN_ACTIVITY2_REL,
+                expected_present=True,
+                refresh_changes=False,
+                timeout_s=15.0,
+            )
+            self.assertIn(
+                target,
+                _status_real_paths(detected),
+                f"Expected pending MainActivity2.java before committing: {detected.json_data}",
+            )
+
+            # Commit the pending edit, then restore original content and commit again so HEAD moves
+            # to a revision whose file content matches the baseline.
+            _run_git(self.workspace.project_dir, "add", MAIN_ACTIVITY2_REL)
+            _run_git(self.workspace.project_dir, "commit", "-q", "-m", "commit pending source edit")
+            self.workspace.write_text(MAIN_ACTIVITY2_REL, original_text)
+            _run_git(self.workspace.project_dir, "add", MAIN_ACTIVITY2_REL)
+            _run_git(
+                self.workspace.project_dir,
+                "commit",
+                "-q",
+                "-m",
+                "switch to revision with restored source",
+            )
+
+            compile_res = self.client.compile(
+                env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL},
+                timeout=180,
+            )
+            self.assert_cli_ok(compile_res, "compile after HEAD advance to restored content")
+            self.assertIs(compile_res.is_compile_success, True)
+            self.assertNotIn("Gradle build completed", compile_res.message)
+            self.assertIn(
+                "No pending file changes.",
+                compile_res.message,
+                f"Expected stale pending file to be discarded without compiling: {compile_res.json_data}",
+            )
+            self.assertNotIn(
+                "MainActivity2.java",
+                compile_res.message,
+                f"Restored MainActivity2.java must not be compiled: {compile_res.json_data}",
+            )
+            self.assertFalse(
+                staged_dex.exists(),
+                f"Expected no staged DEX for discarded restored source: {staged_dex}",
+            )
+        finally:
+            _run_git(self.workspace.project_dir, "reset", "--hard", original_head)
+            self.workspace.restore_sources()
+            self.worker.stop(timeout=30)
+
+    def test_07_recovery_from_version1_compile_context_with_git(self) -> None:
+        """Verify restarting against a schema-v1 module_builds.json recovers baseline and compiles incrementally."""
+        module_builds_path = (
+            self.workspace.project_dir
+            / "build"
+            / "jugg"
+            / "database"
+            / "compile_context.db"
+            / "module_builds.json"
+        )
+        self.assertTrue(module_builds_path.is_file(), f"Missing {module_builds_path}")
+        original_bytes = module_builds_path.read_bytes()
+        marker = "kotlin_v1_schema_recovery_ok"
+        try:
+            stop_res = self.worker.stop(timeout=30)
+            self.assertEqual(stop_res.returncode, 0, f"stop before v1 rewrite failed: {stop_res.stderr}")
+            self.assertEqual(self.worker.list_active_lease_pids(), [])
+
+            root = json.loads(original_bytes.decode("utf-8"))
+            root["version"] = 1
+            for module_info in root.get("modulePathInfos", {}).values():
+                if isinstance(module_info, dict):
+                    module_info.pop("buildDirRelativePath", None)
+            module_builds_path.write_text(json.dumps(root), encoding="utf-8")
+
+            recovered = self.client.status(
+                refresh_changes=True,
+                env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL},
+                timeout=120,
+            )
+            self.assert_cli_ok(recovered, "status after schema-v1 recovery")
+            self.assertIs(
+                recovered.data.get("hasBeenFullCompiled"),
+                True,
+                f"Expected schema-v1 compile context to recover hasBeenFullCompiled=True: {recovered.json_data}",
+            )
+            self.assertIs(recovered.data.get("needFallback"), False)
+
+            # ABC.java has no cross-module dependency on relocated library1/buildDir, so it compiles
+            # incrementally even when schema-v1 falls back to default <module>/build paths.
+            self.workspace.replace_text(
+                ABC_JAVA_REL,
+                'System.out.println("haha7");',
+                f'System.out.println("{marker}");',
+            )
+            self.assert_cli_ok(
+                self.client.status(refresh_changes=True, timeout=60),
+                "status refresh after v1 recovery edit",
+            )
+            compile_res = self.client.compile(
+                env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL},
+                timeout=180,
+            )
+            self.assert_cli_ok(compile_res, "incremental compile after schema-v1 recovery")
+            self.assertIs(compile_res.is_compile_success, True)
+            self.assertNotIn("Gradle build completed", compile_res.message)
+            self.assertIn("ABC.java", compile_res.message)
+            abc_dex = self.workspace.path(ABC_JAVA_DEX_REL)
+            self.assertTrue(abc_dex.is_file(), f"Missing staged DEX after v1 recovery: {abc_dex}")
+            self.assertIn(marker.encode("utf-8"), abc_dex.read_bytes())
+        finally:
+            self.workspace.restore_sources()
+            self.worker.stop(timeout=30)
+            module_builds_path.write_bytes(original_bytes)
+
+
+class TestNoCommitGitHistoryUnrecoverableE2e(E2eTestCase):
+    """Verify a repo with git init but no commits cannot recover history across a daemon restart."""
+
+    def test_no_commit_git_history_is_unrecoverable_across_restart(self) -> None:
+        ws = self.create_demo_workspace(init_git=False)
+        self.assertFalse((ws.project_dir / ".git").exists())
+        _run_git(ws.project_dir, "init", "-q")
+        self.assertTrue((ws.project_dir / ".git").is_dir())
+
+        worker = self.create_worker(name="no_commit_git")
+        client = self.create_client(worker, project_dir=ws.project_dir)
+
+        pre = client.status(
+            refresh_changes=True,
+            env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL},
+            timeout=120,
+        )
+        self.assert_cli_ok(pre, "pre-baseline status in no-commit git repo")
+        self.assertIs(pre.data.get("hasBeenFullCompiled"), False)
+        self.assertIs(pre.data.get("needFallback"), True)
+
+        baseline = client.gradle_build(
+            serial=NO_DEVICE_SERIAL,
+            env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL},
+            timeout=600,
+        )
+        self.assertIs(
+            baseline.is_compile_success,
+            True,
+            f"Expected gradle-build compile success in no-commit git repo: {baseline.json_data}",
+        )
+
+        # Within the same live daemon process, incremental compile is ready (needFallback=False)
+        # even though persisted Git recovery info is unavailable (hasBeenFullCompiled=False).
+        live = client.status(
+            refresh_changes=True,
+            env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL},
+            timeout=60,
+        )
+        self.assert_cli_ok(live, "post-baseline live status in no-commit git repo")
+        self.assertIs(
+            live.data.get("needFallback"),
+            False,
+            f"Expected live daemon to be ready for incremental compile: {live.json_data}",
+        )
+        self.assertIs(
+            live.data.get("hasBeenFullCompiled"),
+            False,
+            f"Expected no persisted Git recovery history without commit: {live.json_data}",
+        )
+
+        # Confirm live incremental compile works before restart (WatchService detects edits).
+        abc_real = _real_path(str(ws.path(ABC_JAVA_REL)))
+        ws.replace_text(
+            ABC_JAVA_REL,
+            'System.out.println("haha7");',
+            'System.out.println("haha7_no_commit_live");',
+        )
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            poll = client.status(refresh_changes=False, timeout=30)
+            if poll.ok and abc_real in _status_real_paths(poll):
+                break
+            time.sleep(0.3)
+        live_compile = client.compile(
+            env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL},
+            timeout=180,
+        )
+        self.assert_cli_ok(live_compile, "live incremental compile in no-commit git repo")
+        self.assertIs(live_compile.is_compile_success, True)
+        self.assertNotIn("Gradle build completed", live_compile.message)
+        self.assertIn("ABC.java", live_compile.message)
+
+        # After daemon restart, lack of a Git HEAD commit makes persisted history unrecoverable.
+        stop_res = worker.stop(timeout=30)
+        self.assertEqual(stop_res.returncode, 0, f"stop failed: {stop_res.stderr}")
+        self.assertEqual(worker.list_active_lease_pids(), [])
+
+        after_restart = client.status(
+            refresh_changes=True,
+            env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL},
+            timeout=120,
+        )
+        self.assert_cli_ok(after_restart, "post-restart status in no-commit git repo")
+        self.assertIs(
+            after_restart.data.get("hasBeenFullCompiled"),
+            False,
+            f"Expected unrecoverable baseline without Git commit after restart: {after_restart.json_data}",
+        )
+        self.assertIs(
+            after_restart.data.get("needFallback"),
+            True,
+            f"Expected needFallback=True without Git commit after restart: {after_restart.json_data}",
+        )
 
 
 class TestDetachedHeadWorktreeE2e(E2eTestCase):

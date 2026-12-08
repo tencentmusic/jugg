@@ -496,6 +496,26 @@ class TestCompileAndCli(E2eTestCase):
                 isinstance(detail, str) and len(detail.strip()) > 0,
                 f"Expected non-empty diagnostic detail on syntax failure: {failed.json_data}",
             )
+
+            # Calling Git refresh (`status --refresh-changes`) while the broken file is unchanged
+            # must preserve failed-compile tracking instead of dropping it or reporting no-op.
+            refreshed = self.client.status(refresh_changes=True, timeout=60)
+            self.assert_cli_ok(refreshed, "status refresh after failed syntax compile")
+            retry_failed = self.client.compile(timeout=180)
+            self.assertFalse(
+                retry_failed.ok,
+                f"Expected retry compile after Git refresh to keep failing: {retry_failed.json_data}",
+            )
+            self.assertIs(
+                retry_failed.is_compile_success,
+                False,
+                f"Expected isCompileSuccess=False on unfixed retry: {retry_failed.json_data}",
+            )
+            self.assertNotIn(
+                "No pending file changes",
+                retry_failed.message,
+                f"Git refresh must not drop failed compile state into no-op: {retry_failed.json_data}",
+            )
         finally:
             self.workspace.restore_sources()
 
