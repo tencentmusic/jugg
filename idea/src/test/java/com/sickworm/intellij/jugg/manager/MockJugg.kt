@@ -21,13 +21,10 @@ import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
 import com.sickworm.intellij.jugg.deploy.IDeviceAdb
 import com.sickworm.intellij.jugg.deploy.IHostDeployStateResolver
-import com.sickworm.intellij.jugg.deploy.JuggDeployState
 import com.sickworm.intellij.jugg.deploy.JuggRunningTaskStatusManager
 import com.sickworm.intellij.jugg.deploy.cache.JuggDeploymentCacheStore
 import com.sickworm.intellij.jugg.deploy.IdeaDeviceAdb
-import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.deploy.run.AsDeployerCompat
-import com.sickworm.intellij.jugg.deploy.run.DeployOptions
 import com.sickworm.intellij.jugg.deploy.run.IdeDeployState
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployerHelper
 import com.sickworm.intellij.jugg.deploy.run.JuggDeploymentService
@@ -37,7 +34,6 @@ import com.sickworm.intellij.jugg.ide.JuggRunConfigurationOptions
 import com.sickworm.intellij.jugg.ide.logic.toCompileOptions
 import com.sickworm.intellij.jugg.logger.JuggLogger
 import com.sickworm.intellij.jugg.mock.AdbDeviceHelper
-import com.sickworm.intellij.jugg.mock.AssembleAndroidProjectOnce
 import com.sickworm.intellij.jugg.mock.JuggMockProject
 import com.sickworm.intellij.jugg.mock.MockAndroidProfilerDownloader
 import com.sickworm.intellij.jugg.mock.MockFileChangesDetector
@@ -74,8 +70,6 @@ class MockJugg(
     val projectDir: File = projectInfo.projectRoot,
     private val compileCommand: String = "./gradlew :app:assembleDebug",
     private val isIdeSynced: Boolean = false,
-    private val outputApkName: String = projectInfo.apkPath,
-    private val baselineCompileCommand: List<String>? = null,
 ) {
 
     lateinit var project: JuggMockProject
@@ -139,9 +133,6 @@ class MockJugg(
 
     init {
         adbDeviceHelper.init()
-        baselineCompileCommand?.let {
-            AssembleAndroidProjectOnce.ensure(compileCommand = it, forceAssemble = true)
-        }
         renewComponents()
         renewManager()
         juggManager.updateDeployState()
@@ -199,112 +190,8 @@ class MockJugg(
         return arch
     }
 
-    /**
-     * Deploy changes to device connected by adb.
-     */
-    fun deploy() {
-        deploy(null, enableAndroidTest = false)
-    }
-
-    fun deployAndroidTest(spec: AndroidTestRunSpec) {
-        deploy(spec, enableAndroidTest = true)
-    }
-
-    fun deployAppWithAndroidTestEnabled() {
-        deploy(null, enableAndroidTest = true)
-    }
-
-    /**
-     * Deploy the currently compiled incremental artifacts, then run an androidTest spec.
-     */
-    fun deployCompiledAndroidTest(spec: AndroidTestRunSpec) {
-        val devices = deployTargetManager.getSelectedDevices()
-        assertEquals(1, devices.size, "androidTest deploy expects exactly one device")
-        val result = juggDeployerHelper.deploy(
-            DeployOptions(
-                device = devices.first(),
-                isLastDevice = true,
-                androidTestRunSpec = spec,
-            )
-        )
-        assertTrue(result.isSuccess, result.failedReason ?: "androidTest incremental deploy failed")
-        juggManager.updateDeployState()
-    }
-
-    /** Deploy the currently compiled app artifacts without starting another compile round. */
-    fun deployCompiledApp() {
-        val devices = deployTargetManager.getSelectedDevices()
-        assertEquals(1, devices.size, "app deploy expects exactly one device")
-        deployHistoryManager.beforeIncrementalCompile(deployFileManager.getUndeployedFiles())
-        val result = juggDeployerHelper.deploy(DeployOptions(device = devices.first(), isLastDevice = true))
-        assertTrue(result.isSuccess, result.failedReason ?: "app incremental deploy failed")
-        waitingLaunchAppAndCheck()
-        juggManager.updateDeployState()
-    }
-
-    private fun deploy(androidTestRunSpec: AndroidTestRunSpec?, enableAndroidTest: Boolean) {
-        // In this state, Jugg will wait app launched, so we need to update state asynchronously
-        val shouldUpdateStateAsync = deployStateManager.deployState.state == JuggDeployState.State.READY_INCREMENTAL_COMPILE
-        if (shouldUpdateStateAsync) {
-            Thread {
-                adbDeviceHelper.waitingForDeviceOfLaunchedApp(projectInfo.packageName)
-                juggManager.updateDeployState()
-            }.start()
-        }
-
-        juggManager.runTask(createRunOptions(enableAndroidTest), null, null, androidTestRunSpec)
-        if (androidTestRunSpec == null) {
-            waitingLaunchAppAndCheck()
-        }
-        juggManager.updateDeployState()
-    }
-
-    /** Cached device-to-host clock offset in seconds (deviceTime - hostTime). */
-    private val deviceTimeOffset: Long by lazy {
-        try {
-            val process = ProcessBuilder(adbCommand("shell", "date", "+%s")).start()
-            val deviceTime = String(process.inputStream.readBytes()).trim().toLong()
-            process.waitFor()
-            deviceTime - System.currentTimeMillis() / 1000
-        } catch (_: Exception) {
-            0L
-        }
-    }
-
-    fun readLogcatSince(timestamp: Long, vararg filters: String): String {
-        val correctedTimestamp = timestamp + deviceTimeOffset
-        val filterArgs = filters.flatMap { listOf("-s", it) }.toTypedArray()
-        val process = ProcessBuilder(adbCommand(
-            "logcat", "-d", "-v", "epoch", "-T", correctedTimestamp.toString(), *filterArgs,
-        )).start()
-        val output = String(process.inputStream.readBytes())
-        val error = String(process.errorStream.readBytes())
-        process.waitFor()
-        return output + error
-    }
-
-    fun adbCommand(vararg arguments: String): List<String> {
-        val serial = adbDeviceHelper.getSelectedDeviceList().singleOrNull()?.serialNumber
-        return buildList {
-            add("adb")
-            if (serial != null) {
-                add("-s")
-                add(serial)
-            }
-            addAll(arguments)
-        }
-    }
-
     fun readLatestProjectLog(): String {
         return File(pathManager.logDir, "compile_latest.log").takeIf { it.exists() }?.readText().orEmpty()
-    }
-
-    fun readProjectLogsSince(timestamp: Long): String {
-        return pathManager.logDir.listFiles().orEmpty()
-            .filter { it.name.startsWith("compile_") && !it.name.startsWith("compile_latest") }
-            .filter { it.lastModified() >= timestamp }
-            .sortedBy { it.lastModified() }
-            .joinToString("\n") { it.readText() }
     }
 
     /**
@@ -315,7 +202,7 @@ class MockJugg(
         renewManager()
         juggManager.initIncrementalCompileAfterFullBuild(
             System.currentTimeMillis(),
-            createRunOptions(enableAndroidTest = false).toCompileOptions(pathManager),
+            createRunOptions().toCompileOptions(pathManager),
         )
         juggManager.updateDeployState()
     }
@@ -346,11 +233,10 @@ class MockJugg(
         juggManager.compileChanges()
     }
 
-    private fun createRunOptions(enableAndroidTest: Boolean): JuggRunConfigurationOptions {
+    private fun createRunOptions(): JuggRunConfigurationOptions {
         return JuggRunConfigurationOptions().also {
             it.compileCommand = compileCommand
-            it.outputApkName = outputApkName
-            it.enableAndroidTest = enableAndroidTest
+            it.outputApkName = projectInfo.apkPath
         }
     }
 
