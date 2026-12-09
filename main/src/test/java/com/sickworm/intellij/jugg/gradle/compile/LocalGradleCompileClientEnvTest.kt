@@ -40,4 +40,37 @@ class LocalGradleCompileClientEnvTest {
             PlatformApi.impl = originalPlatformApi
         }
     }
+
+    @Test
+    fun `build compile env preserves shell tool homes and falls back to host java home when unset`() {
+        val logger = TestGlobal.logger
+        val originalPlatformApi = PlatformApi.impl
+        val platformApi = mock<IPlatformApi>()
+        val project = mock<Project>()
+        whenever(platformApi.getGradleJdkPath(project, logger)).thenReturn(null)
+        whenever(platformApi.getAndroidHomePath(logger)).thenReturn(null)
+
+        try {
+            PlatformApi.impl = platformApi
+
+            whenever(platformApi.getEnvironmentVariables(logger)).thenReturn(linkedMapOf(
+                "PATH" to "/shell/bin",
+                "JAVA_HOME" to "/shell/jdk",
+                "ANDROID_HOME" to "/shell/android-sdk",
+            ))
+            val withShellEnv = LocalGradleCompileClient.buildCompileEnv(project, logger)
+                .associate { entry -> entry.substringBefore('=') to entry.substringAfter('=') }
+            assertEquals("/shell/jdk", withShellEnv["JAVA_HOME"])
+            assertEquals("/shell/android-sdk", withShellEnv["ANDROID_HOME"])
+
+            whenever(platformApi.getEnvironmentVariables(logger)).thenReturn(linkedMapOf(
+                "PATH" to "/shell/bin",
+            ))
+            val withoutJavaHome = LocalGradleCompileClient.buildCompileEnv(project, logger)
+                .associate { entry -> entry.substringBefore('=') to entry.substringAfter('=') }
+            assertEquals(System.getProperty("java.home"), withoutJavaHome["JAVA_HOME"])
+        } finally {
+            PlatformApi.impl = originalPlatformApi
+        }
+    }
 }

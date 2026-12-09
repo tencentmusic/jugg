@@ -13,7 +13,6 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argThat
-import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import java.io.File
@@ -103,10 +102,6 @@ class DexTest {
         )
 
         assertTrue(stagingDir.listFilesRecursively().any { it.extension == "dex" })
-        verify(logger).warn(
-            argThat<String> { contains("use bundled R8 instead") },
-            isNull(),
-        )
         verify(logger).debug(
             argThat<String> { contains("use bundled R8 instead") },
             any<Throwable>(),

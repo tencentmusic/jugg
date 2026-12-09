@@ -172,4 +172,27 @@ class CmdExecutorProcessTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun `empty env list inherits parent environment instead of clearing it`() {
+        val (envKey, expectedValue) = System.getenv().entries
+            .firstOrNull { (key, value) -> key.matches(Regex("[A-Za-z_][A-Za-z0-9_]*")) && value.isNotEmpty() }
+            ?: error("Expected at least one non-empty parent environment variable")
+        val commandText = if (com.sickworm.intellij.jugg.compiler.isWindows) {
+            "echo %$envKey%"
+        } else {
+            "printf '%s\\n' \"\$$envKey\""
+        }
+        val output = mutableListOf<String>()
+        val result = CmdExecutor(Mockito.mock(Logger::class.java)).invoke(
+            SimpleSshCommand(commandText),
+            envArray = emptyList(),
+            outputCollector = output,
+        )
+        assertEquals(0, result)
+        assertTrue(
+            "Expected inherited $envKey=$expectedValue in output: $output",
+            output.any { it.trim() == expectedValue },
+        )
+    }
 }

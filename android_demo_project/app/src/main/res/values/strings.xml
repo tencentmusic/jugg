@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">My Application</string>
+    <string name="e2e_probe_label">E2E Probe</string>
+    <string name="e2e_probe_string">string_v1</string>
 </resources>

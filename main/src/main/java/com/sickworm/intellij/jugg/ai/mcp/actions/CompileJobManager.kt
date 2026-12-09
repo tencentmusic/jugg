@@ -6,9 +6,7 @@ import com.sickworm.intellij.jugg.compiler.ui.RunResult
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
 import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
-import com.sickworm.intellij.jugg.logger.JuggLogger
-import com.sickworm.intellij.jugg.project.JuggPathManager
-import java.io.File
+import com.sickworm.intellij.jugg.ai.mcp.util.LastDeployTimestampRegistry
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -39,13 +37,15 @@ object CompileJobManager {
     fun triggerForceGradleCompile(
         runtime: IMcpRuntime,
         waitAppReadyAfterSuccess: Boolean = false,
+        targetDeviceSerial: String? = null,
     ): CompileJobTriggerResult {
         return trigger(
             executionType = runtime.forceGradleCompileHelper.resolveExecutionType(),
-            logPath = compileLogPath(runtime),
+            logPath = runtime.compileLatestLogPath,
             runTask = {
-                val result: GradleCompileExecutionResult = runtime.forceGradleCompileHelper.executeGradleCompileBlocking(
+                val result: GradleCompileExecutionResult = runtime.forceGradleCompileHelper.executeGradleCompileBlockingForDevice(
                     autoConfirm = true,
+                    targetDeviceSerial = targetDeviceSerial,
                 )
                 val status = resolveGradleBuildStatus(result)
                 val initialResult = CompileJobExecutionResult(
@@ -55,8 +55,8 @@ object CompileJobManager {
                     isDeploySuccess = result.isDeploySuccess,
                     detail = result.detail,
                 )
-                if (runtime.deployTargetManager.hasDevice && waitAppReadyAfterSuccess) {
-                    waitAppReadyIfSuccess(runtime, "gradle-build", initialResult)
+                if (waitAppReadyAfterSuccess) {
+                    waitAppReadyIfSuccess(runtime, "gradle-build", initialResult, targetDeviceSerial)
                 } else {
                     initialResult
                 }
@@ -67,22 +67,28 @@ object CompileJobManager {
     fun triggerJuggCompile(
         runtime: IMcpRuntime,
         isSkipDeploy: Boolean,
-        successToolName: String?,
+        successMessageProvider: (RunResult) -> String?,
         isAlwaysRestartApp: Boolean = false,
         androidTestRunSpec: AndroidTestRunSpec? = null,
         buildTargetOverride: BuildTarget? = null,
         waitAppReadyAfterSuccess: Boolean = false,
+        targetDeviceSerial: String? = null,
+        isCleanReinstall: Boolean = false,
     ): CompileJobTriggerResult {
         return trigger(
             executionType = runtime.forceGradleCompileHelper.resolveExecutionType(),
-            logPath = compileLogPath(runtime),
+            logPath = runtime.compileLatestLogPath,
             runTask = {
-                val runResponse = runtime.juggConfigurationRunner.runFirstConfigurationWithSpec(
+                val runner = runtime.juggConfigurationRunner
+                val runResponse = if (isCleanReinstall) {
+                    runner.runCleanReinstall(targetDeviceSerial)
+                } else runner.runFirstConfigurationWithSpec(
                     isRpcMode = true,
                     isSkipDeploy = isSkipDeploy,
                     isAlwaysRestartApp = isAlwaysRestartApp,
                     androidTestRunSpec = androidTestRunSpec,
                     buildTargetOverride = buildTargetOverride,
+                    targetDeviceSerial = targetDeviceSerial,
                 )
                 val runResult = runResponse.runResult
                 val compileOk = runResult?.isCompileSuccess
@@ -109,9 +115,7 @@ object CompileJobManager {
                 }
                 val finalStatus = resolveRunResultStatus(runResult, isSkipDeploy)
                 val finalMessage = if (finalStatus == "success") {
-                    successToolName?.let {
-                        CompileAndDeployMcpToolAction.buildSuccessMessage(it, runtime.project.basePath, runResult)
-                    } ?: "Jugg compile finished successfully."
+                    successMessageProvider(runResult) ?: "Jugg compile finished successfully."
                 } else {
                     "Jugg compile finished with status=$finalStatus."
                 }
@@ -124,11 +128,15 @@ object CompileJobManager {
                     detail = runResponse.detail,
                 )
                 // Skip app-ready check when deployment was intentionally skipped or the caller owns readiness validation.
-                if (isSkipDeploy || !waitAppReadyAfterSuccess) {
+                val result = if (isSkipDeploy || !waitAppReadyAfterSuccess) {
                     initialResult
                 } else {
-                    waitAppReadyIfSuccess(runtime, "deploy", initialResult)
+                    waitAppReadyIfSuccess(runtime, "deploy", initialResult, targetDeviceSerial)
                 }
+                if (!isSkipDeploy && result.status == "success") {
+                    recordDeployTimestamp(runtime, targetDeviceSerial)
+                }
+                result
             },
         )
     }
@@ -160,12 +168,6 @@ object CompileJobManager {
     internal fun resetForTest() {
         jobs.clear()
         softTimeoutMillisOverrideForTest = null
-    }
-
-    internal fun compileLogPath(runtime: IMcpRuntime): String {
-        JuggLogger.getLogDir(runtime.project)?.let { return File(it, "compile_latest.log").absolutePath }
-        val projectDir = File(checkNotNull(runtime.project.basePath) { "MCP project base path is unavailable" })
-        return File(JuggPathManager(projectDir).logDir, "compile_latest.log").absolutePath
     }
 
     private fun trigger(
@@ -304,11 +306,12 @@ object CompileJobManager {
         runtime: IMcpRuntime,
         toolName: String,
         result: CompileJobExecutionResult,
+        targetDeviceSerial: String?,
     ): CompileJobExecutionResult {
         if (result.status != "success") {
             return result
         }
-        val waitResult = McpAppReadyGuard.waitAfterMutating(runtime, toolName)
+        val waitResult = McpAppReadyGuard.waitAfterMutating(runtime, toolName, targetDeviceSerial)
         if (waitResult.isReady) {
             return result
         }
@@ -317,6 +320,26 @@ object CompileJobManager {
             message = waitResult.reason ?: "$toolName finished but app is not ready.",
             isDeploySuccess = false,
         )
+    }
+
+    private fun recordDeployTimestamp(runtime: IMcpRuntime, targetDeviceSerial: String?) {
+        val projectDir = runtime.projectDir
+        if (projectDir.isBlank()) {
+            return
+        }
+        val normalizedSerial = targetDeviceSerial?.trim()?.takeIf { it.isNotEmpty() }
+        LastDeployTimestampRegistry.INSTANCE.recordNow(projectDir, normalizedSerial)
+        if (normalizedSerial == null) {
+            // Update resolved per-device baselines too so wait-logs does not hit stale device-scoped entries.
+            runCatching { runtime.deployTargetManager.getTargetDevices(null) }
+                .getOrDefault(emptyList())
+                .forEach { device ->
+                    val serial: String? = device.serialNumber
+                    if (!serial.isNullOrBlank()) {
+                        LastDeployTimestampRegistry.INSTANCE.recordNow(projectDir, serial)
+                    }
+                }
+        }
     }
 
     fun buildPollSuggestionData(): Map<String, Any> {

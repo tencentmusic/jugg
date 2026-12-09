@@ -6,15 +6,21 @@ import com.sickworm.intellij.jugg.ai.skills.InstallClient
 import com.sickworm.intellij.jugg.ai.skills.InstallOptions
 import com.sickworm.intellij.jugg.ai.skills.JuggHookInstaller
 import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.mock.isolateJuggTestStorage
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.mockito.Mockito.mock
 import java.io.File
 import java.nio.file.Files
 
 class JuggHookInstallerTest {
+
+    @get:Rule
+    val storage = isolateJuggTestStorage("cc-switch")
 
     private val logger = mock(Logger::class.java)
     private val pythonCommand = "python3"
@@ -186,7 +192,7 @@ class JuggHookInstallerTest {
         val guideFile = CcSwitchCommonConfigGuideExporter.exportClaudeHooks(userHome)
 
         assertTrue(CcSwitchCommonConfigGuideExporter.isConfigDirectoryDetected(userHome))
-        assertEquals(File(userHome, ".jugg/cc-switch/claude-hooks-common-config.json"), guideFile)
+        assertEquals(JuggGlobalPathManager.ccSwitchDir.resolve("claude-hooks-common-config.json"), guideFile)
         val root = JsonParser.parseString(guideFile.readText()).asJsonObject
         assertEquals(1, root.entrySet().size)
         assertTrue(root.has("hooks"))
@@ -209,7 +215,7 @@ class JuggHookInstallerTest {
             file = file,
             eventName = "Stop",
             matcher = "*",
-            commandScript = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}stop.py",
+            commandScript = JuggGlobalPathManager.hooksDir.resolve("stop.py").path,
             clientArgument = "claude",
         )
     }
@@ -219,7 +225,7 @@ class JuggHookInstallerTest {
             file = file,
             eventName = "UserPromptSubmit",
             matcher = null,
-            commandScript = "${File.separator}.jugg${File.separator}skills${File.separator}hooks${File.separator}start.py",
+            commandScript = JuggGlobalPathManager.hooksDir.resolve("start.py").path,
             clientArgument = "claude",
         )
     }

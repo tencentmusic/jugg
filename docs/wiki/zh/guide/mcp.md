@@ -52,7 +52,7 @@ MCP 工具返回的业务结果位于 `structuredContent`：
 | 运行态 | `restart`、`wait-logs`、`activity-stack` |
 | 设备 | `devices` |
 | UI | `layout-dump`、`view-locate`、`view-inspect`、`tap` |
-| 远端诊断 | `ssh-info` |
+| 远端诊断 | `remote-command` |
 | 状态 | `status` |
 
 `layout-verify` 和 `figma-layout-verify` 不是当前公开工具，除非后续注册到公开工具清单。

@@ -5,13 +5,15 @@ import com.sickworm.intellij.jugg.ModuleApkBelongs
 import com.sickworm.intellij.jugg.apk.ApkFileUnit
 import com.sickworm.intellij.jugg.mock.SimpleCompileContext
 import com.sickworm.intellij.jugg.mock.TestGlobal
-import com.sickworm.intellij.jugg.project.data.ModuleBuildPathInfo
-import com.sickworm.intellij.jugg.project.data.ModuleDependency
-import com.sickworm.intellij.jugg.project.data.ModuleInfo
+import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
+import com.sickworm.intellij.jugg.project.info.ModuleDependency
+import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import org.junit.Before
 import org.junit.Test
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class BaseCompilerTest {
 
@@ -238,6 +240,51 @@ class BaseCompilerTest {
     }
 
     @Test
+    fun compile_shouldCoalesceKmpSourceSetWithSingleAndroidOwnerWhenBothChangeInSameTask() {
+        val sharedRoot = File(testRoot, "kmpCompose")
+        val commonDir = File(sharedRoot, "src/commonMain/kotlin").apply { mkdirs() }
+        val androidDir = File(sharedRoot, "src/androidMain/kotlin").apply { mkdirs() }
+        val commonFile = File(commonDir, "ExpectApi.kt").apply { writeText("expect fun f(): String") }
+        val androidFile = File(androidDir, "ActualApi.kt").apply { writeText("actual fun f() = \"ok\"") }
+
+        val commonMain = createModule("kmpCompose.commonMain", sharedRoot, "debug")
+            .copy(moduleType = ModuleInfo.Type.Unknown, sourceDirs = listOf(commonDir))
+        val androidOwner = createModule("kmpCompose", sharedRoot, "debug")
+            .copy(moduleType = ModuleInfo.Type.Library, sourceDirs = listOf(androidDir))
+        val compiler = RecordingCompiler(createContext(commonMain, androidOwner))
+
+        // Single source-set compile keeps exact source-set module isolation (#84).
+        compiler.compile(
+            CompileTask(
+                files = listOf(CompileFile(CompileFile.Type.Kotlin, commonFile, commonDir, commonMain)),
+                outputDir = File(testRoot, "staging"),
+                compileStatusHolder = CompileStatusHolder.DEFAULT,
+            )
+        )
+        assertEquals(
+            listOf("kmpCompose.commonMain" to listOf("ExpectApi.kt")),
+            compiler.moduleCompileRecords,
+        )
+
+        // Editing commonMain + androidOwner together coalesces onto the shared Android owner.
+        compiler.moduleCompileRecords.clear()
+        compiler.compile(
+            CompileTask(
+                files = listOf(
+                    CompileFile(CompileFile.Type.Kotlin, commonFile, commonDir, commonMain),
+                    CompileFile(CompileFile.Type.Kotlin, androidFile, androidDir, androidOwner),
+                ),
+                outputDir = File(testRoot, "staging"),
+                compileStatusHolder = CompileStatusHolder.DEFAULT,
+            )
+        )
+        assertEquals(
+            listOf("kmpCompose" to listOf("ExpectApi.kt", "ActualApi.kt")),
+            compiler.moduleCompileRecords,
+        )
+    }
+
+    @Test
     fun splitApkAndCompile_shouldCompileAllBelongsApksForOneModule() {
         val moduleRoot = File(testRoot, "library1")
         val libraryModule = createModule("library1", moduleRoot, "debug")
@@ -269,6 +316,254 @@ class BaseCompilerTest {
             listOf("/base.apk" to listOf("config.json"), "/test.apk" to listOf("config.json")),
             compiler.apkCompileRecords,
         )
+    }
+
+    @Test
+    fun compile_shouldShortCircuitBeforeCustomCompilersWhenFirstFails() {
+        val moduleRoot = File(testRoot, "app")
+        val appModule = createModule("app", moduleRoot, "debug")
+        val before1 = ScriptedCustomCompiler(order = 10) { task -> task.allFailed("before1 failed") }
+        val before2 = ScriptedCustomCompiler(order = 20) { task ->
+            CompileResult(task, task.files.map { Result.success(it) }, emptyList())
+        }
+        val context = createContextWithCustomCompilers(listOf(before1, before2), appModule)
+        val compiler = HookableRecordingCompiler(context, beforeRange = 1..100, afterRange = CompileOrder.noOrder)
+
+        val task = createSingleKotlinTask(moduleRoot, appModule)
+        val result = compiler.compile(task)
+
+        assertFalse(result.isAllSuccess)
+        assertEquals(1, before1.compileCallCount)
+        assertEquals(0, before2.compileCallCount)
+        assertTrue(compiler.moduleCompileRecords.isEmpty())
+    }
+
+    @Test
+    fun compile_shouldShortCircuitBeforeCustomCompilersWhenFirstThrows() {
+        val moduleRoot = File(testRoot, "app")
+        val appModule = createModule("app", moduleRoot, "debug")
+        val before1 = ScriptedCustomCompiler(order = 10) { throw IllegalStateException("before1 boom") }
+        val before2 = ScriptedCustomCompiler(order = 20) { task ->
+            CompileResult(task, task.files.map { Result.success(it) }, emptyList())
+        }
+        val context = createContextWithCustomCompilers(listOf(before1, before2), appModule)
+        val compiler = HookableRecordingCompiler(context, beforeRange = 1..100, afterRange = CompileOrder.noOrder)
+
+        val task = createSingleKotlinTask(moduleRoot, appModule)
+        val result = compiler.compile(task)
+
+        assertFalse(result.isAllSuccess)
+        assertEquals(1, before1.compileCallCount)
+        assertEquals(0, before2.compileCallCount)
+        assertTrue(compiler.moduleCompileRecords.isEmpty())
+    }
+
+    @Test
+    fun compile_shouldShortCircuitAfterCustomCompilersWhenFirstFails() {
+        val moduleRoot = File(testRoot, "app")
+        val appModule = createModule("app", moduleRoot, "debug")
+        val after1 = ScriptedCustomCompiler(order = 110) { task -> task.allFailed("after1 failed") }
+        val after2 = ScriptedCustomCompiler(order = 120) { task ->
+            CompileResult(task, task.files.map { Result.success(it) }, emptyList())
+        }
+        val context = createContextWithCustomCompilers(listOf(after1, after2), appModule)
+        val compiler = HookableRecordingCompiler(context, beforeRange = CompileOrder.noOrder, afterRange = 101..200)
+
+        val task = createSingleKotlinTask(moduleRoot, appModule)
+        val result = compiler.compile(task)
+
+        assertFalse(result.isAllSuccess)
+        assertEquals(1, compiler.moduleCompileRecords.size)
+        assertEquals(1, after1.compileCallCount)
+        assertEquals(0, after2.compileCallCount)
+    }
+
+    @Test
+    fun compile_shouldShortCircuitAfterCustomCompilersWhenFirstThrows() {
+        val moduleRoot = File(testRoot, "app")
+        val appModule = createModule("app", moduleRoot, "debug")
+        val after1 = ScriptedCustomCompiler(order = 110) { throw IllegalStateException("after1 boom") }
+        val after2 = ScriptedCustomCompiler(order = 120) { task ->
+            CompileResult(task, task.files.map { Result.success(it) }, emptyList())
+        }
+        val context = createContextWithCustomCompilers(listOf(after1, after2), appModule)
+        val compiler = HookableRecordingCompiler(context, beforeRange = CompileOrder.noOrder, afterRange = 101..200)
+
+        val task = createSingleKotlinTask(moduleRoot, appModule)
+        val result = compiler.compile(task)
+
+        assertFalse(result.isAllSuccess)
+        assertEquals(1, compiler.moduleCompileRecords.size)
+        assertEquals(1, after1.compileCallCount)
+        assertEquals(0, after2.compileCallCount)
+    }
+
+    @Test
+    fun compile_beforeCustomCompilerConsumesFilesSoBuiltInStageReceivesRemainder() {
+        val moduleRoot = File(testRoot, "app")
+        val appModule = createModule("app", moduleRoot, "debug")
+        val appSourceDir = File(moduleRoot, "src/main/java").apply { mkdirs() }
+        val consumedFile = File(appSourceDir, "Consumed.kt").apply { writeText("class Consumed") }
+        val remainingFile = File(appSourceDir, "Remaining.kt").apply { writeText("class Remaining") }
+
+        val consumerCompiler = object : ICompiler {
+            override val order: Int = 10
+            override val supportedTypes: List<CompileFile.Type> = CompileFile.Type.values().toList()
+            override fun consumeFiles(files: List<CompileFile>): List<CompileFile> =
+                files.filter { it.file != consumedFile }
+            override fun compile(task: CompileTask): CompileResult = CompileResult.empty(task)
+            override fun dispose() = Unit
+        }
+        val context = createContextWithCustomCompilers(listOf(consumerCompiler), appModule)
+        val compiler = HookableRecordingCompiler(context, beforeRange = 1..20, afterRange = 100..120)
+        val task = CompileTask(
+            files = listOf(
+                CompileFile(CompileFile.Type.Kotlin, consumedFile, appSourceDir, appModule),
+                CompileFile(CompileFile.Type.Kotlin, remainingFile, appSourceDir, appModule),
+            ),
+            outputDir = File(testRoot, "staging"),
+            compileStatusHolder = CompileStatusHolder.DEFAULT,
+        )
+
+        val result = compiler.compile(task)
+
+        assertTrue(result.isAllSuccess)
+        assertEquals(listOf("app" to listOf("Remaining.kt")), compiler.moduleCompileRecords)
+    }
+
+    @Test
+    fun compile_stopsSubsequentModulesAndMarksRemainingFilesFailedWhenFirstModuleFails() {
+        val libRoot = File(testRoot, "library")
+        val appRoot = File(testRoot, "app")
+        val libModule = createModule("library", libRoot, "debug")
+        val appModule = createModule("app", appRoot, "debug", moduleDependencies = listOf(ModuleDependency("library")))
+        val context = createContext(libModule, appModule)
+
+        val libSrc = File(libRoot, "src/main/java").apply { mkdirs() }
+        val appSrc = File(appRoot, "src/main/java").apply { mkdirs() }
+        val libFile = File(libSrc, "LibFail.kt").apply { writeText("class LibFail") }
+        val appFile = File(appSrc, "AppSkip.kt").apply { writeText("class AppSkip") }
+
+        val compiler = object : BaseCompiler(context, TestGlobal.mockParentDisposable) {
+            val compiledModules = mutableListOf<String>()
+            override val supportedTypes: List<CompileFile.Type> = listOf(CompileFile.Type.Kotlin)
+            override fun doModuleCompile(task: CompileTask, module: ModuleInfo): CompileResult {
+                compiledModules.add(module.name)
+                return CompileResult(
+                    task,
+                    task.files.map { Result.failure(CompileError(it, listOf(1L to "compile failed"))) },
+                    emptyList(),
+                )
+            }
+        }
+        val task = CompileTask(
+            files = listOf(
+                CompileFile(CompileFile.Type.Kotlin, appFile, appSrc, appModule),
+                CompileFile(CompileFile.Type.Kotlin, libFile, libSrc, libModule),
+            ),
+            outputDir = File(testRoot, "staging"),
+            compileStatusHolder = CompileStatusHolder.DEFAULT,
+        )
+
+        val result = compiler.compile(task)
+
+        assertFalse(result.isAllSuccess)
+        assertEquals(listOf("library"), compiler.compiledModules)
+        assertEquals(2, result.failedFiles.size)
+    }
+
+    @Test
+    fun compile_stopsBeforeSecondModuleWhenCanceledDuringFirstModule() {
+        val libRoot = File(testRoot, "library")
+        val appRoot = File(testRoot, "app")
+        val libModule = createModule("library", libRoot, "debug")
+        val appModule = createModule("app", appRoot, "debug", moduleDependencies = listOf(ModuleDependency("library")))
+        val context = createContext(libModule, appModule)
+
+        val libSrc = File(libRoot, "src/main/java").apply { mkdirs() }
+        val appSrc = File(appRoot, "src/main/java").apply { mkdirs() }
+        val libFile = File(libSrc, "Lib.kt").apply { writeText("class Lib") }
+        val appFile = File(appSrc, "App.kt").apply { writeText("class App") }
+
+        val statusHolder = object : CompileStatusHolder {
+            override var isShouldCancel: Boolean = false
+            override fun setCompileFiles(files: List<CompileFile>) = Unit
+            override fun onFilesCompiled(files: List<CompileFile>) = Unit
+            override fun cancel() { isShouldCancel = true }
+        }
+        val compiler = object : BaseCompiler(context, TestGlobal.mockParentDisposable) {
+            val compiledModules = mutableListOf<String>()
+            override val supportedTypes: List<CompileFile.Type> = listOf(CompileFile.Type.Kotlin)
+            override fun doModuleCompile(task: CompileTask, module: ModuleInfo): CompileResult {
+                compiledModules.add(module.name)
+                statusHolder.cancel()
+                return CompileResult(task, task.files.map { Result.success(it) }, emptyList())
+            }
+        }
+        val task = CompileTask(
+            files = listOf(
+                CompileFile(CompileFile.Type.Kotlin, libFile, libSrc, libModule),
+                CompileFile(CompileFile.Type.Kotlin, appFile, appSrc, appModule),
+            ),
+            outputDir = File(testRoot, "staging"),
+            compileStatusHolder = statusHolder,
+        )
+
+        val result = compiler.compile(task)
+
+        assertFalse(result.isAllSuccess)
+        assertEquals(listOf("library"), compiler.compiledModules)
+    }
+
+    @Test
+    fun compile_throwsOnUnsupportedFileTypeAndUnmappedModule() {
+        val moduleRoot = File(testRoot, "app")
+        val appModule = createModule("app", moduleRoot, "debug")
+        val unknownModule = createModule("unknown", File(testRoot, "unknown"), "debug")
+        val context = createContext(appModule)
+        val compiler = RecordingCompiler(context)
+
+        val srcDir = File(moduleRoot, "src/main/java").apply { mkdirs() }
+        val javaFile = File(srcDir, "Sample.java").apply { writeText("class Sample {}") }
+        val unsupportedTask = CompileTask(
+            files = listOf(CompileFile(CompileFile.Type.Java, javaFile, srcDir, appModule)),
+            outputDir = File(testRoot, "staging_unsupported"),
+            compileStatusHolder = CompileStatusHolder.DEFAULT,
+        )
+        kotlin.test.assertFailsWith<com.sickworm.intellij.jugg.JuggInternalException> {
+            compiler.compile(unsupportedTask)
+        }
+
+        val unknownSrc = File(testRoot, "unknown/src/main/java").apply { mkdirs() }
+        val unknownFile = File(unknownSrc, "Orphan.kt").apply { writeText("class Orphan") }
+        val unmappedTask = CompileTask(
+            files = listOf(CompileFile(CompileFile.Type.Kotlin, unknownFile, unknownSrc, unknownModule)),
+            outputDir = File(testRoot, "staging_unmapped"),
+            compileStatusHolder = CompileStatusHolder.DEFAULT,
+        )
+        kotlin.test.assertFailsWith<com.sickworm.intellij.jugg.JuggInternalException> {
+            compiler.compile(unmappedTask)
+        }
+    }
+
+    private fun createSingleKotlinTask(moduleRoot: File, appModule: ModuleInfo): CompileTask {
+        val appSourceDir = File(moduleRoot, "src/main/java").apply { mkdirs() }
+        val appFile = File(appSourceDir, "AppFile.kt").apply { writeText("class AppFile") }
+        return CompileTask(
+            files = listOf(CompileFile(CompileFile.Type.Kotlin, appFile, appSourceDir, appModule)),
+            outputDir = File(testRoot, "staging"),
+            compileStatusHolder = CompileStatusHolder.DEFAULT,
+        )
+    }
+
+    private fun createContextWithCustomCompilers(
+        customCompilers: List<ICompiler>,
+        vararg modules: ModuleInfo,
+    ): ICompileContext {
+        val baseContext = createContext(*modules)
+        return object : ICompileContext by baseContext {
+            override val customCompilers: List<ICompiler> = customCompilers
+        }
     }
 
     private fun createContext(
@@ -336,5 +631,47 @@ class BaseCompilerTest {
             apkCompileRecords.add(apkFileUnit.apkFile.path to task.files.map { it.file.name })
             return CompileResult(task, task.files.map { Result.success(it) }, emptyList())
         }
+    }
+
+    private class HookableRecordingCompiler(
+        context: ICompileContext,
+        beforeRange: IntRange,
+        afterRange: IntRange,
+    ) : BaseCompiler(context, TestGlobal.mockParentDisposable) {
+        val moduleCompileRecords = mutableListOf<Pair<String, List<String>>>()
+
+        override val supportedTypes: List<CompileFile.Type> = listOf(CompileFile.Type.Kotlin)
+        override val beforeCompileOrderRange: IntRange = beforeRange
+        override val afterCompileOrderRange: IntRange = afterRange
+
+        override fun doModuleCompile(task: CompileTask, module: ModuleInfo): CompileResult {
+            moduleCompileRecords.add(module.name to task.files.map { it.file.name })
+            val outClassFile = File(task.outputDir, "AppFile.class").apply {
+                parentFile.mkdirs()
+                writeBytes(byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte()))
+            }
+            return CompileResult(
+                task,
+                task.files.map { Result.success(it) },
+                listOf(CompileOutput(CompileOutput.Type.Class, outClassFile, task.outputDir)),
+            )
+        }
+    }
+
+    private class ScriptedCustomCompiler(
+        override val order: Int,
+        private val action: (CompileTask) -> CompileResult,
+    ) : ICompiler {
+        var compileCallCount: Int = 0
+            private set
+
+        override val supportedTypes: List<CompileFile.Type> = CompileFile.Type.values().toList()
+
+        override fun compile(task: CompileTask): CompileResult {
+            compileCallCount++
+            return action(task)
+        }
+
+        override fun dispose() = Unit
     }
 }

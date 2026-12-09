@@ -7,6 +7,7 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.labels.LinkLabel
 import com.intellij.util.ui.JBUI
 import com.sickworm.intellij.jugg.ide.bean.ConfirmResult
+import com.sickworm.intellij.jugg.ide.e2e.IdeE2eServer
 import java.awt.*
 import java.awt.event.ActionEvent
 import java.awt.event.WindowEvent
@@ -175,6 +176,10 @@ class CommonConfirmDialog(
                                checkBoxText: String? = null,
                                checkBoxSelectionAction: ((Boolean) -> Unit)? = null,
         ): ConfirmResult {
+            IdeE2eServer.consumeDialogResult()?.let { overrideResult ->
+                checkBoxSelectionAction?.invoke(false)
+                return overrideResult
+            }
             var result: ConfirmResult = ConfirmResult.NEGATIVE
             ApplicationManager.getApplication().invokeAndWait {
                 val isShowDoNotAsk = doNotAskAction != null || checkBoxText != null

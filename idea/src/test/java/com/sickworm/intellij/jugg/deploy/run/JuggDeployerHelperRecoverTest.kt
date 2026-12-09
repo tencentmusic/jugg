@@ -1,8 +1,7 @@
 package com.sickworm.intellij.jugg.deploy.run
 
-import com.android.ddmlib.IDevice
+import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.deploy.CachedOverlayId
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
@@ -22,31 +21,11 @@ import org.junit.Assert.assertEquals
 import org.junit.BeforeClass
 import org.junit.Test
 import org.mockito.Mockito
+import org.mockito.kotlin.any
+import org.mockito.kotlin.eq
 import java.io.IOException
 
 class JuggDeployerHelperRecoverTest {
-
-    @Test
-    fun `mergeOverlayIds should keep existing package ids when library test apk is backfilled`() {
-        val currentIds = mapOf(
-            "com.example.myapplication" to "base-overlay",
-            "com.example.myapplication.test" to "app-test-overlay",
-        )
-        val backfilledIds = mapOf(
-            "com.example.library1.test" to "library-test-overlay",
-        )
-
-        val result = JuggDeployerHelper.mergeOverlayIds(currentIds, backfilledIds)
-
-        assertEquals(
-            mapOf(
-                "com.example.myapplication" to "base-overlay",
-                "com.example.myapplication.test" to "app-test-overlay",
-                "com.example.library1.test" to "library-test-overlay",
-            ),
-            result,
-        )
-    }
 
     @Test
     fun `tryDryDeploy should skip app launch when app is not installed`() {
@@ -188,7 +167,7 @@ class JuggDeployerHelperRecoverTest {
 
         recover.recoverDeployState(
             device = device,
-            indicator = null,
+            progress = null,
             isNeedDryDeployFirst = true,
             isSkipExceptOverlayCheck = false,
             compileUiHandler = CompileUiHandler.DEFAULT,
@@ -325,7 +304,7 @@ class JuggDeployerHelperRecoverTest {
 
         val result = recover.recoverDeployState(
             device = device,
-            indicator = null,
+            progress = null,
             isNeedDryDeployFirst = true,
             isSkipExceptOverlayCheck = false,
             compileUiHandler = CompileUiHandler.DEFAULT,
@@ -371,7 +350,7 @@ class JuggDeployerHelperRecoverTest {
 
         recover.recoverDeployState(
             device = device,
-            indicator = null,
+            progress = null,
             isNeedDryDeployFirst = true,
             isSkipExceptOverlayCheck = false,
             compileUiHandler = CompileUiHandler.DEFAULT,
@@ -413,7 +392,7 @@ class JuggDeployerHelperRecoverTest {
 
         val result = recover.recoverDeployState(
             device = device,
-            indicator = null,
+            progress = null,
             isNeedDryDeployFirst = false,
             isSkipExceptOverlayCheck = false,
             isInstallUpdateApk = true,
@@ -460,7 +439,7 @@ class JuggDeployerHelperRecoverTest {
 
         val result = recover.recoverDeployState(
             device = device,
-            indicator = null,
+            progress = null,
             isNeedDryDeployFirst = true,
             isSkipExceptOverlayCheck = false,
             compileUiHandler = CompileUiHandler.DEFAULT,
@@ -508,7 +487,7 @@ class JuggDeployerHelperRecoverTest {
 
         recover.recoverDeployState(
             device = device,
-            indicator = null,
+            progress = null,
             isNeedDryDeployFirst = true,
             isSkipExceptOverlayCheck = false,
             compileUiHandler = CompileUiHandler.DEFAULT,
@@ -579,7 +558,7 @@ class JuggDeployerHelperRecoverTest {
 
         val result = recover.recoverDeployState(
             device = device,
-            indicator = null,
+            progress = null,
             isNeedDryDeployFirst = false,
             isSkipExceptOverlayCheck = false,
             isInstallUpdateApk = true,
@@ -592,39 +571,106 @@ class JuggDeployerHelperRecoverTest {
     }
 
     @Test
-    fun `tryDryDeploy should treat compat redeploy message as success without restarting app`() {
-        val previousDirectOverlay = JuggSettings.isEnableDirectOverlayDeploy
-        JuggSettings.isEnableDirectOverlayDeploy = false
-        try {
-            val device = Mockito.mock(IDevice::class.java)
-            val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
-            Mockito.`when`(deployTargetManager.isAppInstalled(device)).thenReturn(true)
-            Mockito.`when`(deployTargetManager.restartApp(device)).thenReturn(true)
-            Mockito.`when`(deployTargetManager.getApks()).thenReturn(emptyList())
+    fun `tryDryDeploy should use legacy path when environment disables direct overlay`() {
+        val device = Mockito.mock(IDevice::class.java)
+        val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(deployTargetManager.isAppInstalled(device)).thenReturn(true)
+        Mockito.`when`(deployTargetManager.restartApp(device)).thenReturn(true)
+        Mockito.`when`(deployTargetManager.getApks()).thenReturn(emptyList())
 
-            val deployStateManager = Mockito.mock(DeployStateManager::class.java)
-            Mockito.`when`(deployStateManager.updateDeployState()).thenReturn(JuggDeployState.READY)
-            Mockito.`when`(deployStateManager.getDeployState(device)).thenReturn(JuggDeployState.READY)
+        val deployStateManager = Mockito.mock(DeployStateManager::class.java)
+        Mockito.`when`(deployStateManager.updateDeployState()).thenReturn(JuggDeployState.READY)
+        Mockito.`when`(deployStateManager.getDeployState(device)).thenReturn(JuggDeployState.READY)
 
-            val recoverHost = RecordingRecoverHost(
-                throwOnRecover = RuntimeException(DeployRetryHandler.REDEPLOY_WITH_COMPAT_MESSAGE),
-            )
-            val recover = createDeployStateRecover(
-                deployTargetManager = deployTargetManager,
-                deployStateManager = deployStateManager,
-                deployRunHost = recoverHost,
-            )
+        val recoverHost = RecordingRecoverHost(
+            throwOnRecover = RuntimeException(DeployRetryHandler.REDEPLOY_WITH_COMPAT_MESSAGE),
+        )
+        val recover = createDeployStateRecover(
+            deployTargetManager = deployTargetManager, deployStateManager = deployStateManager,
+            deployRunHost = recoverHost, isDirectOverlayEnabled = false,
+        )
 
-            val result = recover.tryDryDeploy(device, false, CompileUiHandler.DEFAULT)
+        val result = recover.tryDryDeploy(device, false, CompileUiHandler.DEFAULT)
 
-            assertEquals(DryDeployResult.SUCCESS, result)
-            assertEquals(1, recoverHost.recoverInvokeCount)
-            Mockito.verify(deployTargetManager).restartApp(device)
-        } finally {
-            JuggSettings.isEnableDirectOverlayDeploy = previousDirectOverlay
-        }
+        assertEquals(DryDeployResult.SUCCESS, result)
+        assertEquals(1, recoverHost.recoverInvokeCount)
+        Mockito.verify(deployTargetManager).restartApp(device)
     }
 
+    @Test
+    fun `tryDryDeploy should update request-scoped device state while waiting for deployable`() {
+        val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.serialNumber).thenReturn("device-B")
+        val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(deployTargetManager.isAppInstalled(device)).thenReturn(true)
+        Mockito.`when`(deployTargetManager.restartApp(device)).thenReturn(true)
+        Mockito.`when`(deployTargetManager.getApks()).thenReturn(emptyList())
+
+        val deployStateManager = Mockito.mock(DeployStateManager::class.java)
+        Mockito.`when`(deployStateManager.updateDeployState())
+            .thenThrow(IllegalStateException("Selected device device-A is not online."))
+        Mockito.`when`(deployStateManager.updateDeployState(device)).thenReturn(JuggDeployState.READY)
+        Mockito.`when`(deployStateManager.getDeployState(device)).thenReturn(JuggDeployState.READY)
+
+        val recoverHost = RecordingRecoverHost()
+        val recover = createDeployStateRecover(
+            deployTargetManager = deployTargetManager,
+            deployStateManager = deployStateManager,
+            deployRunHost = recoverHost,
+            isDirectOverlayEnabled = false,
+        )
+
+        val result = recover.tryDryDeploy(device, false, CompileUiHandler.DEFAULT)
+
+        assertEquals(DryDeployResult.SUCCESS, result)
+        assertEquals(1, recoverHost.recoverInvokeCount)
+        Mockito.verify(deployStateManager).updateDeployState(device)
+        Mockito.verify(deployStateManager, Mockito.never()).updateDeployState()
+    }
+
+    @Test
+    fun `recoverDeployState should skip clearAppData when history requires clean reinstall and app is not installed`() {
+        val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.serialNumber).thenReturn("device-1")
+        val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(deployTargetManager.isAppInstalled(device)).thenReturn(false)
+        Mockito.`when`(deployTargetManager.getPackageName()).thenReturn("com.example.app")
+        Mockito.`when`(deployTargetManager.getApks()).thenReturn(emptyList())
+
+        val deployHistoryManager = Mockito.mock(IDeployHistoryManager::class.java)
+        Mockito.`when`(deployHistoryManager.isCleanAndReinstall).thenReturn(true)
+
+        val deployFileManager = Mockito.mock(DeployFileManager::class.java)
+        val environment = Mockito.spy(TestDeployEnvironment(isDirectOverlayEnabled = true))
+        Mockito.doThrow(IllegalStateException("Standalone clear app data failed for com.example.app: Failed"))
+            .`when`(environment).clearAppData(eq(device), eq("com.example.app"), any())
+
+        val recoverHost = RecordingRecoverHost()
+        val recover = DeployStateRecover(
+            deployTargetManager = deployTargetManager,
+            deployFileManager = deployFileManager,
+            deployHistoryManager = deployHistoryManager,
+            deployStateManager = Mockito.mock(DeployStateManager::class.java),
+            deployRunHost = recoverHost,
+            deploymentService = Mockito.mock(IJuggDeploymentService::class.java),
+            environment = environment,
+            logger = TestGlobal.getLogger(),
+        )
+
+        val result = recover.recoverDeployState(
+            device = device,
+            progress = null,
+            isNeedDryDeployFirst = true,
+            isSkipExceptOverlayCheck = false,
+            compileUiHandler = CompileUiHandler.DEFAULT,
+            isCleanReinstall = false,
+        )
+
+        assertEquals(true to true, result)
+        assertEquals(1, recoverHost.recoverInvokeCount)
+        Mockito.verify(environment, Mockito.never()).clearAppData(any(), any(), any())
+        Mockito.verify(deployFileManager).resetAfterReinstall(false)
+    }
     private fun createDeployStateRecover(
         deployTargetManager: IDeployTargetManager = Mockito.mock(IDeployTargetManager::class.java),
         deployFileManager: DeployFileManager = Mockito.mock(DeployFileManager::class.java),
@@ -634,16 +680,16 @@ class JuggDeployerHelperRecoverTest {
         deviceAdbFactory: (IDevice, Logger) -> IDeviceAdb = { _, _ -> Mockito.mock(IDeviceAdb::class.java) },
         logger: Logger = TestGlobal.getLogger(),
         deployRunHost: IJuggDeployHelperRunHost = Mockito.mock(IJuggDeployHelperRunHost::class.java),
+        isDirectOverlayEnabled: Boolean = JuggSettings.isEnableDirectOverlayDeploy,
     ): DeployStateRecover {
         return DeployStateRecover(
-            project = Mockito.mock(Project::class.java),
             deployTargetManager = deployTargetManager,
             deployFileManager = deployFileManager,
             deployHistoryManager = deployHistoryManager,
             deployStateManager = deployStateManager,
             deployRunHost = deployRunHost,
             deploymentService = deploymentService,
-            deviceAdbFactory = deviceAdbFactory,
+            environment = TestDeployEnvironment(isDirectOverlayEnabled = isDirectOverlayEnabled, adbFactory = deviceAdbFactory),
             logger = logger,
         )
     }

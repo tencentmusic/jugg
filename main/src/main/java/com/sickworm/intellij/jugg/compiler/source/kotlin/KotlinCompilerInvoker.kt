@@ -6,7 +6,7 @@ import com.sickworm.intellij.jugg.compiler.*
 import com.sickworm.intellij.jugg.compiler.Result
 import com.sickworm.intellij.jugg.gradle.compile.isChild
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
-import com.sickworm.intellij.jugg.project.data.ModuleInfo
+import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import io.github.classgraph.ClassGraph
 import org.jetbrains.kotlin.cli.common.ExitCode
 import java.io.ByteArrayOutputStream
@@ -586,7 +586,7 @@ class KotlinCompilerInvoker {
             logger.debug("Plugin option not set, try to recreate compiler once. noOptionPlugins: $noOptionPlugins")
             retryReason = "Plugin option not set"
             shouldRecreate = true
-            tryDisablePlugins = noOptionPlugins
+            tryDisablePlugins = (tryDisablePlugins + noOptionPlugins).distinct()
         }
 
         // handles exception: java.lang.ClassCastException: Cannot cast org.jetbrains.kotlin.parcelize.ParcelizeComponentRegistrar
@@ -602,7 +602,7 @@ class KotlinCompilerInvoker {
             logger.debug("Plugin parcelize not working, try to recreate compiler once. parcelizePlugins: $parcelizePlugins")
             retryReason = "Parcelize not working"
             shouldRecreate = true
-            tryDisablePlugins += parcelizePlugins
+            tryDisablePlugins = (tryDisablePlugins + parcelizePlugins).distinct()
         }
 
         // handles -jvm-target not proper:
@@ -615,7 +615,7 @@ class KotlinCompilerInvoker {
             val regex = Regex("cannot inline bytecode built with JVM target (.*) into bytecode that is being built with JVM target (.*)")
             for (error in result.getFailure().errors) {
                 val message = error.second
-                properJvmTargetInError = regex.find(message)?.groupValues?.get(1)
+                regex.find(message)?.groupValues?.get(1)?.let { properJvmTargetInError = it }
             }
         }
         if (properJvmTargetInError != null) {
@@ -648,7 +648,7 @@ class KotlinCompilerInvoker {
             // print infos
             context.printClasspathCheck(module)
             hasRetryCompile = false
-            clearProjectPluginOptionRetry()
+            clearRetryState()
             return CompileResult(task, compileResults, emptyList())
         }
 
@@ -700,9 +700,11 @@ class KotlinCompilerInvoker {
 
         hasRetryCompile = false
         tryDisableProjectPluginOptionFingerprint?.let(disabledProjectPluginOptionFingerprints::add)
-        clearProjectPluginOptionRetry()
-        disablePlugins = tryDisablePlugins
-        properJvmTarget = tryProperJvmTarget
+        if (tryDisablePlugins.isNotEmpty()) {
+            disablePlugins = (disablePlugins + tryDisablePlugins).distinct()
+        }
+        tryProperJvmTarget?.let { properJvmTarget = it }
+        clearRetryState()
         return CompileResult(
             task,
             task.files.map { Result.success(it) },
@@ -839,9 +841,11 @@ class KotlinCompilerInvoker {
         return "$toolchainKey\n$pluginId\n${pluginOptions.joinToString("\n")}"
     }
 
-    private fun clearProjectPluginOptionRetry() {
+    private fun clearRetryState() {
         tryDisableProjectPluginOptionId = null
         tryDisableProjectPluginOptionFingerprint = null
+        tryDisablePlugins = emptyList()
+        tryProperJvmTarget = null
     }
 
     private fun logCompileCommand(options: List<String>, baseDir: File, logger: Logger) {

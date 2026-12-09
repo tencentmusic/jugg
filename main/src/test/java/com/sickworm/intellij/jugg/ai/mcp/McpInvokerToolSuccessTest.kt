@@ -41,17 +41,37 @@ class McpInvokerToolSuccessTest : McpInvokerTestBase() {
     @Test
     fun testToolCallLogIncludesArgumentsAndRedactsSensitiveResponseContent() {
         val model = JuggControlPanelModel()
-        val invoker = newToolInvoker(eventModel = model)
+        val sensitiveRegistry = McpToolRegistry(
+            McpToolActionRegistry(
+                listOf(
+                    fakeAction("remote-command", McpToolActionRegistry().getAction("remote-command")!!.definition) { _ ->
+                        McpToolResult(
+                            McpToolStatus.OK,
+                            "remote-command executed successfully (exit code 0).",
+                            mapOf(
+                                "exitCode" to 0,
+                                "password" to "top-secret",
+                            ),
+                            emptyList(),
+                            null,
+                        )
+                    }
+                )
+            )
+        )
+        val invoker = McpToolInvoker("/tmp/projectA", McpRuntimeHolder.runtime, sensitiveRegistry, eventModel = model)
 
         invoker.invokeMcp(
             McpJsonRpcRequest(
                 method = McpJsonRpc.Method.ToolsCall,
                 id = 41,
                 params = mapOf(
-                    "name" to "ssh-info",
+                    "name" to "remote-command",
                     "arguments" to mapOf(
                         "projectDir" to "/tmp/projectA",
+                        "command" to "echo hi",
                         "reason" to "manual troubleshooting",
+                        "confirm" to true,
                     ),
                 ),
             )
@@ -207,17 +227,19 @@ class McpInvokerToolSuccessTest : McpInvokerTestBase() {
     }
 
     @Test
-    fun testRequestRemoteSshInfoToolCallSuccess() {
+    fun testRemoteCommandToolCallSuccess() {
         val invoker = newToolInvoker()
         val response = invoker.invokeMcp(
             McpJsonRpcRequest(
                 method = McpJsonRpc.Method.ToolsCall,
                 id = 82,
                 params = mapOf(
-                    "name" to "ssh-info",
+                    "name" to "remote-command",
                     "arguments" to mapOf(
                         "projectDir" to "/tmp/projectA",
+                        "command" to "pwd",
                         "reason" to "manual troubleshooting",
+                        "confirm" to true,
                     )
                 )
             )
@@ -521,5 +543,132 @@ class McpInvokerToolSuccessTest : McpInvokerTestBase() {
         Assert.assertEquals(McpToolStatus.OK, result.structuredContent["status"])
         val data = result.structuredContent["data"] as Map<*, *>
         Assert.assertEquals("marker", data["stopReason"])
+    }
+
+    @Test
+    fun testPanelLoggingStripsSettingsValueRedactsNestedSecretsAndTruncatesLongOutput() {
+        val model = JuggControlPanelModel()
+        val settingsAction = object : com.sickworm.intellij.jugg.ai.mcp.actions.McpToolAction {
+            override val toolName: String = McpToolActionRegistry.ToolNames.SETTINGS
+            override val definition: McpToolDefinition = McpToolDefinition(
+                name = toolName,
+                description = "settings",
+                inputSchema = McpJsonSchemaObject(
+                    properties = mapOf(
+                        "projectDir" to McpJsonSchemaProperty(type = "string"),
+                        "key" to McpJsonSchemaProperty(type = "string"),
+                        "value" to McpJsonSchemaProperty(type = "string"),
+                    ),
+                    required = listOf("projectDir"),
+                    additionalProperties = false,
+                ),
+                outputSchema = McpJsonSchemaObject(properties = emptyMap()),
+            )
+
+            override fun execute(arguments: Map<String, Any?>, runtime: IMcpRuntime): McpToolResult {
+                return McpToolResult(
+                    status = McpToolStatus.OK,
+                    message = "ok",
+                    data = mapOf(
+                        "nested" to mapOf(
+                            "api_key" to "k-123",
+                            "privateKey" to "pk-456",
+                            "environmentVariables" to "A=1",
+                            "authorization" to "Bearer xyz",
+                            "projectDir" to "/tmp/projectA",
+                        ),
+                        "list" to listOf(mapOf("token" to "tok-789")),
+                        "blob" to "x".repeat(5_000),
+                    ),
+                    artifacts = emptyList(),
+                    errorCode = null,
+                )
+            }
+        }
+        val invoker = McpToolInvoker(
+            currentProjectDir = "/tmp/projectA",
+            runtime = McpRuntimeHolder.runtime!!,
+            toolRegistry = McpToolRegistry(McpToolActionRegistry(listOf(settingsAction))),
+            eventModel = model,
+        )
+
+        invoker.invokeMcp(
+            McpJsonRpcRequest(
+                method = McpJsonRpc.Method.ToolsCall,
+                id = 99,
+                params = mapOf(
+                    "name" to McpToolActionRegistry.ToolNames.SETTINGS,
+                    "arguments" to mapOf(
+                        "projectDir" to "/tmp/projectA",
+                        "key" to "remoteSshPassword",
+                        "value" to "my-raw-secret-value",
+                    ),
+                ),
+            ),
+        )
+
+        val events = model.snapshot().recentEvents
+        Assert.assertEquals(2, events.size)
+        val requestDetail = events[0].detail.orEmpty()
+        Assert.assertFalse("settings request log must strip arguments.value", requestDetail.contains("my-raw-secret-value"))
+        Assert.assertTrue(requestDetail.contains("\"key\":\"remoteSshPassword\""))
+
+        val responseDetail = events[1].detail.orEmpty()
+        Assert.assertFalse(responseDetail.contains("k-123"))
+        Assert.assertFalse(responseDetail.contains("pk-456"))
+        Assert.assertFalse(responseDetail.contains("A=1"))
+        Assert.assertFalse(responseDetail.contains("Bearer xyz"))
+        Assert.assertFalse(responseDetail.contains("tok-789"))
+        Assert.assertFalse(responseDetail.contains("/tmp/projectA"))
+        Assert.assertTrue(responseDetail.contains("[REDACTED]"))
+        Assert.assertTrue("Long panel payload must truncate with ellipsis", responseDetail.endsWith("…"))
+    }
+
+    @Test
+    fun testThrowingActionRecordsTerminalFailedEventBeforeRethrowing() {
+        val model = JuggControlPanelModel()
+        val failingAction = object : com.sickworm.intellij.jugg.ai.mcp.actions.McpToolAction {
+            override val toolName: String = "boom-tool"
+            override val definition: McpToolDefinition = McpToolDefinition(
+                name = toolName,
+                description = "boom",
+                inputSchema = McpJsonSchemaObject(
+                    properties = mapOf("projectDir" to McpJsonSchemaProperty(type = "string")),
+                    required = listOf("projectDir"),
+                    additionalProperties = false,
+                ),
+                outputSchema = McpJsonSchemaObject(properties = emptyMap()),
+            )
+
+            override fun execute(arguments: Map<String, Any?>, runtime: IMcpRuntime): McpToolResult {
+                throw IllegalStateException("action exploded")
+            }
+        }
+        val invoker = McpToolInvoker(
+            currentProjectDir = "/tmp/projectA",
+            runtime = McpRuntimeHolder.runtime!!,
+            toolRegistry = McpToolRegistry(McpToolActionRegistry(listOf(failingAction))),
+            eventModel = model,
+        )
+
+        try {
+            invoker.invokeMcp(
+                McpJsonRpcRequest(
+                    method = McpJsonRpc.Method.ToolsCall,
+                    id = 100,
+                    params = mapOf("name" to "boom-tool", "arguments" to mapOf("projectDir" to "/tmp/projectA")),
+                ),
+            )
+            Assert.fail("Expected IllegalStateException to propagate")
+        } catch (expected: IllegalStateException) {
+            Assert.assertEquals("action exploded", expected.message)
+        }
+
+        val events = model.snapshot().recentEvents
+        Assert.assertEquals(2, events.size)
+        Assert.assertEquals(JuggEvent.Status.STARTED, events[0].status)
+        Assert.assertEquals(JuggEvent.Status.FAILED, events[1].status)
+        Assert.assertTrue(events[1].isTaskTerminal)
+        Assert.assertTrue(events[1].detail.orEmpty().contains("action exploded"))
     }
 }

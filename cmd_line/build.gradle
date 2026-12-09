@@ -7,6 +7,13 @@ plugins {
 }
 
 test {
+    def juggTestRootDir = file("$buildDir/test-jugg-home")
+    systemProperty "jugg.root.dir", juggTestRootDir.absolutePath
+    def explicitPluginVersion = gradle.startParameter.projectProperties['pluginVersion']?.toString()?.trim()
+    if (explicitPluginVersion) {
+        systemProperty "jugg.test.explicitPluginVersion", explicitPluginVersion
+    }
+    doFirst { juggTestRootDir.deleteDir() }
     minHeapSize = "512m" // initial heap size
     maxHeapSize = "8192m" // maximum heap size
 }
@@ -31,16 +38,41 @@ repositories {
     }
 }
 
+def generatedRuntimeInfoDir = layout.buildDirectory.dir('generated/runtime-info')
+def generateRuntimeInfo = tasks.register('generateRuntimeInfo') {
+    def outputFile = generatedRuntimeInfoDir.map { it.file('META-INF/JUGG_PLUGIN_INFO.MF') }
+    inputs.property('runtimeVersion', rootProject.pluginVersion)
+    inputs.property('releaseBuildId', rootProject.releaseBuildId)
+    outputs.file(outputFile)
+    doLast {
+        def target = outputFile.get().asFile
+        target.parentFile.mkdirs()
+        target.text = """Version: ${rootProject.pluginVersion}
+Compile-Date: ${new java.text.SimpleDateFormat('yyyy-MM-dd HH:mm:ss').format(rootProject.releaseBuildDateValue)}
+Compile-Timestamp: ${rootProject.releaseBuildId}
+Release-Build-Id: ${rootProject.releaseBuildId}
+"""
+    }
+}
+
+sourceSets.main.resources.srcDir(generatedRuntimeInfoDir)
+tasks.named('processResources').configure { dependsOn(generateRuntimeInfo) }
+
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
 
     implementation(project(':main')) {
         exclude group: 'androidx.databinding'
     }
+    implementation project(':deploy_compat:interface')
+    implementation project(':deploy_compat:standalone_deployer')
     implementation project(':platform_compat:base_api')
+    implementation "com.google.code.gson:gson:2.10.1"
 
     testImplementation "junit:junit:4.12"
     testImplementation "org.jetbrains.kotlin:kotlin-test:1.9.23"
+    testImplementation "com.google.code.gson:gson:2.10.1"
+    testImplementation "org.mockito:mockito-core:5.4.0"
 
     // pin Java 11 databinding jars (same as :main). 8.7.3 is class file 61.0 and fails on Java 11:
     // android/databinding/parser/XMLParser$ElementContext has been compiled by a more recent version
@@ -52,5 +84,112 @@ dependencies {
     implementation 'org.slf4j:slf4j-nop:1.7.36'
 }
 
+configurations.runtimeClasspath {
+    exclude group: 'com.android.tools', module: 'repository'
+    exclude group: 'net.java.dev.jna'
+    resolutionStrategy.force 'androidx.databinding:databinding-compiler:7.4.2',
+            'androidx.databinding:databinding-compiler-common:7.4.2',
+            'androidx.databinding:databinding-common:7.4.2'
+}
+
 // Apply external distribution and packaging configuration
 apply from: 'cmdline-distribution.gradle'
+
+tasks.named('test').configure {
+    dependsOn(tasks.named('installDist'))
+}
+
+// Independent standalone CLI E2E forwarding tasks (intentionally not wired into :cmd_line:test or check).
+def resolveE2ePython = {
+    def explicit = project.findProperty('e2ePython')?.toString()?.trim()
+    if (explicit) {
+        return explicit
+    }
+    def isWindows = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('win')
+    def candidates = isWindows ? ['python.exe', 'python3.exe'] : ['python3', 'python']
+    def pathEnv = System.getenv('PATH') ?: ''
+    for (String candidate : candidates) {
+        for (String entry : pathEnv.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+            def cleaned = entry?.trim()
+            if (!cleaned) continue
+            if (isWindows) {
+                cleaned = cleaned.replaceAll('^"+|"+$', '').trim()
+                if (!cleaned) continue
+            }
+            def exe = new File(cleaned, candidate)
+            if (isWindows) {
+                // Skip Microsoft Store WindowsApps stub executables on Windows.
+                def normalizedExe = exe.absolutePath.toLowerCase(Locale.ROOT).replace('/', '\\')
+                if (normalizedExe.contains('\\windowsapps\\')) {
+                    continue
+                }
+            }
+            if (exe.isFile() && exe.canExecute() && (!isWindows || exe.length() > 0)) {
+                return exe.absolutePath
+            }
+        }
+    }
+    return isWindows ? 'python' : 'python3'
+}
+
+def registerE2eTask = { String taskName, String tier, String taskDescription, boolean needsBundle ->
+    tasks.register(taskName, Exec) { task ->
+        task.group = 'verification'
+        task.description = taskDescription
+        task.dependsOn(tasks.named('installDist'))
+        if (needsBundle || project.findProperty('e2eMode')?.toString()?.trim() == 'bundle') {
+            task.dependsOn(tasks.named('standaloneBundle'))
+        }
+        task.workingDir = rootProject.projectDir
+        task.doFirst {
+            def runnerScript = new File(rootProject.projectDir, 'tools/e2e/run_e2e.py').absolutePath
+            def cmd = [resolveE2ePython(), runnerScript, '--tier', tier]
+
+            def workers = project.findProperty('e2eWorkers')?.toString()?.trim()
+            if (workers) {
+                cmd.addAll(['--workers', workers])
+            }
+            def serial = project.findProperty('e2eSerial')?.toString()?.trim()
+            if (serial) {
+                cmd.addAll(['--serial', serial])
+            }
+            def filter = project.findProperty('e2eFilter')?.toString()?.trim()
+            if (filter) {
+                cmd.addAll(['--filter', filter])
+            }
+            def suites = project.findProperty('e2eSuite')?.toString()?.trim()
+            if (suites) {
+                suites.split(',').each { raw ->
+                    def token = raw.trim()
+                    if (token) {
+                        cmd.addAll(['--suite', token])
+                    }
+                }
+            }
+            def mode = project.findProperty('e2eMode')?.toString()?.trim()
+            if (mode) {
+                cmd.addAll(['--mode', mode])
+            }
+            def junitXml = project.findProperty('e2eJunitXml')?.toString()?.trim()
+            if (!junitXml) {
+                junitXml = new File(buildDir, "test-results/e2e/${taskName}.xml").absolutePath
+            }
+            cmd.addAll(['--junit-xml', junitXml])
+
+            if (project.hasProperty('e2eVerbose')) {
+                def rawVerbose = project.findProperty('e2eVerbose')?.toString()?.trim()?.toLowerCase(Locale.ROOT)
+                if (!(rawVerbose in ['false', '0', 'no'])) {
+                    cmd.add('--verbose')
+                }
+            }
+
+            task.commandLine(cmd)
+        }
+    }
+}
+
+registerE2eTask('e2eHarness', 'harness', 'Run standalone CLI E2E harness self-tests.', false)
+registerE2eTask('e2eTier1', '1', 'Run standalone CLI E2E Tier 1 (no-device) suite.', true)
+registerE2eTask('e2eTier2', '2', 'Run standalone CLI E2E Tier 2 (single-device core) suite.', false)
+registerE2eTask('e2eTier3', '3', 'Run standalone CLI E2E Tier 3 (extended matrix) suite.', false)
+registerE2eTask('e2eAll', 'all', 'Run all standalone CLI E2E tiers (1, 2, 3).', true)

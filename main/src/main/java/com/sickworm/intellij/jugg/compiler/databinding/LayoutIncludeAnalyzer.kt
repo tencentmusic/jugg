@@ -158,7 +158,8 @@ class LayoutIncludeAnalyzer(
                 return@forEach
             }
             val layoutInfoFiles = dir.listFiles()?.filter {
-                it.name.startsWith(layoutName)
+                it.isFile && (it.name == "$layoutName-layout.xml" ||
+                        (it.name.startsWith("$layoutName-layout-") && it.name.endsWith(".xml")))
             }
             if (!layoutInfoFiles.isNullOrEmpty()) {
                 return layoutInfoFiles

@@ -4,7 +4,6 @@ import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
-import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
@@ -121,12 +120,11 @@ class McpAppReadyGuardTest {
     }
 
     private fun runtime(isAppReadyProvider: () -> Boolean): IMcpRuntime {
-        val project = Mockito.mock(Project::class.java)
         val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
-        return object : IMcpRuntime {
+        return object : com.sickworm.intellij.jugg.ai.mcp.TestMcpRuntime() {
             override val logger: com.intellij.openapi.diagnostic.Logger
                 get() = com.intellij.openapi.diagnostic.Logger.getInstance("McpAppReadyGuardTest")
-            override val project: Project = project
+            override val projectDir: String = "/tmp/test"
             override val deployTargetManager: IDeployTargetManager = deployTargetManager
             override val forceGradleCompileHelper: ForceGradleCompileHelper = object : ForceGradleCompileHelper() {
                 override fun executeGradleCompile(autoConfirm: Boolean, useCleanAndReinstall: Boolean) {
@@ -141,10 +139,6 @@ class McpAppReadyGuardTest {
                 }
 
                 override fun resolveExecutionType(): String = "local"
-
-                override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult {
-                    throw UnsupportedOperationException("not used")
-                }
             }
             override val juggConfigurationRunner: IJuggConfigurationRunner = FakeJuggConfigurationRunner()
 

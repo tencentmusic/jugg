@@ -1,6 +1,5 @@
 package com.sickworm.intellij.jugg.deploy
 
-import com.android.ddmlib.IDevice
 import com.android.tools.idea.log.LogWrapper
 import com.google.common.base.Charsets
 import com.intellij.openapi.diagnostic.Logger
@@ -11,15 +10,19 @@ import com.sickworm.intellij.jugg.deploy.run.utils.AdbTransientOfflineException
 import com.sickworm.intellij.jugg.gradle.compile.CmdExecutor
 import com.sickworm.intellij.jugg.gradle.compile.SimpleSshCommand
 import com.sickworm.intellij.jugg.logger.getInstance
+import com.sickworm.intellij.jugg.deploy.api.IDevice
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 
 class IdeaDeviceAdb(
-    private val device: IDevice,
+    private val juggDevice: IDevice,
     ideaLoggerArg: Logger,
 ) : IDeviceAdb {
+
+    private val device = juggDevice.toStudioDevice()
 
     private val logger = ideaLoggerArg.getInstance("IdeaDeviceAdb")
 
@@ -39,7 +42,7 @@ class IdeaDeviceAdb(
         it.alwaysLogAsDebug(true)
         it.allowVerbose(true)
     }
-    private val adbClient = IdeaDeviceAdbClient(device, loggerWrapper)
+    private val adbClient = IdeaDeviceAdbClient(juggDevice, loggerWrapper)
 
     override fun execAdbShellCmd(cmd: String): String {
         synchronized(IdeaDeviceAdb::class.java) {
@@ -65,7 +68,18 @@ class IdeaDeviceAdb(
     }
 
     override fun isAdbTransportReady(): Boolean {
-        return AdbTransientOffline.isAdbCliTransportReady(serial) || (device.isOnline && isRawShellReady())
+        return isAdbCliTransportReady() || (device.isOnline && isRawShellReady())
+    }
+
+    private fun isAdbCliTransportReady(): Boolean {
+        return try {
+            val adbBin = AdbCmdHelper.findAdbExecutablePath()
+            if (AdbCliShellExecutor.getState(adbBin, serial) != "device") return false
+            AdbCliShellExecutor.exec(adbBin, serial, "true", timeoutMillis = 5_000L)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     override fun requestRootAdbd(): Boolean {
@@ -90,27 +104,30 @@ class IdeaDeviceAdb(
         logger.info("adb streaming in: $cmd")
         var exitCode = 0
         val receiver = object : com.android.ddmlib.IShellOutputReceiver {
-            private val buffer = StringBuilder()
+            private val buffer = ByteArrayOutputStream()
 
             override fun addOutput(data: ByteArray, offset: Int, length: Int) {
-                val chunk = String(data, offset, length, Charsets.UTF_8)
-                buffer.append(chunk)
-                // emit complete lines
-                var newlineIdx = buffer.indexOf('\n')
-                while (newlineIdx >= 0) {
-                    val line = buffer.substring(0, newlineIdx).trimEnd('\r')
-                    lineConsumer(line)
-                    buffer.delete(0, newlineIdx + 1)
-                    newlineIdx = buffer.indexOf('\n')
+                val end = offset + length
+                var lineStart = offset
+                for (index in offset until end) {
+                    if (data[index] != '\n'.code.toByte()) continue
+                    buffer.write(data, lineStart, index - lineStart)
+                    emitLine()
+                    lineStart = index + 1
                 }
+                buffer.write(data, lineStart, end - lineStart)
             }
 
             override fun flush() {
-                // emit any remaining partial line
-                if (buffer.isNotEmpty()) {
-                    lineConsumer(buffer.toString().trimEnd('\r'))
-                    buffer.clear()
+                // Emit any remaining partial line.
+                if (buffer.size() > 0) {
+                    emitLine()
                 }
+            }
+
+            private fun emitLine() {
+                lineConsumer(buffer.toString(Charsets.UTF_8).trimEnd('\r'))
+                buffer.reset()
             }
 
             override fun isCancelled(): Boolean = cancelSignal()
@@ -294,6 +311,10 @@ class IdeaDeviceAdb(
         }
     }
 
+    override fun getPids(packageName: String): List<Int> {
+        return adbClient.getPids(packageName)
+    }
+
     override fun getProperty(name: String): String? {
         return device.getProperty(name)
     }
@@ -311,7 +332,7 @@ class IdeaDeviceAdb(
          * input: run-as com.example.myapplication "mkdir abc && ls abc"
          * output: [run-as, com.example.myapplication, mkdir abc && ls abc]
          */
-        private fun String.splitIgnoringQuotes(): List<String> {
+        internal fun String.splitIgnoringQuotes(): List<String> {
             val result = mutableListOf<String>()
             val sb = StringBuilder()
             var isInQuotes = false
@@ -335,6 +356,8 @@ class IdeaDeviceAdb(
 
                 if (currentChar == '\\') {
                     isLastCharEscaping = !isLastCharEscaping
+                } else {
+                    isLastCharEscaping = false
                 }
             }
 

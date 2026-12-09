@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.ai.mcp.actions
 
-import com.android.ddmlib.IDevice
+import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
+import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
@@ -12,7 +13,6 @@ import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
 import com.sickworm.intellij.jugg.ai.mcp.util.LastDeployTimestampRegistry
 import com.sickworm.intellij.jugg.platform.IPlatformApi
 import com.sickworm.intellij.jugg.platform.PlatformApi
-import com.sickworm.intellij.jugg.project.dependency.DependencyDiffResult
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,6 +79,65 @@ class WaitLogsMcpToolActionTest {
     }
 
     @Test
+    fun testExplicitSerialUsesDeviceDeployBaseline() {
+        registry.setTimestamp(projectDir.absolutePath, "04-19 09:00:00.000")
+        registry.setTimestamp(projectDir.absolutePath, "04-19 10:00:00.000", adb.serial)
+        adb.mainPids = setOf(1234)
+        adb.enqueueLine("04-19 10:00:01.000  1234  1234 I MyTag: DONE")
+
+        val result = WaitLogsMcpToolAction(registry).execute(
+            mapOf(
+                "projectDir" to ProjectDirNormalizer.normalizeProjectDir(projectDir.absolutePath),
+                "serial" to adb.serial,
+                "marker" to "DONE",
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("04-19 10:00:00.000", adb.lastSinceTime)
+    }
+
+    @Test
+    fun testOmittedSerialUsesResolvedDeviceDeployBaselineWhenProjectBaselineAbsent() {
+        val deviceOnlyRegistry = LastDeployTimestampRegistry()
+        deviceOnlyRegistry.setTimestamp(projectDir.absolutePath, "04-19 10:05:00.000", adb.serial)
+        adb.mainPids = setOf(1234)
+        adb.enqueueLine("04-19 10:05:01.000  1234  1234 I MyTag: DONE")
+
+        val result = WaitLogsMcpToolAction(deviceOnlyRegistry).execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "DONE",
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("marker", result.dataMap()["stopReason"])
+        assertEquals("04-19 10:05:00.000", adb.lastSinceTime)
+    }
+
+    @Test
+    fun testOmittedSerialPrefersResolvedDeviceBaselineOverProjectBaseline() {
+        registry.setTimestamp(projectDir.absolutePath, "04-19 09:00:00.000")
+        registry.setTimestamp(projectDir.absolutePath, "04-19 10:15:00.000", adb.serial)
+        adb.mainPids = setOf(1234)
+        adb.enqueueLine("04-19 10:15:01.000  1234  1234 I MyTag: DONE")
+
+        val result = WaitLogsMcpToolAction(registry).execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "DONE",
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("04-19 10:15:00.000", adb.lastSinceTime)
+    }
+
+    @Test
     fun testMarkerFromOtherAppIgnored() {
         // PID 9999 does not belong to our package
         adb.packageName = "com.example.app"
@@ -126,6 +185,142 @@ class WaitLogsMcpToolActionTest {
                 "projectDir" to projectDir.absolutePath,
                 "marker" to "NEVER_MATCH_THIS_MARKER_XYZ",
                 "timeoutMs" to 5000,
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("crash", result.dataMap()["stopReason"])
+    }
+
+    @Test
+    fun testRealAndroidCrashSequenceStopsWhenProcessDiesAfterFatalException() {
+        // Real Android logs FATAL EXCEPTION + stack trace before Process.killProcess() runs,
+        // so pidof still sees the crashing PID on the strong crash line and only becomes empty shortly after.
+        adb.packageName = "com.example.app"
+        adb.mainPids = setOf(1001)
+        adb.mainPidsByCall = listOf(setOf(1001), emptySet())
+        adb.enqueueLine("04-19 10:00:01.000  1001  1001 E AndroidRuntime: FATAL EXCEPTION: main")
+        adb.enqueueLine("04-19 10:00:01.002  1001  1001 E AndroidRuntime: java.lang.IllegalStateException: synthetic crash")
+
+        val action = WaitLogsMcpToolAction(registry)
+        val result = action.execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "NEVER_MATCH_THIS_MARKER_XYZ",
+                "timeoutMs" to 2000,
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("crash", result.dataMap()["stopReason"])
+        val logs = result.dataMap()["logs"] as String
+        assertTrue("Expected FATAL EXCEPTION in crash logs, got: $logs", logs.contains("FATAL EXCEPTION: main"))
+        assertTrue("Expected exception class in crash logs, got: $logs", logs.contains("IllegalStateException"))
+    }
+
+    @Test
+    fun testPreExistingCrashReplayedFromSinceTimeStopsWhenProcessAlreadyDead() {
+        // App crashed and died after sinceTime before wait-logs attached, so pidof is empty from the start.
+        // The replayed AndroidRuntime Process line identifies our target package as the crashed main process.
+        adb.packageName = "com.example.app"
+        adb.mainPids = emptySet()
+        adb.enqueueLine("04-19 10:00:01.000  1001  1001 E AndroidRuntime: FATAL EXCEPTION: main")
+        adb.enqueueLine("04-19 10:00:01.001  1001  1001 E AndroidRuntime: Process: com.example.app, PID: 1001")
+        adb.enqueueLine("04-19 10:00:01.002  1001  1001 E AndroidRuntime: java.lang.IllegalStateException: startup crash")
+
+        val action = WaitLogsMcpToolAction(registry)
+        val result = action.execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "NEVER_MATCH_THIS_MARKER_XYZ",
+                "timeoutMs" to 2000,
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("crash", result.dataMap()["stopReason"])
+        val logs = result.dataMap()["logs"] as String
+        assertTrue("Expected FATAL EXCEPTION in crash logs, got: $logs", logs.contains("FATAL EXCEPTION: main"))
+        assertTrue("Expected exception class in crash logs, got: $logs", logs.contains("IllegalStateException"))
+    }
+
+    @Test
+    fun testProcessRespawnAfterCrashStopsAsCrash() {
+        // Target PID 1001 logs FATAL EXCEPTION while alive, then Android auto-respawns the app with PID 2002.
+        adb.packageName = "com.example.app"
+        adb.mainPids = setOf(1001)
+        adb.mainPidsByCall = listOf(setOf(1001), setOf(2002))
+        adb.enqueueLine("04-19 10:00:01.000  1001  1001 E AndroidRuntime: FATAL EXCEPTION: main")
+        adb.enqueueLine("04-19 10:00:01.001  1001  1001 E AndroidRuntime: java.lang.IllegalStateException: respawn crash")
+
+        val action = WaitLogsMcpToolAction(registry)
+        val result = action.execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "NEVER_MATCH_THIS_MARKER_XYZ",
+                "timeoutMs" to 2000,
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+        assertEquals("crash", result.dataMap()["stopReason"])
+        val logs = result.dataMap()["logs"] as String
+        assertTrue("Expected FATAL EXCEPTION in crash logs, got: $logs", logs.contains("FATAL EXCEPTION: main"))
+        assertTrue("Expected exception class in crash logs, got: $logs", logs.contains("IllegalStateException"))
+    }
+
+    @Test
+    fun testUnrelatedProcessFatalExceptionDoesNotFalseStopWhileTargetAlive() {
+        // Different PID 9999 logs FATAL EXCEPTION while target PID 1001 stays alive across re-check intervals,
+        // then target PID 1001 logs the marker and wait-logs stops with stopReason="marker".
+        adb.packageName = "com.example.app"
+        adb.mainPids = setOf(1001)
+        adb.enqueueLine("04-19 10:00:01.000  9999  9999 E AndroidRuntime: FATAL EXCEPTION: main")
+
+        val emitter = Thread {
+            Thread.sleep(250L)
+            adb.enqueueLine("04-19 10:00:02.000  1001  1001 I MyTag: [JUGG_AR] DONE")
+        }
+        emitter.start()
+        try {
+            val action = WaitLogsMcpToolAction(registry)
+            val result = action.execute(
+                mapOf(
+                    "projectDir" to projectDir.absolutePath,
+                    "marker" to "\\[JUGG_AR\\] DONE",
+                    "timeoutMs" to 3000,
+                ),
+                runtime,
+            )
+
+            assertEquals(McpToolStatus.OK, result.status)
+            assertEquals("marker", result.dataMap()["stopReason"])
+            val logs = result.dataMap()["logs"] as String
+            assertTrue(logs.contains("[JUGG_AR] DONE"))
+        } finally {
+            emitter.join(1000L)
+        }
+    }
+
+    @Test
+    fun testNativeCrashReportedByDumperPidStopsWhenMainDies() {
+        // Native crash signal emitted by crash_dump/DEBUG PID 8888 while main PID 1001 is still alive,
+        // followed by main PID 1001 exiting.
+        adb.packageName = "com.example.app"
+        adb.mainPids = setOf(1001)
+        adb.mainPidsByCall = listOf(setOf(1001), emptySet())
+        adb.enqueueLine("04-19 10:00:01.000  8888  8888 F DEBUG: Fatal signal 11 (SIGSEGV), code 1")
+
+        val action = WaitLogsMcpToolAction(registry)
+        val result = action.execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "marker" to "NEVER_MATCH_THIS_MARKER_XYZ",
+                "timeoutMs" to 2000,
             ),
             runtime,
         )
@@ -498,6 +693,7 @@ class WaitLogsMcpToolActionTest {
 
     private fun buildRuntime(fakeAdb: IDeviceAdb, dir: File): IMcpRuntime {
         val device = Mockito.mock(IDevice::class.java)
+        Mockito.`when`(device.isOnline).thenReturn(fakeAdb.isOnline)
         PlatformApi.impl = object : IPlatformApi {
             override fun showDialog(
                 title: String,
@@ -506,12 +702,6 @@ class WaitLogsMcpToolActionTest {
                 cancelButtonText: String?,
                 isShowCancelButton: Boolean,
             ) = false
-
-            override fun showChangeConfirmDialog(
-                diffResult: DependencyDiffResult?,
-                isRunLater: Boolean,
-                logger: com.intellij.openapi.diagnostic.Logger,
-            ) = throw UnsupportedOperationException()
 
             override fun showUserAndPasswordInputDialog(
                 content: String,
@@ -525,7 +715,7 @@ class WaitLogsMcpToolActionTest {
             override fun getGradleJdkPath(project: Project, logger: com.intellij.openapi.diagnostic.Logger) = null
             override fun getAndroidHomePath(logger: com.intellij.openapi.diagnostic.Logger) = null
             override fun getIdeVersion() = "test"
-            override fun toDeviceAdb(device: IDevice): IDeviceAdb = fakeAdb
+            override fun getRuntimeInfo() = com.sickworm.intellij.jugg.project.runtime.RuntimeInfo("test", "test", "test", "")
             override fun isHasRelaunchActivityIssues(device: IDeviceAdb, logger: com.intellij.openapi.diagnostic.Logger) = false
             override fun invokeMcp(request: com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcRequest) =
                 throw UnsupportedOperationException()
@@ -538,15 +728,14 @@ class WaitLogsMcpToolActionTest {
         val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
         Mockito.`when`(deployTargetManager.getSelectedDevices()).thenReturn(listOf(device))
         Mockito.`when`(deployTargetManager.getConnectedDevices()).thenReturn(listOf(device))
+        Mockito.`when`(deployTargetManager.getTargetDevices(fakeAdb.serial)).thenReturn(listOf(device))
+        Mockito.`when`(deployTargetManager.createDeviceAdb(device)).thenReturn(fakeAdb)
         Mockito.`when`(deployTargetManager.getPackageName()).thenAnswer { resolvePackageName(fakeAdb) }
         Mockito.`when`(deployTargetManager.getPackageNameOrNull()).thenAnswer { resolvePackageName(fakeAdb) }
 
-        val project = Mockito.mock(Project::class.java)
-        Mockito.`when`(project.basePath).thenReturn(dir.absolutePath)
-
-        return object : IMcpRuntime {
+        return object : com.sickworm.intellij.jugg.ai.mcp.TestMcpRuntime() {
             override val logger = com.intellij.openapi.diagnostic.Logger.getInstance("WaitLogsTest")
-            override val project: Project = project
+            override val projectDir: String = dir.absolutePath
             override val deployTargetManager: IDeployTargetManager = deployTargetManager
             override val forceGradleCompileHelper: ForceGradleCompileHelper = FakeForceGradleCompileHelper()
             override val juggConfigurationRunner: IJuggConfigurationRunner = FakeJuggConfigurationRunner()
@@ -574,15 +763,19 @@ class WaitLogsMcpToolActionTest {
         /** When true, the first pidof call returns mainPids (so mainProcessEverSeen = true),
          *  then subsequent calls return empty (process dead). */
         var markMainProcessSeenThenDead: Boolean = false
+        /** Optional per-call pidof responses; after reaching the last entry, it repeats the last entry. */
+        var mainPidsByCall: List<Set<Int>>? = null
         private var pidofCallCount = 0
 
         private val logLines = java.util.concurrent.LinkedBlockingQueue<String>()
+        var lastSinceTime: String? = null
 
         fun enqueueLine(line: String) {
             logLines.offer(line)
         }
 
         override fun createLogcatSource(sinceTime: String): AdbLogcatSource {
+            lastSinceTime = sinceTime
             return object : AdbLogcatSource {
                 override fun nextLine(pollTimeoutMs: Long): String? =
                     logLines.poll(pollTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -599,16 +792,27 @@ class WaitLogsMcpToolActionTest {
         override fun execAdbShellCmd(cmd: String): String {
             return when {
                 cmd.startsWith("pidof") && !cmd.contains(":") -> {
-                    if (markMainProcessSeenThenDead) {
-                        val count = ++pidofCallCount
-                        // First call returns PIDs so mainProcessEverSeen = true; then returns empty
-                        if (count <= 1) mainPids.joinToString(" ") else ""
-                    } else {
-                        mainPids.joinToString(" ")
+                    val scripted = mainPidsByCall
+                    when {
+                        scripted != null -> {
+                            val idx = pidofCallCount++
+                            val pids = if (idx < scripted.size) scripted[idx] else scripted.lastOrNull().orEmpty()
+                            pids.joinToString(" ")
+                        }
+                        markMainProcessSeenThenDead -> {
+                            val count = ++pidofCallCount
+                            // First call returns PIDs so mainProcessEverSeen = true; then returns empty
+                            if (count <= 1) mainPids.joinToString(" ") else ""
+                        }
+                        else -> mainPids.joinToString(" ")
                     }
                 }
                 cmd.contains("ps") && cmd.contains(packageName) -> {
-                    (subPids + mainPids).joinToString("\n") { pid ->
+                    val activeMainPids = mainPidsByCall?.let { scripted ->
+                        val idx = (pidofCallCount - 1).coerceAtLeast(0)
+                        if (idx < scripted.size) scripted[idx] else scripted.lastOrNull().orEmpty()
+                    } ?: mainPids
+                    (subPids + activeMainPids).joinToString("\n") { pid ->
                         "u0_a123    $pid  1234 1234 S $packageName"
                     }
                 }

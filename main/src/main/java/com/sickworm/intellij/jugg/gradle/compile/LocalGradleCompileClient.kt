@@ -3,15 +3,15 @@ package com.sickworm.intellij.jugg.gradle.compile
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.compiler.BuildTarget
+import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
 import com.sickworm.intellij.jugg.compiler.isWindows
-import com.sickworm.intellij.jugg.project.data.ModuleBuildPathInfo
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.logger.getInstance
 import com.sickworm.intellij.jugg.platform.PlatformApi
-import com.sickworm.intellij.jugg.project.JuggInternalException
-import com.sickworm.intellij.jugg.project.JuggPathManager
-import com.sickworm.intellij.jugg.project.ProjectInfoSerializer
+import com.sickworm.intellij.jugg.JuggInternalException
+import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
 import com.sickworm.intellij.jugg.project.dependency.DependencyDiffResult
 import com.sickworm.intellij.jugg.project.dependency.DependencyDiffResultSet
 import com.sickworm.intellij.jugg.project.dependency.convertToAbsolutePath
@@ -226,7 +226,7 @@ class LocalGradleCompileClient(
             logger.info("isCanUseBackupClasspath is false, skip fetchClasspathResult")
             return null
         }
-        if (!JuggSettings.isEnableBackupClasspath) {
+        if (!JuggSettings.finalIsEnableBackupClasspath) {
             logger.info("isSupportsBackupClasspath is false, skip fetchClasspathResult")
             return null
         }
@@ -416,21 +416,22 @@ class LocalGradleCompileClient(
         fun buildCompileEnv(project: Project, logger: Logger): List<String> {
             val gradleJdkPath = PlatformApi.getGradleJdkPath(project, logger)
             val androidHomePath = PlatformApi.getAndroidHomePath(logger)
-            val envArray: MutableList<String> = PlatformApi.getEnvironmentVariables(logger).entries
-                .filter {
-                    it.key != "JAVA_HOME" && it.key != "ANDROID_HOME"
-                }
-                .map {
-                    "${it.key}=${it.value}"
-                }
-                .toMutableList()
-            if (gradleJdkPath != null) {
-                envArray.add("JAVA_HOME=$gradleJdkPath")
+            val envMap = LinkedHashMap(PlatformApi.getEnvironmentVariables(logger))
+            if (!gradleJdkPath.isNullOrBlank()) {
+                envMap["JAVA_HOME"] = gradleJdkPath
+            } else if (envMap["JAVA_HOME"].isNullOrBlank()) {
+                resolveHostJavaHome()?.let { envMap["JAVA_HOME"] = it }
             }
-            if (androidHomePath != null) {
-                envArray.add("ANDROID_HOME=$androidHomePath")
+            if (!androidHomePath.isNullOrBlank()) {
+                envMap["ANDROID_HOME"] = androidHomePath
             }
-            return envArray
+            return envMap.map { (key, value) -> "$key=$value" }
+        }
+
+        private fun resolveHostJavaHome(): String? {
+            val javaHome = System.getProperty("java.home")?.takeIf { it.isNotBlank() } ?: return null
+            val hasJava = File(javaHome, "bin/java").exists() || File(javaHome, "bin/java.exe").exists()
+            return javaHome.takeIf { hasJava }
         }
 
     }

@@ -36,7 +36,7 @@ class InlineMethodDetector(
 
         logger.debug("InlineMethodDetector: checking method inlining using mapping file: ${mappingFile.absolutePath}")
 
-        val result = mutableListOf<EffectedClassNode>()
+        val resultByClassName = LinkedHashMap<String, EffectedClassNode>()
 
         val classObfuscator = ClassObfuscator.fromMappingFile(mappingFile)
 
@@ -56,28 +56,26 @@ class InlineMethodDetector(
                     // These classes need to be recompiled because they contain inlined code
                     invocationSites.forEach { inlinedIntoClass ->
                         // logger.debug("InlineMethodDetector: Class ${classNode.className} method ${method.name} is inlined into $inlinedIntoClass")
-
-                        // Check if this inlined class is not already in the result
-                        val existing = result.find { it.className == inlinedIntoClass }
+                        val targetClassSigName = inlinedIntoClass.classSigName
+                        val existing = resultByClassName[targetClassSigName]
                         if (existing != null) {
-                            // Merge with existing
-                            val updated = existing.copy(
+                            resultByClassName[targetClassSigName] = existing.copy(
                                 effectedByClasses = (existing.effectedByClasses + classNode.className).distinct()
                             )
-                            result[result.indexOf(existing)] = updated
                         } else {
-                            result.add(EffectedClassNode(
-                                className = inlinedIntoClass.classSigName,
+                            resultByClassName[targetClassSigName] = EffectedClassNode(
+                                className = targetClassSigName,
                                 sourceFileName = EffectedClassNode.SOURCE_NOT_FOUND,
                                 effectedByClasses = listOf(classNode.className),
                                 effectedType = EffectedClassNode.EffectedType.INLINE_IMPL_CHANGE
-                            ))
+                            )
                         }
                     }
                 }
             }
         }
 
+        val result = resultByClassName.values.toList()
         logger.debug("InlineMethodDetector: returning ${result.size} effected class nodes: ${result.map { it.className }}")
         return result
     }

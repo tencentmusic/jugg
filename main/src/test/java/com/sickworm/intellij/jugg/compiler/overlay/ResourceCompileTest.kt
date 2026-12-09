@@ -418,7 +418,8 @@ open class ResourceCompileTest {
         )
 
         val result = resourceOverlayCompiler.compile(task)
-        checkArscResult(task, result, 33, isRJavaChanged = false)
+        // Keep in sync with android_demo_project/app/src/main/res (includes activity_e2e_probe.xml).
+        checkArscResult(task, result, 37, isRJavaChanged = false)
     }
 
     @Test
@@ -560,6 +561,155 @@ open class ResourceCompileTest {
             deleteRecursively()
             mkdirs()
         }
+        val frameworkXml = writeStyleXml(
+            styleResDir,
+            "values/style_probe_framework.xml",
+            """
+                <resources>
+                    <style name="StyleProbeFramework" parent="StyleProbeBase">
+                        <item name="android:textColor">#FF123456</item>
+                    </style>
+                </resources>
+            """.trimIndent(),
+        )
+        val localXml = writeStyleXml(
+            styleResDir,
+            "values/style_probe_local.xml",
+            """
+                <resources>
+                    <style name="StyleProbeLocal" parent="StyleProbeBase">
+                        <item name="styleProbeToken">303</item>
+                    </style>
+                </resources>
+            """.trimIndent(),
+        )
+        val deleteXml = writeStyleXml(
+            styleResDir,
+            "values/style_probe_delete.xml",
+            """
+                <resources>
+                    <style name="StyleProbeDelete" parent="StyleProbeBase">
+                        <item name="android:textSize">22sp</item>
+                    </style>
+                </resources>
+            """.trimIndent(),
+        )
+        val parentRemovedXml = writeStyleXml(
+            styleResDir,
+            "values/style_probe_parent.xml",
+            """
+                <resources>
+                    <style name="StyleProbeParentRemoval">
+                        <item name="android:textSize">22sp</item>
+                    </style>
+                </resources>
+            """.trimIndent(),
+        )
+        val v31Xml = writeStyleXml(
+            styleResDir,
+            "values-v31/style_probe_configuration.xml",
+            """
+                <resources>
+                    <style name="StyleProbeConfiguration" parent="StyleProbeBase">
+                        <item name="android:textColor">#FF654321</item>
+                    </style>
+                </resources>
+            """.trimIndent(),
+        )
+
+        val task = CompileTask(
+            listOf(frameworkXml, localXml, deleteXml, parentRemovedXml, v31Xml).map {
+                CompileFile(CompileFile.Type.Resource, it, styleResDir, mockModule)
+            },
+            stagingDir,
+        )
+        stagingDir.clearDir()
+        val result = resourceOverlayCompiler.compile(task)
+        checkArscResult(task, result, 0, isRJavaChanged = false)
+
+        val arscFile = result.outputs.first { it.relativeFile.path == ARSC_FILE_NAME }.file
+        val dump = dumpCompiledResources(arscFile)
+
+        val frameworkBlock = extractStyleBlock(dump, "StyleProbeFramework")
+        assertTrue(frameworkBlock.contains("() (style) size=1"), frameworkBlock)
+        assertTrue(frameworkBlock.contains("0x01010098=#ff123456"), frameworkBlock)
+        assertFalse(frameworkBlock.contains("#ffff0000"), frameworkBlock)
+
+        val localBlock = extractStyleBlock(dump, "StyleProbeLocal")
+        assertTrue(localBlock.contains("() (style) size=1"), localBlock)
+        assertTrue(localBlock.contains("=303"), localBlock)
+        assertFalse(localBlock.contains("=101"), localBlock)
+
+        val deleteBlock = extractStyleBlock(dump, "StyleProbeDelete")
+        assertTrue(deleteBlock.contains("() (style) size=1"), deleteBlock)
+        assertTrue(deleteBlock.contains("0x01010095=22.000000sp"), deleteBlock)
+        assertFalse(deleteBlock.contains("0x01010098="), deleteBlock)
+
+        val parentBlock = extractStyleBlock(dump, "StyleProbeParentRemoval")
+        assertTrue(parentBlock.contains("() (style) size=1"), parentBlock)
+        assertFalse(parentBlock.contains("parent="), parentBlock)
+        assertTrue(parentBlock.contains("0x01010095=22.000000sp"), parentBlock)
+
+        val configBlock = extractStyleBlock(dump, "StyleProbeConfiguration")
+        assertTrue(configBlock.contains("() (style) size=1"), configBlock)
+        assertTrue(configBlock.contains("0x01010098=#ffff0000"), configBlock)
+        assertTrue(configBlock.contains("(v31) (style) size=1"), configBlock)
+        assertTrue(configBlock.contains("0x01010098=#ff654321"), configBlock)
+        assertFalse(configBlock.contains("#ffaa0000"), configBlock)
+    }
+
+    private fun writeStyleXml(resRoot: File, relativePath: String, content: String): File {
+        return File(resRoot, relativePath).apply {
+            parentFile.mkdirs()
+            writeText(content)
+        }
+    }
+
+    private fun dumpCompiledResources(arscFile: File): String {
+        val baselineApk = getContext().apkInfos.first().baseApk!!.apkFile
+        val manifestBytes = ZipFile(baselineApk).use { zip ->
+            zip.getInputStream(zip.getEntry("AndroidManifest.xml")).readBytes()
+        }
+        val tempApk = File(buildDir, "style_override_dump.apk").apply { delete() }
+        ZipOutputStream(tempApk.outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
+            zos.write(manifestBytes)
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry(ARSC_FILE_NAME))
+            zos.write(arscFile.readBytes())
+            zos.closeEntry()
+        }
+        val errorFile = File(buildDir, "style_override_dump.err").apply { delete() }
+        val process = ProcessBuilder(
+            Aapt2DaemonInvoker.getEmbeddedAapt2().absolutePath,
+            "dump",
+            "resources",
+            tempApk.absolutePath,
+        )
+            .redirectError(errorFile)
+            .start()
+        val output = process.inputStream.bufferedReader().use { it.readText() }
+        val exitCode = process.waitFor()
+        val error = if (errorFile.exists()) errorFile.readText() else ""
+        assertEquals(0, exitCode, error)
+        return output
+    }
+
+    private fun extractStyleBlock(dump: String, styleName: String): String {
+        val lines = dump.lineSequence().toList()
+        val startIndex = lines.indexOfFirst { it.trim().endsWith("style/$styleName") }
+        assertTrue(startIndex >= 0, "style/$styleName not found in resources dump")
+        val endIndex = ((startIndex + 1) until lines.size)
+            .firstOrNull { lines[it].trim().startsWith("resource ") || lines[it].trim().startsWith("type ") }
+            ?: lines.size
+        return lines.subList(startIndex, endIndex).joinToString("\n")
+    }
+    @Test
+    fun compileOverrideExistingStyleItemsAndParentAcrossRounds() {
+        val styleResDir = File(buildDir, "style_override_res").apply {
+            deleteRecursively()
+            mkdirs()
+        }
         val defaultXml = writeStyleXml(
             styleResDir,
             "values/styles.xml",
@@ -633,50 +783,4 @@ open class ResourceCompileTest {
         assertFalse(secondBlock.contains("#ff654321"), secondBlock)
     }
 
-    private fun writeStyleXml(resRoot: File, relativePath: String, content: String): File {
-        return File(resRoot, relativePath).apply {
-            parentFile.mkdirs()
-            writeText(content)
-        }
-    }
-
-    private fun dumpCompiledResources(arscFile: File): String {
-        val baselineApk = getContext().apkInfos.first().baseApk!!.apkFile
-        val manifestBytes = ZipFile(baselineApk).use { zip ->
-            zip.getInputStream(zip.getEntry("AndroidManifest.xml")).readBytes()
-        }
-        val tempApk = File(buildDir, "style_override_dump.apk").apply { delete() }
-        ZipOutputStream(tempApk.outputStream()).use { zos ->
-            zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
-            zos.write(manifestBytes)
-            zos.closeEntry()
-            zos.putNextEntry(ZipEntry(ARSC_FILE_NAME))
-            zos.write(arscFile.readBytes())
-            zos.closeEntry()
-        }
-        val errorFile = File(buildDir, "style_override_dump.err").apply { delete() }
-        val process = ProcessBuilder(
-            Aapt2DaemonInvoker.getEmbeddedAapt2().absolutePath,
-            "dump",
-            "resources",
-            tempApk.absolutePath,
-        )
-            .redirectError(errorFile)
-            .start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }
-        val exitCode = process.waitFor()
-        val error = if (errorFile.exists()) errorFile.readText() else ""
-        assertEquals(0, exitCode, error)
-        return output
-    }
-
-    private fun extractStyleBlock(dump: String, styleName: String): String {
-        val lines = dump.lineSequence().toList()
-        val startIndex = lines.indexOfFirst { it.trim().endsWith("style/$styleName") }
-        assertTrue(startIndex >= 0, "style/$styleName not found in resources dump")
-        val endIndex = ((startIndex + 1) until lines.size)
-            .firstOrNull { lines[it].trim().startsWith("resource ") || lines[it].trim().startsWith("type ") }
-            ?: lines.size
-        return lines.subList(startIndex, endIndex).joinToString("\n")
-    }
 }

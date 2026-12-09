@@ -1,12 +1,135 @@
-"""Tests for subcommand argument parsing (tap, view-locate, view-inspect, etc.)."""
+"""Tests for subcommand argument parsing and local CLI control commands."""
 
+import contextlib
+import io
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 # Ensure modules are importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts", "py"))
+
+
+class StopCommandTest(unittest.TestCase):
+
+    def setUp(self):
+        from cmd import cmd_stop
+        self.command = cmd_stop
+        self.original_runtime_type = cmd_stop.jugglib.runtime_type_override
+        self.original_json_mode = cmd_stop.jugglib.json_mode
+
+    def tearDown(self):
+        self.command.jugglib.runtime_type_override = self.original_runtime_type
+        self.command.jugglib.json_mode = self.original_json_mode
+
+    def test_invokes_launcher_without_resolving_runtime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            launcher = Path(temp, "jugg-standalone")
+            launcher.touch()
+            completed = subprocess.CompletedProcess([], 0, "Stopped all Jugg standalone runtimes.\n", "")
+            output = io.StringIO()
+
+            with patch.object(self.command.jugglib, "_standalone_launcher_path", return_value=launcher), \
+                 patch.object(self.command.jugglib, "resolve_port", side_effect=AssertionError("must not resolve Runtime")), \
+                 patch.object(self.command.subprocess, "run", return_value=completed) as run, \
+                 contextlib.redirect_stdout(output):
+                self.command.cmd_stop([])
+
+            self.assertEqual([str(launcher), "--stop-all"], run.call_args[0][0])
+            self.assertIn("Stopped all Jugg standalone runtimes.", output.getvalue())
+
+    def test_windows_batch_launcher_uses_cmd_s_outer_quoting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            launcher_dir = Path(temp) / "Program Files (x86)" / "Jugg & Tools"
+            launcher_dir.mkdir(parents=True)
+            launcher = launcher_dir / "jugg-standalone.bat"
+            launcher.write_text("@echo off\n")
+            completed = subprocess.CompletedProcess([], 0, "Stopped all Jugg standalone runtimes.\n", "")
+            output = io.StringIO()
+
+            with patch.object(self.command.jugglib, "_standalone_launcher_path", return_value=launcher), \
+                 patch.object(self.command.jugglib.sys, "platform", "win32"), \
+                 patch.object(self.command.subprocess, "run", return_value=completed) as run, \
+                 contextlib.redirect_stdout(output):
+                self.command.cmd_stop([])
+
+            command = run.call_args[0][0]
+            self.assertIsInstance(command, str)
+            self.assertEqual(f'cmd /d /s /c ""{launcher}" --stop-all"', command)
+            self.assertFalse(run.call_args[1].get("shell", False))
+
+    def test_windows_batch_launcher_quotes_unspaced_metacharacters(self):
+        with tempfile.TemporaryDirectory() as temp:
+            launcher_dir = Path(temp) / "A&B"
+            launcher_dir.mkdir(parents=True)
+            launcher = launcher_dir / "jugg-standalone.cmd"
+            launcher.write_text("@echo off\n")
+            completed = subprocess.CompletedProcess([], 0, "Stopped all Jugg standalone runtimes.\n", "")
+            output = io.StringIO()
+
+            with patch.object(self.command.jugglib, "_standalone_launcher_path", return_value=launcher), \
+                 patch.object(self.command.jugglib.sys, "platform", "win32"), \
+                 patch.object(self.command.subprocess, "run", return_value=completed) as run, \
+                 contextlib.redirect_stdout(output):
+                self.command.cmd_stop([])
+
+            command = run.call_args[0][0]
+            self.assertIsInstance(command, str)
+            self.assertEqual(f'cmd /d /s /c ""{launcher}" --stop-all"', command)
+            self.assertFalse(run.call_args[1].get("shell", False))
+
+    def test_rejects_idea_runtime(self):
+        self.command.jugglib.runtime_type_override = "idea"
+        error = io.StringIO()
+
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.command.cmd_stop([])
+
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("only available for the standalone Runtime", error.getvalue())
+
+    def test_launcher_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            launcher = Path(temp, "jugg-standalone")
+            launcher.touch()
+            completed = subprocess.CompletedProcess([], 7, "", "Unable to stop runtime.\n")
+            error = io.StringIO()
+
+            with patch.object(self.command.jugglib, "_standalone_launcher_path", return_value=launcher), \
+                 patch.object(self.command.subprocess, "run", return_value=completed), \
+                 contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+                self.command.cmd_stop([])
+
+            self.assertEqual(1, raised.exception.code)
+            self.assertIn("Unable to stop runtime.", error.getvalue())
+
+    def test_json_failure_prefers_bootstrap_error_over_launcher_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            launcher = Path(temp, "jugg-standalone")
+            launcher.touch()
+            completed = subprocess.CompletedProcess(
+                [],
+                1,
+                "Jugg standalone max open files: 65536\n",
+                "IllegalStateException: Failed to stop standalone Runtime processes: [123]\n",
+            )
+            output = io.StringIO()
+            self.command.jugglib.json_mode = True
+
+            with patch.object(self.command.jugglib, "_standalone_launcher_path", return_value=launcher), \
+                 patch.object(self.command.subprocess, "run", return_value=completed), \
+                 contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+                self.command.cmd_stop([])
+
+            result = json.loads(output.getvalue())
+            self.assertEqual("ERROR", result["status"])
+            self.assertIn("Failed to stop standalone Runtime processes", result["message"])
+            self.assertNotIn("max open files", result["message"])
 
 
 class TapBuildParamsTest(unittest.TestCase):
@@ -21,9 +144,39 @@ class TapBuildParamsTest(unittest.TestCase):
         self.assertEqual(result["text"], "Login")
 
     def test_coordinate_mode(self):
-        result = self.build(["--x", "540", "--y", "960"])
-        self.assertEqual(result["x"], 540.0)
-        self.assertEqual(result["y"], 960.0)
+        for unit in ("dp", "px"):
+            with self.subTest(unit=unit):
+                result = self.build(["--x", "540", "--y", "960", "--unit", unit])
+                self.assertEqual(result["action"], "tap")
+                self.assertEqual(result["x"], 540.0)
+                self.assertEqual(result["y"], 960.0)
+                self.assertEqual(result["unit"], unit)
+
+    def test_coordinate_mode_without_unit_fails(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.build(["--x", "540", "--y", "960"])
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("Absolute coordinates require --unit dp or px", error.getvalue())
+
+    def test_coordinate_mode_invalid_unit_fails(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.build(["--x", "540", "--y", "960", "--unit", "sp"])
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("Absolute coordinates require --unit dp or px", error.getvalue())
+
+    def test_unit_without_absolute_coords_fails(self):
+        for args in (
+            ["--text", "Login", "--unit", "dp"],
+            ["--xPercent", "50", "--yPercent", "80", "--unit", "px"],
+        ):
+            with self.subTest(args=args):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+                    self.build(args)
+                self.assertEqual(1, raised.exception.code)
+                self.assertIn("--unit requires absolute --x and --y coordinates", error.getvalue())
 
     def test_percent_mode(self):
         result = self.build(["--xPercent", "50", "--yPercent", "80"])
@@ -31,16 +184,22 @@ class TapBuildParamsTest(unittest.TestCase):
         self.assertEqual(result["yPercent"], 80.0)
 
     def test_swipe_without_end_coords_fails(self):
-        with self.assertRaises(SystemExit):
-            self.build(["--x", "540", "--y", "960", "--action", "swipe"])
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.build(["--x", "540", "--y", "960", "--unit", "px", "--action", "swipe"])
+        self.assertEqual(1, raised.exception.code)
+        self.assertIn("swipe requires --endX and --endY", error.getvalue())
 
     def test_swipe_with_full_coords(self):
         result = self.build([
-            "--x", "540", "--y", "960",
+            "--x", "540", "--y", "960", "--unit", "px",
             "--endX", "540", "--endY", "200",
             "--action", "swipe",
         ])
         self.assertEqual(result["action"], "swipe")
+        self.assertEqual(result["x"], 540.0)
+        self.assertEqual(result["y"], 960.0)
+        self.assertEqual(result["unit"], "px")
         self.assertEqual(result["endX"], 540.0)
         self.assertEqual(result["endY"], 200.0)
 
@@ -154,19 +313,178 @@ class LayoutDumpBuildParamsTest(unittest.TestCase):
         self.assertTrue(result["allWindows"])
 
 
-class SshInfoBuildParamsTest(unittest.TestCase):
+class RemoteCommandBuildParamsTest(unittest.TestCase):
 
     def setUp(self):
-        from cmd.cmd_ssh_info import build_params
+        from cmd.cmd_remote_command import build_params
         self.build = build_params
 
-    def test_no_reason_fails(self):
+    def test_missing_command_or_reason_fails(self):
         with self.assertRaises(SystemExit):
             self.build([])
+        with self.assertRaises(SystemExit):
+            self.build(["--command", "ls -la"])
+        with self.assertRaises(SystemExit):
+            self.build(["--reason", "inspect workspace"])
 
-    def test_reason(self):
-        result = self.build(["--reason", "investigating crash"])
-        self.assertEqual(result["reason"], "investigating crash")
+    def test_command_and_reason(self):
+        result = self.build(["--command", "git status", "--reason", "investigating build"])
+        self.assertEqual(result, {"command": "git status", "reason": "investigating build"})
+
+    def test_cmd_alias_confirm_and_timeout(self):
+        result = self.build([
+            "--cmd", "ls -la",
+            "--reason", "inspect outputs",
+            "--confirm", "true",
+            "--timeoutSeconds", "45",
+        ])
+        self.assertEqual(result, {
+            "command": "ls -la",
+            "reason": "inspect outputs",
+            "confirm": True,
+            "timeoutSeconds": 45,
+        })
+
+    def test_invalid_confirm_or_timeout_fails(self):
+        with self.assertRaises(SystemExit):
+            self.build(["--command", "pwd", "--reason", "check", "--confirm", "yes"])
+        with self.assertRaises(SystemExit):
+            self.build(["--command", "pwd", "--reason", "check", "--timeoutSeconds", "abc"])
+
+    def test_confirmation_required_output_and_exit_code(self):
+        import io
+        from unittest import mock
+        import jugglib
+        from cmd.cmd_remote_command import cmd_remote_command
+
+        response = {
+            "result": {
+                "structuredContent": {
+                    "status": "ERROR",
+                    "errorCode": "CONFIRMATION_REQUIRED",
+                    "message": "remote-command requires explicit user authorization",
+                    "data": {
+                        "target": "dev@10.0.0.2:22",
+                        "remoteProjectPath": "/workspace/demo",
+                        "command": "git status",
+                        "reason": "inspect",
+                        "confirmation": {
+                            "title": "Confirm remote command execution",
+                            "message": "Approval required",
+                            "confirmLabel": "Run remote command",
+                            "cancelLabel": "Cancel",
+                        },
+                    },
+                    "artifacts": [],
+                }
+            }
+        }
+        stderr_buf = io.StringIO()
+        with mock.patch.object(jugglib, "json_mode", False), \
+             mock.patch.object(jugglib, "resolve_project_dir", return_value="/tmp/demo"), \
+             mock.patch.object(jugglib, "resolve_port", return_value=12320), \
+             mock.patch.object(jugglib, "raw_call", return_value=response), \
+             mock.patch("sys.stderr", stderr_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                cmd_remote_command(["--command", "git status", "--reason", "inspect"])
+        self.assertEqual(ctx.exception.code, 1)
+        err_text = stderr_buf.getvalue()
+        self.assertIn("Confirm remote command execution", err_text)
+        self.assertIn("dev@10.0.0.2:22", err_text)
+        self.assertIn("--confirm true", err_text)
+
+    def test_json_mode_ok_and_error_exit_codes(self):
+        import io
+        import json
+        from unittest import mock
+        import jugglib
+        from cmd.cmd_remote_command import cmd_remote_command
+
+        ok_resp = {
+            "result": {
+                "structuredContent": {
+                    "status": "OK",
+                    "message": "remote-command executed successfully (exit code 0).",
+                    "data": {"exitCode": 0, "target": "dev@10.0.0.2:22", "remoteProjectPath": "/workspace/demo"},
+                    "artifacts": [],
+                }
+            }
+        }
+        stdout_buf = io.StringIO()
+        with mock.patch.object(jugglib, "json_mode", True), \
+             mock.patch.object(jugglib, "resolve_project_dir", return_value="/tmp/demo"), \
+             mock.patch.object(jugglib, "resolve_port", return_value=12320), \
+             mock.patch.object(jugglib, "raw_call", return_value=ok_resp), \
+             mock.patch("sys.stdout", stdout_buf):
+            cmd_remote_command(["--command", "pwd", "--reason", "check", "--confirm", "true"])
+        parsed = json.loads(stdout_buf.getvalue())
+        self.assertEqual(parsed["status"], "OK")
+        self.assertEqual(parsed["data"]["exitCode"], 0)
+
+        err_resp = {
+            "result": {
+                "structuredContent": {
+                    "status": "ERROR",
+                    "errorCode": "CONFIRMATION_REQUIRED",
+                    "message": "approval needed",
+                    "data": {},
+                    "artifacts": [],
+                }
+            }
+        }
+        stdout_buf = io.StringIO()
+        with mock.patch.object(jugglib, "json_mode", True), \
+             mock.patch.object(jugglib, "resolve_project_dir", return_value="/tmp/demo"), \
+             mock.patch.object(jugglib, "resolve_port", return_value=12320), \
+             mock.patch.object(jugglib, "raw_call", return_value=err_resp), \
+             mock.patch("sys.stdout", stdout_buf):
+            with self.assertRaises(SystemExit) as ctx:
+                cmd_remote_command(["--command", "pwd", "--reason", "check"])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(json.loads(stdout_buf.getvalue())["errorCode"], "CONFIRMATION_REQUIRED")
+
+    def test_http_timeout_exceeds_command_timeout_for_default_and_custom_values(self):
+        import io
+        from unittest import mock
+        import jugglib
+        from cmd.cmd_remote_command import cmd_remote_command
+
+        ok_resp = {
+            "result": {
+                "structuredContent": {
+                    "status": "OK",
+                    "message": "remote-command executed successfully (exit code 0).",
+                    "data": {"exitCode": 0},
+                    "artifacts": [],
+                }
+            }
+        }
+        with mock.patch.object(jugglib, "json_mode", True), \
+             mock.patch.object(jugglib, "resolve_project_dir", return_value="/tmp/demo"), \
+             mock.patch.object(jugglib, "resolve_port", return_value=12320), \
+             mock.patch.object(jugglib, "raw_call", return_value=ok_resp) as mock_raw, \
+             mock.patch("sys.stdout", io.StringIO()):
+            cmd_remote_command(["--command", "pwd", "--reason", "check", "--confirm", "true"])
+            self.assertEqual(mock_raw.call_args[1]["timeout"], 180)
+
+            cmd_remote_command([
+                "--command", "sleep 200",
+                "--reason", "long check",
+                "--confirm", "true",
+                "--timeout-seconds", "300",
+            ])
+            self.assertEqual(mock_raw.call_args[1]["timeout"], 360)
+
+        # Also verify raw_call propagates timeout to http_post for both registered and unregistered standalone projects.
+        jugglib.reset_runtime_selection()
+        jugglib._selected_project_dir = "/tmp/demo"
+        jugglib._selected_project_registered = False
+        with mock.patch.object(jugglib, "http_post", return_value=ok_resp) as mock_post:
+            jugglib.raw_call(12320, "remote-command", {"projectDir": "/tmp/demo"}, timeout=360)
+            self.assertEqual(mock_post.call_args[1]["timeout"], 360)
+            jugglib.raw_call(12320, "remote-command", {"projectDir": "/tmp/demo"}, timeout=360)
+            self.assertEqual(mock_post.call_args[1]["timeout"], 360)
+        jugglib.reset_runtime_selection()
 
 
 class InstrumentBuildParamsTest(unittest.TestCase):

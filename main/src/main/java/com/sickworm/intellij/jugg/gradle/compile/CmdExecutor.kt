@@ -2,7 +2,7 @@ package com.sickworm.intellij.jugg.gradle.compile
 
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.isWindows
-import com.sickworm.intellij.jugg.project.JuggException
+import com.sickworm.intellij.jugg.JuggException
 import kotlinx.coroutines.*
 import java.io.File
 import java.io.IOException
@@ -161,9 +161,11 @@ class CmdExecutor(
                 return@synchronized null
             }
             try {
+                // Pass null for an empty env list so Runtime.exec inherits the parent environment
+                // instead of launching the child process with an empty environment.
                 Runtime.getRuntime().exec(
                     commands,
-                    envArray?.toTypedArray(),
+                    envArray?.takeIf { it.isNotEmpty() }?.toTypedArray(),
                     workingDir,
                 ).also { currentRunningProcess = it }
             } finally {
@@ -306,6 +308,7 @@ class CmdExecutor(
     }
 }
 
+// Pass the command and password through the child environment so Tcl cannot expand their contents.
 internal fun buildExpectCommand(command: String, password: String): Array<String> = arrayOf(
     "/usr/bin/env",
     "JUGG_EXPECT_COMMAND=$command",

@@ -18,12 +18,36 @@ abstract class ForceGradleCompileHelper {
         useCleanAndReinstall: Boolean = false,
     ): GradleCompileExecutionResult
 
+    /** Executes the Gradle fallback for one request-scoped device when the Host supports deployment. */
+    open fun executeGradleCompileBlockingForDevice(
+        autoConfirm: Boolean = true,
+        useCleanAndReinstall: Boolean = false,
+        targetDeviceSerial: String?,
+    ): GradleCompileExecutionResult {
+        return executeGradleCompileBlocking(autoConfirm, useCleanAndReinstall)
+    }
+
     abstract fun resolveExecutionType(): String
 
-    abstract fun requestRemoteSshInfo(
-        requestedBy: String,
-        reason: String,
-    ): RemoteSshInfoResult
+    open fun resolveRemoteCommandTarget(): RemoteCommandTargetResolution {
+        return RemoteCommandTargetResolution(
+            available = false,
+            errorMessage = "current run configuration is not remote compile",
+        )
+    }
+
+    open fun executeRemoteCommand(
+        command: String,
+        timeoutSeconds: Int,
+    ): RemoteCommandExecutionResult {
+        return RemoteCommandExecutionResult(
+            exitCode = -1,
+            timedOut = false,
+            target = "",
+            remoteProjectPath = "",
+            errorMessage = "remote command execution is not supported",
+        )
+    }
 }
 
 data class GradleCompileExecutionResult(
@@ -34,12 +58,18 @@ data class GradleCompileExecutionResult(
     val detail: String = "",
 )
 
-data class RemoteSshInfoResult(
-    val approved: Boolean,
-    val message: String,
-    val user: String? = null,
-    val ip: String? = null,
-    val port: Int? = null,
-    val password: String? = null,
-    val sshLoginCommand: String? = null,
+data class RemoteCommandTargetResolution(
+    val available: Boolean,
+    val target: String? = null,
+    val remoteProjectPath: String? = null,
+    val errorMessage: String? = null,
+)
+
+data class RemoteCommandExecutionResult(
+    val exitCode: Int,
+    val timedOut: Boolean,
+    val target: String,
+    val remoteProjectPath: String,
+    val output: String = "",
+    val errorMessage: String? = null,
 )

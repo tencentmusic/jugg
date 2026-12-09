@@ -1,6 +1,8 @@
 package com.sickworm.intellij.jugg.ai.skills
 
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonElement
+import com.google.gson.JsonPrimitive
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -8,7 +10,8 @@ import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.ai.skills.agents.AgentHookConfigStyle
 import com.sickworm.intellij.jugg.ai.skills.agents.AgentHookTarget
 import com.sickworm.intellij.jugg.ai.skills.agents.InstallAgents
-import com.sickworm.intellij.jugg.project.JuggGlobalPathManager
+import com.sickworm.intellij.jugg.logger.JuggLogger
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -24,7 +27,70 @@ import java.nio.file.StandardCopyOption
 object JuggHookInstaller {
     private const val MATCHER_ALL = "*"
     private const val CLIENT_OPTION = "--client"
+    private const val UTF8_BOM = "\uFEFF"
+    private val MANAGED_HOOK_SCRIPT_REGEX = run {
+        val clients = (InstallClient.values().map { it.cliName } + "antigravity")
+            .joinToString("|") { Regex.escape(it) }
+        Regex("""[/\\]skills[/\\]hooks[/\\](start|stop|edit|command)\.py["']?\s+--client\s+["']?(?:$clients)["']?(?:\s|$)""")
+    }
     private val gson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
+    private val logger by lazy { JuggLogger.getGlobalLogger("JuggHookInstaller") }
+
+    /** Updates only Jugg-managed hook paths in known agent configuration files. */
+    fun relocateManagedPaths(oldRoot: File, newRoot: File, userHome: File) {
+        val replacements = listOf("skills/hooks", "bin/jugg").flatMap { suffix ->
+            val oldPath = File(oldRoot, suffix).path.replace('\\', '/')
+            val newPath = hookPath(File(newRoot.canonicalFile, suffix).path.replace('\\', '/'))
+            listOf(hookPath(oldPath), oldPath).distinct().map { it to newPath }
+        }
+        val settingsFiles = InstallAgents.allInstallers()
+            .flatMap { it.resolveHookTargets(userHome) }
+            .map { it.settingsFile }
+            .distinct()
+            .filter { it.isFile }
+        for (file in settingsFiles) {
+            var rawText: String? = null
+            var matchedManagedPath = false
+            try {
+                rawText = file.readText(StandardCharsets.UTF_8).removePrefix(UTF8_BOM)
+                // Parse valid JSON first so legal escapes (\uXXXX, \/) are decoded before path matching.
+                val json = JsonParser.parseString(rawText)
+                val updated = relocateHookElement(json, replacements)
+                if (updated != json) {
+                    matchedManagedPath = true
+                    writeAtomically(file, gson.toJson(updated))
+                }
+            } catch (e: Exception) {
+                if (rawText == null || matchedManagedPath || referencesAnyOldPath(rawText, replacements)) {
+                    logger.warn("Skip relocating Jugg hook paths in agent config file: ${file.path}", e)
+                } else {
+                    logger.debug("Skip unrelated unparseable agent config file: ${file.path}", e)
+                }
+            }
+        }
+    }
+
+    private fun referencesAnyOldPath(rawText: String, replacements: List<Pair<String, String>>): Boolean {
+        val unescapedSlashText = rawText.replace("\\/", "/")
+        return replacements.any { (old, _) ->
+            val jsonEscaped = gson.toJson(old).removeSurrounding("\"")
+            unescapedSlashText.contains(old) || unescapedSlashText.contains(jsonEscaped)
+        }
+    }
+
+    private fun relocateHookElement(element: JsonElement, replacements: List<Pair<String, String>>): JsonElement {
+        return when {
+            element.isJsonObject -> JsonObject().apply {
+                element.asJsonObject.entrySet().forEach { (key, value) -> add(key, relocateHookElement(value, replacements)) }
+            }
+            element.isJsonArray -> JsonArray().apply {
+                element.asJsonArray.forEach { add(relocateHookElement(it, replacements)) }
+            }
+            element.isJsonPrimitive && element.asJsonPrimitive.isString -> JsonPrimitive(
+                replacements.fold(element.asString) { text, (old, new) -> text.replace(old, new) })
+            else -> element
+        }
+    }
 
     /** Installs hook configuration for Claude. */
     fun installForClaude(
@@ -45,10 +111,10 @@ object JuggHookInstaller {
         logger: Logger,
         pythonCommand: String,
     ): HookInstallSummary {
-        val startScriptPath = File(JuggGlobalPathManager.hooksDir(userHome), "start.py").absolutePath
-        val stopScriptPath = File(JuggGlobalPathManager.hooksDir(userHome), "stop.py").absolutePath
-        val editScriptPath = File(JuggGlobalPathManager.hooksDir(userHome), "edit.py").absolutePath
-        val commandScriptPath = File(JuggGlobalPathManager.hooksDir(userHome), "command.py").absolutePath
+        val startScriptPath = File(JuggGlobalPathManager.hooksDir, "start.py").absolutePath
+        val stopScriptPath = File(JuggGlobalPathManager.hooksDir, "stop.py").absolutePath
+        val editScriptPath = File(JuggGlobalPathManager.hooksDir, "edit.py").absolutePath
+        val commandScriptPath = File(JuggGlobalPathManager.hooksDir, "command.py").absolutePath
         val targets = resolveTargets(clients, userHome, startScriptPath, stopScriptPath,
             editScriptPath, commandScriptPath, pythonCommand)
         val results = targets.map { target ->
@@ -99,8 +165,12 @@ object JuggHookInstaller {
             }
     }
 
+    private fun hookPath(path: String): String =
+        if (System.getProperty("os.name").lowercase().contains("windows")) path else
+            path.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("`", "\\`")
+
     private fun buildHookCommand(pythonCommand: String, scriptPath: String, clientArgument: String): String {
-        val normalizedScriptPath = scriptPath.replace('\\', '/')
+        val normalizedScriptPath = hookPath(scriptPath.replace('\\', '/'))
         return "$pythonCommand \"$normalizedScriptPath\" $CLIENT_OPTION $clientArgument"
     }
 
@@ -669,7 +739,25 @@ object JuggHookInstaller {
     }
 
     private fun String?.isManagedJuggCommand(): Boolean {
-        return this != null && contains(".jugg")
+        if (this == null) return false
+        if (contains(".jugg")) return true
+        val normalizedCommand = replace('\\', '/')
+        if (managedHooksDirPrefixes().any { prefix -> contains(prefix) || normalizedCommand.contains(prefix) }) {
+            return true
+        }
+        return MANAGED_HOOK_SCRIPT_REGEX.containsMatchIn(this)
+    }
+
+    private fun managedHooksDirPrefixes(): List<String> {
+        val hooksDir = JuggGlobalPathManager.hooksDir
+        val rawPaths = listOfNotNull(
+            hooksDir.path,
+            hooksDir.absolutePath,
+            runCatching { hooksDir.canonicalPath }.getOrNull(),
+        ).map { it.replace('\\', '/').trimEnd('/') }
+        return rawPaths.flatMap { path -> listOf(path, hookPath(path)) }
+            .distinct()
+            .map { "$it/" }
     }
 }
 

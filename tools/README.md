@@ -1,5 +1,24 @@
 # Tools
 
+## knowledge_base_scenario.py
+
+Run a local agent test without the AI knowledge base:
+
+```bash
+python3 tools/knowledge_base_scenario.py remove
+python3 tools/knowledge_base_scenario.py recover
+```
+
+`remove` removes the mandatory AI workflow and all `docs/ai` references from
+`AGENTS.md`, then deletes `docs/ai`. It requires both targets to be clean,
+including untracked and ignored files. Changes remain unstaged; do not commit
+the scenario deletions. Other development rules remain in `AGENTS.md`.
+
+`recover` runs `git checkout -- AGENTS.md docs/ai`, restoring tracked files from
+the index and discarding working-tree edits in those paths. Run it before
+resuming normal development. Both commands locate the repository from the script
+path and can be invoked from any working directory.
+
 ## layout-dump-viewer.html
 
 Open `tools/layout-dump-viewer.html` in a modern desktop browser, then choose,
@@ -114,3 +133,79 @@ Collected content:
   `run-as <package> code_cache/.overlay`.
 - APK consistency diagnostics in `device/apk_consistency.txt`, based on exact
   sha256 matches between local APK files and pulled device APK files.
+
+## e2e/ (Standalone CLI E2E Suite)
+
+`tools/e2e/run_e2e.py` runs isolated real-process E2E suites against Jugg's
+standalone CLI and daemon using Python 3.7+ standard library `unittest` (no
+third-party pip dependencies). Every worker uses an isolated `jugg --config`
+file with a dedicated `juggRootDir`, `processLeaseDir`, and loopback port range
+outside `12320..12329`, leaving the developer's `~/.jugg` and running Android
+Studio untouched.
+
+Tiers (`--tier`):
+
+- `harness`: Harness unit tests and real-process isolation smoke (`tools/e2e/tests/`).
+- `1`: No-device standalone suite (`tools/e2e/suites/tier1_no_device/`).
+- `2`: Single-emulator core deploy/UI/instrument/release/report suite (`tools/e2e/suites/tier2_device_core/`).
+- `3`: Extended matrix — special fixtures, multi-device, Kotlin/AGP versions, hooks, remote compile, fault injection and idle timeout (`tools/e2e/suites/tier3_extended/`).
+- `all`: Runs Tiers 1, 2, and 3 in sequential device-pool-aware stages.
+
+Common CLI invocations:
+
+```bash
+# Harness self-tests
+python3 tools/e2e/run_e2e.py --tier harness --verbose
+
+# Tier 1 no-device suite with 2 parallel workers and JUnit XML output
+python3 tools/e2e/run_e2e.py --tier 1 --workers 2 --junit-xml /tmp/jugg-tier1.xml --verbose
+
+# Tier 2 single-device suite (auto-selects/boots an emulator, or targets explicit serials)
+python3 tools/e2e/run_e2e.py --tier 2 --serial emulator-5554 --verbose
+
+# Parallel Tier 2 across two emulators (each worker gets one disjoint --serial)
+python3 tools/e2e/run_e2e.py --tier 2 --workers 2 --serial emulator-5554,emulator-5556
+
+# List matched tests and planned stages without running them
+python3 tools/e2e/run_e2e.py --tier all --list
+
+# Run a single suite module or test regex, rebuilding :cmd_line:installDist first
+python3 tools/e2e/run_e2e.py --tier 1 --suite test_settings --filter test_settings_default --rebuild
+```
+
+Key flags:
+
+- `--tier {harness,1,2,3,all}`: Suite tier to run (default `1`).
+- `--suite <name[,name...]>`: Restrict to matching suite module name(s), comma-separated or repeatable.
+- `--filter <pattern>`: Substring or regex matched against full test IDs.
+- `--list`: Print planned stages/lanes and matched test IDs without rebuilding or running tests.
+- `--mode {dist,bundle}`: Launch via `:cmd_line:installDist` (default) or installed `:cmd_line:standaloneBundle` ZIP.
+- `--rebuild`: Build `:cmd_line:installDist` (and `:cmd_line:standaloneBundle` when `--mode bundle` or `--tier` is `1`/`all`) first.
+- `--workers <N>`: Parallel worker shards (default `1`). `no_device` classes shard up to `N`; `single_device` classes cap concurrency at `max(1, len(serials))` with disjoint `--serial` per worker; `test_multi_device` always runs alone in a final sequential stage.
+- `--serial <serial[,serial...]>`: Target ADB device serial(s), repeatable or comma-separated.
+- `--junit-xml <path>`: Write merged standard JUnit XML report.
+- `--artifacts-dir <dir>` / `--keep-artifacts`: Configure diagnostic artifact output directory and preserve artifacts on passing tests.
+- `--verbose` / `-v`: Enable verbose per-test output.
+
+Independent Gradle forwarding tasks (`group = 'verification'`, intentionally NOT
+wired into `:cmd_line:test` or `check`):
+
+```bash
+./gradlew :cmd_line:e2eHarness
+./gradlew :cmd_line:e2eTier1 -Pe2eWorkers=2 -Pe2eVerbose
+./gradlew :cmd_line:e2eTier2 -Pe2eSerial=emulator-5554
+./gradlew :cmd_line:e2eTier3 -Pe2eSuite=test_fault_injection_and_idle
+./gradlew :cmd_line:e2eAll -Pe2eWorkers=2 -Pe2eSerial=emulator-5554,emulator-5556
+```
+
+Supported Gradle forwarding properties: `-Pe2ePython` (explicit Python 3.7+
+executable path), `-Pe2eWorkers`, `-Pe2eSerial`, `-Pe2eFilter`, `-Pe2eSuite`
+(comma-separated), `-Pe2eMode`, `-Pe2eJunitXml` (defaults to
+`cmd_line/build/test-results/e2e/<taskName>.xml`), and `-Pe2eVerbose`.
+
+## Legacy IDE MCP Debug Scripts (`mcp_e2e.sh`, `mcp_viewhierarchy_e2e.sh`)
+
+`tools/mcp_e2e.sh` and `tools/mcp_viewhierarchy_e2e.sh` are legacy manual shell
+debug scripts that probe an already-running IDE MCP server on ports
+`12320..12329`. They are superseded by `tools/e2e/run_e2e.py` for automated
+standalone CLI E2E verification.

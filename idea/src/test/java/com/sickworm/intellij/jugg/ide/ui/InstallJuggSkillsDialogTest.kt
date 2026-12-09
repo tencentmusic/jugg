@@ -7,14 +7,20 @@ import com.sickworm.intellij.jugg.ai.skills.InstallOptions
 import com.sickworm.intellij.jugg.ai.skills.HookInstallSummary
 import com.sickworm.intellij.jugg.ai.skills.HookInstallResult
 import com.sickworm.intellij.jugg.ai.skills.agents.InstallAgents
+import com.sickworm.intellij.jugg.mock.isolateJuggTestStorage
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
 class InstallJuggSkillsDialogTest {
+
+    @get:Rule
+    val storage = isolateJuggTestStorage("skills", "bin")
 
     @Test
     fun descriptionHtml_shouldNotUseFixedBodyWidth() {
@@ -24,8 +30,9 @@ class InstallJuggSkillsDialogTest {
     @Test
     fun sectionTitles_shouldExposeAdditionalOptionsTitle() {
         assertEquals("Select agents to install:", InstallJuggSkillsDialog.selectAgentsTitle())
-        assertEquals("Additional options: (Recommended)", InstallJuggSkillsDialog.additionalOptionsTitle())
-        assertEquals("~/.jugg/skills/hooks", InstallJuggSkillsDialog.hooksInstallPathHint())
+        assertEquals("Additional options: (recommended)", InstallJuggSkillsDialog.additionalOptionsTitle())
+        val root = JuggGlobalPathManager.rootDir
+        assertEquals("~/${root.name}/skills/hooks", InstallJuggSkillsDialog.hooksInstallPathHint(root.parentFile))
     }
 
     @Test
@@ -60,7 +67,7 @@ class InstallJuggSkillsDialogTest {
             projectDir = projectDir,
             userHome = userHome,
         )
-        assertEquals(File(userHome, ".jugg/skills/install/agent_setup.md").path, setupGuide.path)
+        assertEquals(JuggGlobalPathManager.rootDir.resolve("skills/install/agent_setup.md").path, setupGuide.path)
     }
 
     @Test
@@ -74,7 +81,7 @@ class InstallJuggSkillsDialogTest {
         )
 
         assertFalse(File(userHome, ".claude/skills/jugg-android-dev-loop/SKILL.md").exists())
-        assertFalse(File(userHome, ".jugg/bin/jugg.py").exists())
+        assertFalse(JuggGlobalPathManager.rootDir.resolve("bin/jugg.py").exists())
         assertFalse(File(userHome, ".claude/settings.json").exists())
     }
 
@@ -139,7 +146,7 @@ class InstallJuggSkillsDialogTest {
         )
 
         assertTrue(display.contains("Install summary (1 agent):"))
-        assertTrue(display.contains("- claude | skill: SKIP | hook: OK"))
+        assertTrue(display.contains("- claude | skill: Skip | hook: OK"))
     }
 
     @Test
@@ -201,9 +208,9 @@ class InstallJuggSkillsDialogTest {
 
     @Test
     fun ccSwitchSetupPrompt_shouldExplainHowToUseExportedConfig() {
-        assertEquals("[Optional] CC Switch Setup", InstallJuggSkillsDialog.ccSwitchSetupTitle())
-        assertEquals("No, Thanks", InstallJuggSkillsDialog.ccSwitchSetupCancelText())
-        assertEquals("Yes, Open JSON", InstallJuggSkillsDialog.ccSwitchSetupConfirmText())
+        assertEquals("[Optional] CC Switch setup", InstallJuggSkillsDialog.ccSwitchSetupTitle())
+        assertEquals("No, thanks", InstallJuggSkillsDialog.ccSwitchSetupCancelText())
+        assertEquals("Yes, open JSON", InstallJuggSkillsDialog.ccSwitchSetupConfirmText())
         assertEquals(
             "CC Switch or CC Switch CLI config was found.\n\n" +
                 "CC Switch overwrites Claude hooks when switching models, causing Jugg hooks to stop working.\n\n" +

@@ -13,13 +13,13 @@ import com.sickworm.intellij.jugg.mock.AssembleAndroidProjectOnce
 import com.sickworm.intellij.jugg.mock.GradleBuildHelper
 import com.sickworm.intellij.jugg.mock.logger
 import com.sickworm.intellij.jugg.mock.projectInfo
-import com.sickworm.intellij.jugg.project.JuggPathManager
-import com.sickworm.intellij.jugg.project.ProjectInfoSerializer
-import com.sickworm.intellij.jugg.project.ChangedFile
-import com.sickworm.intellij.jugg.project.data.JuggProjectInfo
-import com.sickworm.intellij.jugg.project.data.ModuleDependency
-import com.sickworm.intellij.jugg.project.data.ModuleInfo
-import com.sickworm.intellij.jugg.project.data.ComposeResourceSupportStatus
+import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
+import com.sickworm.intellij.jugg.project.change.ChangedFile
+import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
+import com.sickworm.intellij.jugg.project.info.ModuleDependency
+import com.sickworm.intellij.jugg.project.info.ModuleInfo
+import com.sickworm.intellij.jugg.project.info.ComposeResourceSupportStatus
 import org.junit.AfterClass
 import org.junit.Before
 import org.junit.BeforeClass
@@ -468,18 +468,25 @@ class JuggCompilerTest {
     @Test
     fun testKotlinPageShouldRewriteKuiklyGeneratedEntry() {
         val route = "jugg_integration_page"
+        val pageAnnotationFile = File(
+            assetsAndroidDir,
+            "app/src/main/java/com/tencent/kuikly/core/annotations/Page.kt",
+        )
         val pageSourceFile = File(assetsAndroidDir, "app/src/main/java/com/example/myapplication/JuggAptPage.kt")
         val generatedEntryFile = File(
             jugg.compileContextManager.compileContext.applicationModule!!.buildPathInfo.generatedKspSourcePath,
             "KuiklyCoreEntry.kt",
         )
 
+        val pageAnnotationSource = """
+            package com.tencent.kuikly.core.annotations
+
+            annotation class Page(val route: String)
+        """.trimIndent()
         val pageSource = """
             package com.example.myapplication
 
-            // import com.tencent.kuikly.core.annotations.Page
-
-            annotation class Page(val route: String)
+            import com.tencent.kuikly.core.annotations.Page
 
             @Page("$route")
             class JuggAptPage
@@ -499,10 +506,11 @@ class JuggCompilerTest {
         """.trimIndent()
 
         withPatchedFiles(
+            pageAnnotationFile to pageAnnotationSource,
             pageSourceFile to pageSource,
             generatedEntryFile to entrySource,
         ) {
-            jugg.notifyFileChanges(listOf(pageSourceFile))
+            jugg.notifyFileChanges(listOf(pageAnnotationFile, pageSourceFile))
             jugg.compileChangedFiles()
 
             assertEquals(0, jugg.deployFileManager.getUncompiledFiles().size)
@@ -519,18 +527,25 @@ class JuggCompilerTest {
     fun testKotlinPageShouldCompileGeneratedEntryAfterUnrelatedFailureFixed() {
         val route = "jugg_retry_page"
         val sourceDir = File(assetsAndroidDir, "app/src/main/java/com/example/myapplication")
+        val pageAnnotationFile = File(
+            assetsAndroidDir,
+            "app/src/main/java/com/tencent/kuikly/core/annotations/Page.kt",
+        )
         val pageSourceFile = File(sourceDir, "JuggAptRetryPage.kt")
         val unrelatedSourceFile = File(sourceDir, "JuggAptUnrelated.kt")
         val generatedEntryFile = File(
             jugg.compileContextManager.compileContext.applicationModule!!.buildPathInfo.generatedKspSourcePath,
             "KuiklyCoreEntry.kt",
         )
+        val pageAnnotationSource = """
+            package com.tencent.kuikly.core.annotations
+
+            annotation class Page(val route: String)
+        """.trimIndent()
         val pageSource = """
             package com.example.myapplication
 
-            // import com.tencent.kuikly.core.annotations.Page
-
-            annotation class Page(val route: String)
+            import com.tencent.kuikly.core.annotations.Page
 
             @Page("$route")
             class JuggAptRetryPage
@@ -564,11 +579,12 @@ class JuggCompilerTest {
         """.trimIndent()
 
         withPatchedFiles(
+            pageAnnotationFile to pageAnnotationSource,
             pageSourceFile to pageSource,
             unrelatedSourceFile to brokenUnrelatedSource,
             generatedEntryFile to entrySource,
         ) {
-            jugg.notifyFileChanges(listOf(pageSourceFile, unrelatedSourceFile))
+            jugg.notifyFileChanges(listOf(pageAnnotationFile, pageSourceFile, unrelatedSourceFile))
             jugg.compileChangedFiles()
             assertTrue(jugg.deployFileManager.getUncompiledFiles().isNotEmpty())
 
@@ -592,9 +608,19 @@ class JuggCompilerTest {
 
     private fun withPatchedFiles(vararg patches: Pair<File, String>, block: () -> Unit) {
         val backup = patches.associate { (file, _) -> file to if (file.exists()) file.readText() else null }
+        val createdDirs = mutableListOf<File>()
         try {
             patches.forEach { (file, newContent) ->
-                file.parentFile?.mkdirs()
+                var parent = file.parentFile
+                val missingAncestors = mutableListOf<File>()
+                while (parent != null && !parent.exists()) {
+                    missingAncestors += parent
+                    parent = parent.parentFile
+                }
+                if (missingAncestors.isNotEmpty()) {
+                    file.parentFile?.mkdirs()
+                    createdDirs += missingAncestors
+                }
                 file.writeText(newContent)
             }
             block()
@@ -603,6 +629,11 @@ class JuggCompilerTest {
                 when (oldContent) {
                     null -> if (file.exists()) file.delete()
                     else -> file.writeText(oldContent)
+                }
+            }
+            createdDirs.forEach { dir ->
+                if (dir.isDirectory && dir.listFiles().isNullOrEmpty()) {
+                    dir.delete()
                 }
             }
         }

@@ -108,6 +108,9 @@ dependencies {
     implementation 'com.google.code.gson:gson:2.10.1'
     implementation 'io.reactivex.rxjava3:rxjava:3.1.8'
 
+    implementation 'com.jakewharton:butterknife:10.2.3'
+    kapt 'com.jakewharton:butterknife-compiler:10.2.3'
+
     implementation 'com.alibaba:arouter-api:1.5.2'
     kapt 'com.alibaba:arouter-compiler:1.5.2'
 
@@ -125,6 +128,7 @@ dependencies {
 
     implementation project(':library1')
     implementation project(':databindingApt')
+    implementation project(':kmpAnnotation')
 }
 
 // Optional full-build reproduction of compile-only ROM APIs.

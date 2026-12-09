@@ -5,8 +5,7 @@
     "runtime_commands": [
       ["{python}", "-m", "py_compile", "{files}"],
       ["{python}", "docs/skills/jugg-android-dev-loop/scripts/jugg.py", "--help"],
-      ["{python}", "docs/skills/jugg-android-dev-loop/scripts/py/test_jugglib.py"],
-      ["{python}", "docs/skills/jugg-android-dev-loop/scripts/py/test_cmd_status.py"]
+      ["{python}", "-m", "unittest", "discover", "-s", "docs/skills/jugg-android-dev-loop/tests"]
     ]
   },
   "agent_hooks": {

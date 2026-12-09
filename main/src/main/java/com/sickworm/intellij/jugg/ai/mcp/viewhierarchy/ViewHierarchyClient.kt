@@ -590,7 +590,7 @@ open class ViewHierarchyClient(
 
     private fun createForward(localPort: Int, socketName: String): Boolean {
         val command = listOf(
-            AdbCmdHelper.findAdbExecutablePath(),
+            adb.adbExecutablePath ?: AdbCmdHelper.findAdbExecutablePath(),
             "-s",
             adb.serial,
             "forward",
@@ -603,7 +603,7 @@ open class ViewHierarchyClient(
 
     private fun removeForward(localPort: Int) {
         val command = listOf(
-            AdbCmdHelper.findAdbExecutablePath(),
+            adb.adbExecutablePath ?: AdbCmdHelper.findAdbExecutablePath(),
             "-s",
             adb.serial,
             "forward",

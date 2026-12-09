@@ -12,40 +12,41 @@ NOTICE_FILE = File.join(ROOT, 'THIRD_PARTY_NOTICES.md')
 MODIFICATIONS_FILE = File.join(THIRD_PARTY_DIR, 'MODIFICATIONS.md')
 SBOM_FILE = File.join(THIRD_PARTY_DIR, 'sbom', 'jugg-third-party.spdx.json')
 HEADERS = %w[name version license copyright license_url download_url modified notes].freeze
+MIN_COMPONENT_COUNT = 108
 
 LICENSE_SELECTIONS = {
-  'JavaParser Core' => ['Apache-2.0', '本发行选择 Apache-2.0。'],
-  'juniversalchardet' => ['MPL-1.1', '本发行按上游 POM 选择 MPL-1.1。'],
-  'Fast Infoset' => ['Apache-2.0', '本发行选择 Apache-2.0。'],
-  'Java Native Access / JNA Platform' => ['Apache-2.0', '本发行选择 Apache-2.0。'],
-  'Java Native Access，JetBrains dependency build' => ['Apache-2.0', '本发行选择 Apache-2.0。'],
-  'JavaBeans Activation Framework' => ['CDDL-1.1', '本发行选择 CDDL-1.1。']
+  'JavaParser Core' => ['Apache-2.0', 'This distribution selects Apache-2.0.'],
+  'juniversalchardet' => ['MPL-1.1', 'This distribution selects MPL-1.1 according to the upstream POM.'],
+  'Fast Infoset' => ['Apache-2.0', 'This distribution selects Apache-2.0.'],
+  'Java Native Access / JNA Platform' => ['Apache-2.0', 'This distribution selects Apache-2.0.'],
+  'Java Native Access, JetBrains dependency build' => ['Apache-2.0', 'This distribution selects Apache-2.0.'],
+  'JavaBeans Activation Framework' => ['CDDL-1.1', 'This distribution selects CDDL-1.1.']
 }.freeze
 
 SPDX_LICENSES = {
-  'MIT、BSD-2-Clause、BSD-3-Clause、zlib、bzip2-1.0.6、Public Domain' =>
+  'MIT, BSD-2-Clause, BSD-3-Clause, zlib, bzip2-1.0.6, Public Domain' =>
     'MIT AND BSD-2-Clause AND BSD-3-Clause AND Zlib AND bzip2-1.0.6 AND LicenseRef-LZMA-SDK-Public-Domain',
   'Apache-2.0' => 'Apache-2.0',
   'Apache-2.0 WITH LLVM-exception' => 'Apache-2.0 WITH LLVM-exception',
-  'Apache-2.0、BSD-2-Clause；SQLite 核心 Public Domain' =>
+  'Apache-2.0 and BSD-2-Clause; SQLite core is public domain' =>
     'Apache-2.0 AND BSD-2-Clause AND LicenseRef-SQLite-Public-Domain',
-  'Apache-2.0、SAX License、W3C Software Notice and License' =>
+  'Apache-2.0, SAX License, and W3C Software Notice and License' =>
     'Apache-2.0 AND SAX-PD AND W3C-19980720',
-  'Apache-2.0，另含静态链接第三方组件' => 'Apache-2.0',
-  'Apache-2.0；部分 sevenz 代码来自 Public Domain LZMA SDK' =>
+  'Apache-2.0; includes statically linked third-party components' => 'Apache-2.0',
+  'Apache-2.0; some sevenz code comes from the public-domain LZMA SDK' =>
     'Apache-2.0 AND LicenseRef-LZMA-SDK-Public-Domain',
   'BSD License' => 'BSD-3-Clause',
   'BSD-3-Clause' => 'BSD-3-Clause',
-  'BSD-3-Clause，并含第三方许可证' => 'BSD-3-Clause',
+  'BSD-3-Clause; includes additional third-party licenses' => 'BSD-3-Clause',
   'BSD-style AND Public Domain' => 'LicenseRef-kXML2-BSD AND LicenseRef-XmlPull-Public-Domain',
   'CDDL-1.1' => 'CDDL-1.1',
   'EDL-1.0' => 'BSD-3-Clause',
-  'EDL-1.0（BSD-3-Clause）' => 'BSD-3-Clause',
+  'EDL-1.0 (BSD-3-Clause)' => 'BSD-3-Clause',
   'GPL-2.0-only WITH Classpath-exception-2.0' => 'GPL-2.0-only WITH Classpath-exception-2.0',
   'GPL-2.0-or-later' => 'GPL-2.0-or-later',
   'GPL-3.0-or-later' => 'GPL-3.0-or-later',
   'ISC' => 'ISC',
-  'JDOM License（BSD-style）' => 'LicenseRef-JDOM',
+  'JDOM License (BSD-style)' => 'LicenseRef-JDOM',
   'LGPL-2.1-or-later' => 'LGPL-2.1-or-later',
   'Libpng-2.0' => 'Libpng-2.0',
   'MIT' => 'MIT',
@@ -62,7 +63,7 @@ LICENSE_REFS = {
 
 def import_components(path)
   rows = CSV.read(path, encoding: 'bom|utf-8')
-  raise "Expected 108 component rows, found #{rows.size}" unless rows.size == 108
+  raise "Expected at least #{MIN_COMPONENT_COUNT} component rows, found #{rows.size}" unless rows.size >= MIN_COMPONENT_COUNT
   raise 'Each component row must contain eight fields' unless rows.all? { |row| row.size == 8 }
 
   rows.each do |row|
@@ -71,9 +72,9 @@ def import_components(path)
 
     row[2] = selection[0]
     notes = row[7]
-      .sub('；建议表中保留双许可证表达', '')
-      .sub('；建议表中保留三许可证表达', '')
-      .sub('；原仅填 Apache-2.0 不完整', '')
+      .sub('; retain the dual-license expression in the form', '')
+      .sub('; retain the triple-license expression in the form', '')
+      .sub('; Apache-2.0 alone was incomplete', '')
     row[7] = "#{selection[1]} #{notes}"
   end
 
@@ -85,7 +86,7 @@ end
 
 def load_components
   table = CSV.read(COMPONENTS_FILE, headers: true, encoding: 'utf-8')
-  raise "Expected 108 component rows, found #{table.size}" unless table.size == 108
+  raise "Expected at least #{MIN_COMPONENT_COUNT} component rows, found #{table.size}" unless table.size >= MIN_COMPONENT_COUNT
   raise "Unexpected headers: #{table.headers.inspect}" unless table.headers == HEADERS
   raise 'Component inventory contains blank fields' unless table.all? { |row| HEADERS.all? { |header| !row[header].to_s.empty? } }
 
@@ -120,7 +121,7 @@ def write_notice(rows)
 end
 
 def write_modifications(rows)
-  modified = rows.select { |row| row['modified'] == '是' }
+  modified = rows.select { |row| row['modified'] == 'Yes' }
   content = [
     '# Third-Party Modification Changelog',
     '',
@@ -157,7 +158,9 @@ def write_sbom(rows)
       'comment' => row['notes']
     }
   end
-  digest = Digest::SHA256.hexdigest(File.read(COMPONENTS_FILE, encoding: 'utf-8'))
+  # Hash LF-normalized UTF-8 bytes so SBOM documentNamespace is identical across LF and CRLF checkouts.
+  normalized_components = File.binread(COMPONENTS_FILE).gsub("\r\n".b, "\n".b)
+  digest = Digest::SHA256.hexdigest(normalized_components)
   license_refs = LICENSE_REFS.merge(
     'LicenseRef-kXML2-BSD' => File.read(File.join(THIRD_PARTY_DIR, 'licenses', 'kXML2.txt'), encoding: 'utf-8'),
     'LicenseRef-XmlPull-Public-Domain' =>

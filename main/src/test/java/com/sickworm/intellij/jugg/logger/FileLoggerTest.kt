@@ -172,6 +172,51 @@ class FileLoggerTest {
     }
 
     @Test
+    fun `standalone log alias through the IDE link preserves the active directory`() {
+        legacyLogDir.parentFile.mkdirs()
+        logDir.mkdirs()
+        Files.createSymbolicLink(legacyLogDir.toPath(), logDir.toPath())
+        val standaloneDir = logDir.resolve("standlone_cli")
+        val fileLogger = FileLogger(standaloneDir)
+        try {
+            fileLogger.logger.info("standalone incident")
+            fileLogger.logger.handlers.forEach { it.flush() }
+            val incident = standaloneDir.resolve("compile_incident.log").apply { writeText("saved incident") }
+
+            fileLogger.linkLegacyLogDir(legacyLogDir.resolve("standlone_cli"))
+            fileLogger.recreateIfDeleted()
+
+            assertFalse(Files.isSymbolicLink(standaloneDir.toPath()))
+            assertEquals("saved incident", incident.readText())
+            assertEquals(standaloneDir.canonicalFile, legacyLogDir.resolve("standlone_cli").canonicalFile)
+        } finally {
+            fileLogger.dispose()
+        }
+    }
+
+    @Test
+    fun `IDE parent migration preserves logs linked by an earlier standalone runtime`() {
+        val standaloneDir = logDir.resolve("standlone_cli")
+        val standaloneLogger = FileLogger(standaloneDir)
+        val ideaLogger = FileLogger(logDir)
+        try {
+            standaloneLogger.linkLegacyLogDir(legacyLogDir.resolve("standlone_cli"))
+            val incident = standaloneDir.resolve("compile_incident.log").apply { writeText("saved incident") }
+            val legacyIncident = legacyLogDir.resolve("compile_idea_incident.log").apply { writeText("IDE incident") }
+
+            ideaLogger.linkLegacyLogDir(legacyLogDir)
+
+            assertEquals("saved incident", incident.readText())
+            assertEquals("IDE incident", logDir.resolve(legacyIncident.name).readText())
+            assertEquals(logDir.canonicalFile, legacyLogDir.canonicalFile)
+            assertEquals(standaloneDir.canonicalFile, legacyLogDir.resolve("standlone_cli").canonicalFile)
+        } finally {
+            ideaLogger.dispose()
+            standaloneLogger.dispose()
+        }
+    }
+
+    @Test
     fun `should migrate existing legacy log directory`() {
         legacyLogDir.resolve("compile_old.log").apply {
             parentFile.mkdirs()
@@ -330,6 +375,76 @@ class FileLoggerTest {
             assertTrue(logsContainingRecord.single().readText().contains(largeMessage))
         } finally {
             fileLogger.dispose()
+        }
+    }
+
+    @Test
+    fun `startup logger stays isolated from project logger registration and disposal`() {
+        val logKey = "startup-logger-isolation-${logDir.name}"
+        val startupLogger = FileLogger.createStartupLogger(logDir)
+        try {
+            startupLogger.logger.info("startup-before-register")
+            startupLogger.logger.handlers.forEach { it.flush() }
+
+            assertFalse(
+                latestLogFile().exists(),
+                "Startup logger must not point compile_latest.log to standalone_startup.0.log",
+            )
+
+            JuggLogger.register(logKey, logDir)
+            try {
+                val projectLogger = JuggLogger.getInstance(logKey, "StandaloneTest")
+                projectLogger.info("project-runtime-line")
+
+                startupLogger.logger.info("startup-while-registered")
+                startupLogger.logger.handlers.forEach { it.flush() }
+
+                val startupLogFile = logDir.resolve("standalone_startup.0.log")
+                assertTrue(startupLogger.logger.handlers.isNotEmpty(), "Startup logger handler was stripped on register")
+                assertTrue(startupLogFile.readText().contains("startup-while-registered"))
+                assertFalse(
+                    Files.isSameFile(latestLogFile().toPath(), startupLogFile.toPath()),
+                    "compile_latest.log must not point to standalone_startup.0.log",
+                )
+            } finally {
+                JuggLogger.unregister(logKey)
+            }
+
+            assertTrue(startupLogger.logger.handlers.isNotEmpty(), "Startup logger handler was stripped on unregister")
+            startupLogger.logger.info("startup-after-unregister")
+            startupLogger.logger.handlers.forEach { it.flush() }
+
+            val startupText = logDir.resolve("standalone_startup.0.log").readText()
+            assertTrue(startupText.contains("startup-before-register"))
+            assertTrue(startupText.contains("startup-while-registered"))
+            assertTrue(startupText.contains("startup-after-unregister"))
+        } finally {
+            startupLogger.dispose()
+        }
+    }
+
+    @Test
+    fun `startup logger preserves previous compile latest link for next project logger`() {
+        val firstCompile = FileLogger(logDir)
+        firstCompile.logger.info("previous-compile-run")
+        waitUntil { latestLogFile().exists() && latestLogFile().readText().contains("previous-compile-run") }
+        firstCompile.dispose()
+
+        Thread.sleep(1100)
+        val startupLogger = FileLogger.createStartupLogger(logDir)
+        val secondCompile = FileLogger(logDir)
+        try {
+            assertTrue(startupLogger.logger !== secondCompile.logger)
+            secondCompile.logger.info("current-compile-run")
+            waitUntil { latestLogFile().readText().contains("current-compile-run") }
+
+            assertTrue(
+                lastLatestLogFile().exists() && lastLatestLogFile().readText().contains("previous-compile-run"),
+                "Startup logger must not clobber compile_latest-1.log history",
+            )
+        } finally {
+            secondCompile.dispose()
+            startupLogger.dispose()
         }
     }
 

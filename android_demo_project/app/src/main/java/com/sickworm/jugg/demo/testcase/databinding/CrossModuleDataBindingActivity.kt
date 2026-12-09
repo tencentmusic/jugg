@@ -28,7 +28,7 @@ class CrossModuleDataBindingActivity : AppCompatActivity() {
         binding.includedToolbar.title = "Toolbar bound through cross-module include"
 
         val libraryBinding = DataBindingUtil.inflate<CommonToolbarBinding>(
-            layoutInflater, R.layout.common_toolbar, null, false)
+            layoutInflater, com.example.library1.R.layout.common_toolbar, null, false)
         libraryBinding.title = "Library layout inflated from app"
         libraryBinding.executePendingBindings()
     }

@@ -12,7 +12,6 @@ import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
-import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
 import com.sickworm.intellij.jugg.deploy.FullBuildInfo
 import com.sickworm.intellij.jugg.deploy.FullBuildInfoSerializer
@@ -22,7 +21,7 @@ import com.sickworm.intellij.jugg.deploy.instrument.TestFilter
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
-import com.sickworm.intellij.jugg.project.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import org.junit.After
 import org.junit.Assert
 import org.junit.Before
@@ -372,10 +371,8 @@ class InstrumentMcpToolActionTest {
             buildTargetOverride: BuildTarget?,
         ) -> JuggRunInvocationResult,
     ): IMcpRuntime {
-        return object : IMcpRuntime {
+        return object : com.sickworm.intellij.jugg.ai.mcp.TestMcpRuntime() {
             override val logger: Logger = Logger.getInstance("InstrumentMcpToolActionTest")
-            override val project: Project
-                get() = throw UnsupportedOperationException("not used in this test")
             override val deployTargetManager: IDeployTargetManager
                 get() = throw UnsupportedOperationException("not used in this test")
             override val forceGradleCompileHelper: ForceGradleCompileHelper = object : ForceGradleCompileHelper() {
@@ -391,10 +388,6 @@ class InstrumentMcpToolActionTest {
                 }
 
                 override fun resolveExecutionType(): String = "local"
-
-                override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult {
-                    return RemoteSshInfoResult(approved = false, message = "not used in this test")
-                }
             }
             override val juggConfigurationRunner: IJuggConfigurationRunner = object : IJuggConfigurationRunner {
                 override val isCompiling: Boolean = false
@@ -427,6 +420,7 @@ class InstrumentMcpToolActionTest {
                     isAlwaysRestartApp: Boolean,
                     androidTestRunSpec: AndroidTestRunSpec?,
                     buildTargetOverride: BuildTarget?,
+                    targetDeviceSerial: String?,
                 ): JuggRunInvocationResult {
                     return runFirstConfiguration(
                         isRpcMode,

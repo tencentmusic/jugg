@@ -10,4 +10,7 @@
     <dimen name="mcp_bg_block_height">48dp</dimen>
     <dimen name="mcp_style_title_size">20sp</dimen>
     <dimen name="mcp_body_text_size">14sp</dimen>
+
+    <!-- E2E runtime probe dimension -->
+    <dimen name="e2e_probe_dimen">16dp</dimen>
 </resources>

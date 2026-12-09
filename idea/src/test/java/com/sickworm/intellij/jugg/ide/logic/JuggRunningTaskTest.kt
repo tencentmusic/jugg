@@ -20,8 +20,10 @@ import com.sickworm.intellij.jugg.deploy.run.JuggDeployerHelper
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.controlpanel.JuggControlPanelModel
 import com.sickworm.intellij.jugg.logger.JuggLogger
-import com.sickworm.intellij.jugg.project.ILastCompileProjectRegistry
+import com.sickworm.intellij.jugg.project.runtime.ILastCompileProjectRegistry
 import com.sickworm.intellij.jugg.project.dependency.IDependencyChangeManager
+import com.sickworm.intellij.jugg.server.shouldAutoUploadFailureLogs
+import com.sickworm.intellij.jugg.server.isFailureLogUploadEligible
 import com.sickworm.intellij.jugg.server.JuggServer
 import org.junit.Rule
 import org.junit.Assert.assertEquals
@@ -36,10 +38,17 @@ import org.mockito.kotlin.whenever
 import org.mockito.kotlin.any
 import com.intellij.openapi.wm.ToolWindowManager
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
-import com.android.ddmlib.IDevice
+import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.sickworm.intellij.jugg.ide.bean.IProcessHandler
+import com.sickworm.intellij.jugg.ide.ui.JuggControlPanelController
 import com.sickworm.intellij.jugg.mock.TestGlobal
+import com.intellij.openapi.util.Key
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
 
 class JuggRunningTaskTest {
@@ -68,10 +77,10 @@ class JuggRunningTaskTest {
             val device = mock<IDevice>()
             whenever(device.name).thenReturn("test device")
             whenever(device.serialNumber).thenReturn("test-serial")
-            whenever(device.version).thenReturn(com.android.sdklib.AndroidVersion(30))
-            whenever(device.clients).thenReturn(emptyArray())
+            whenever(device.version).thenReturn(com.sickworm.intellij.jugg.deploy.api.AndroidVersion(30))
+            whenever(device.clientCount).thenReturn(0)
             val targets = mock<IDeployTargetManager>()
-            whenever(targets.getSelectedDevices()).thenReturn(listOf(device))
+            whenever(targets.getTargetDevices(null)).thenReturn(listOf(device))
             val deployer = mock<JuggDeployerHelper>()
             whenever(deployer.deploy(any())).thenAnswer {
                 if (hasChanges && deploySuccess) {
@@ -86,7 +95,7 @@ class JuggRunningTaskTest {
                 listOf(File("/external/OldDeployment.kt")))
             val result = runFailureFlow(compiler, targets, deployer, projectPath)
 
-            assertTrue(result.isCompileSuccess)
+            assertTrue(result.toString(), result.isCompileSuccess)
             assertEquals(deploySuccess, result.isDeploySuccess)
             assertEquals(if (hasChanges) listOf("Source.kt") else emptyList(), result.compiledFiles.map { File(it).name })
             assertEquals(if (hasChanges && deploySuccess) listOf("Source.kt", "PreviouslyCompiled.kt") else emptyList(),
@@ -100,11 +109,11 @@ class JuggRunningTaskTest {
             val compiler = mock<JuggCompilerHelper>()
             whenever(compiler.compile(any(), any(), any())).thenReturn(CompileTaskResult(true, gradle, false, 0))
             val targets = mock<IDeployTargetManager>()
-            whenever(targets.getSelectedDevices()).thenThrow(IllegalStateException("device lookup failed"))
+            whenever(targets.getTargetDevices(null)).thenThrow(IllegalStateException("device lookup failed"))
 
             val result = runFailureFlow(compiler, targets)
 
-            assertTrue(result.isCompileSuccess)
+            assertTrue(result.toString(), result.isCompileSuccess)
             assertFalse(result.isDeploySuccess)
             assertEquals(gradle, result.isGradleCompile)
             assertEquals("device lookup failed", result.failedReason)
@@ -131,10 +140,10 @@ class JuggRunningTaskTest {
         val device = mock<IDevice>()
         whenever(device.name).thenReturn("test device")
         whenever(device.serialNumber).thenReturn("test-serial")
-        whenever(device.version).thenReturn(com.android.sdklib.AndroidVersion(30))
-        whenever(device.clients).thenReturn(emptyArray())
+        whenever(device.version).thenReturn(com.sickworm.intellij.jugg.deploy.api.AndroidVersion(30))
+        whenever(device.clientCount).thenReturn(0)
         val targets = mock<IDeployTargetManager>()
-        whenever(targets.getSelectedDevices()).thenReturn(listOf(device))
+        whenever(targets.getTargetDevices(null)).thenReturn(listOf(device))
         val deployer = mock<JuggDeployerHelper>()
         whenever(deployer.deploy(any())).thenReturn(DeployTaskResult(false, 0, true,
             JuggDeployData.DeployType.HOT_RELOAD, "deploy failed"))
@@ -157,7 +166,7 @@ class JuggRunningTaskTest {
         val compiler = mock<JuggCompilerHelper>()
         whenever(compiler.compile(any(), any(), any())).thenReturn(CompileTaskResult(true, true, false, 0))
         val targets = mock<IDeployTargetManager>()
-        whenever(targets.getSelectedDevices()).thenReturn(emptyList())
+        whenever(targets.getTargetDevices(null)).thenReturn(emptyList())
 
         val result = runFailureFlow(compiler, targets)
 
@@ -182,7 +191,10 @@ class JuggRunningTaskTest {
         whenever(options.projectRootPath).thenReturn(projectPath)
         val task = JuggRunningTask(options, project, mock(), targets, mock(), mock(), mock(), compiler,
             deployer, {}, handler, JuggControlPanelModel(),
-            lastCompileProjectRegistry = mock(), logger = mock(), projectModuleCount = 0)
+            lastCompileProjectRegistry = mock(), logger = mock(),
+            taskRunnerManager = com.sickworm.intellij.jugg.createTestTaskRunnerManager(
+                com.sickworm.intellij.jugg.project.runtime.JuggPathManager(File(projectPath))),
+            projectCustomConfigManager = mock(), recoverAfterRuntimeOwnerChange = { false }, projectModuleCount = 0)
         try {
             task.run(mock<ProgressIndicator>())
             SwingUtilities.invokeAndWait { }
@@ -287,6 +299,32 @@ class JuggRunningTaskTest {
     }
 
     @Test
+    fun `checkAndMarkFirstRun resets when same project path is reopened as a new project instance`() {
+        JuggRunningTask.resetHasRunProjects()
+        val firstOpen = Mockito.mock(com.intellij.openapi.project.Project::class.java)
+        Mockito.`when`(firstOpen.basePath).thenReturn("/path/to/project1")
+        val reopened = Mockito.mock(com.intellij.openapi.project.Project::class.java)
+        Mockito.`when`(reopened.basePath).thenReturn("/path/to/project1")
+
+        assertTrue(JuggRunningTask.checkAndMarkFirstRun(firstOpen))
+        assertFalse(JuggRunningTask.checkAndMarkFirstRun(firstOpen))
+        assertTrue(JuggRunningTask.checkAndMarkFirstRun(reopened))
+    }
+
+    @Test
+    fun `clearFirstRun resets first run state for closed project`() {
+        JuggRunningTask.resetHasRunProjects()
+        val project = Mockito.mock(com.intellij.openapi.project.Project::class.java)
+        Mockito.`when`(project.basePath).thenReturn("/path/to/project1")
+
+        assertTrue(JuggRunningTask.checkAndMarkFirstRun(project))
+        assertFalse(JuggRunningTask.checkAndMarkFirstRun(project))
+
+        JuggRunningTask.clearFirstRun(project)
+        assertTrue(JuggRunningTask.checkAndMarkFirstRun(project))
+    }
+
+    @Test
     fun `normal run detaches process when task stops`() {
         assertTrue(shouldDetachProcessOnTaskStop(isProcessCanceled = false))
     }
@@ -346,7 +384,10 @@ class JuggRunningTaskTest {
         Mockito.`when`(project.basePath).thenReturn(temporaryFolder.root.absolutePath)
         JuggLogger.register(project, temporaryFolder.newFolder("logs"))
         try {
-            val server = Mockito.mock(JuggServer::class.java)
+            val server = Mockito.mock(JuggServer::class.java) { call ->
+                if (call.method.name == "reportRunFailure") call.callRealMethod()
+                else org.mockito.Answers.RETURNS_DEFAULTS.answer(call)
+            }
             val compileHelper = Mockito.mock(JuggCompilerHelper::class.java)
             whenever(compileHelper.compile(any(), any(), any())).thenReturn(
                 CompileTaskResult.incrementalFailed(false, "compile failed"),
@@ -372,6 +413,9 @@ class JuggRunningTaskTest {
                 eventModel = JuggControlPanelModel(),
                 lastCompileProjectRegistry = lastCompileProjectRegistry,
                 logger = JuggLogger.getInstance(project, "JuggRunningTaskTest"),
+                taskRunnerManager = com.sickworm.intellij.jugg.createTestTaskRunnerManager(
+                    com.sickworm.intellij.jugg.project.runtime.JuggPathManager(temporaryFolder.root)),
+                projectCustomConfigManager = mock(), recoverAfterRuntimeOwnerChange = { false },
                 autoUploadFailureLogs = true,
                 projectModuleCount = 0,
             )
@@ -388,5 +432,358 @@ class JuggRunningTaskTest {
         } finally {
             JuggLogger.unregister(project)
         }
+    }
+
+    @Test
+    fun `owner switch info log during recovery is forwarded to run console`() {
+        val projectPath = temporaryFolder.newFolder().absolutePath
+        val project = mock<Project>()
+        whenever(project.basePath).thenReturn(projectPath)
+        val toolWindowManager = mock<ToolWindowManager>()
+        whenever(project.getService(ToolWindowManager::class.java)).thenReturn(toolWindowManager)
+        JuggLogger.register(project, File(projectPath, "logs"))
+        try {
+            val compiler = mock<JuggCompilerHelper>()
+            whenever(compiler.compile(any(), any(), any())).thenReturn(CompileTaskResult(true, true, false, 0))
+            val targets = mock<IDeployTargetManager>()
+            whenever(targets.getTargetDevices(null)).thenReturn(emptyList())
+            val handler = mock<CompileUiHandler>()
+            val consoleLines = mutableListOf<String>()
+            val processHandler = mock<IProcessHandler>()
+            Mockito.doAnswer { invocation ->
+                consoleLines.add(invocation.getArgument<String>(0))
+                null
+            }.whenever(processHandler).notifyTextAvailable(any(), any())
+            whenever(handler.processHandler).thenReturn(processHandler)
+            whenever(handler.progressIndicator).thenReturn(mock())
+            val options = mock<JuggGradleCompileOptions>()
+            whenever(options.projectRootPath).thenReturn(projectPath)
+            val taskLogger = JuggLogger.getInstance(project, "JuggManager")
+            val task = JuggRunningTask(
+                options = options,
+                project = project,
+                juggServer = mock(),
+                deployTargetManager = targets,
+                dependencyChangeManager = mock(),
+                statusManager = mock(),
+                deployHistoryManager = mock(),
+                juggCompileHelper = compiler,
+                juggDeployHelper = mock(),
+                initIncrementalCompileTask = {},
+                baseCompileUiHandler = handler,
+                eventModel = JuggControlPanelModel(),
+                lastCompileProjectRegistry = mock(),
+                logger = JuggLogger.getInstance(project, "JuggRunningTask"),
+                taskRunnerManager = com.sickworm.intellij.jugg.createTestTaskRunnerManager(
+                    com.sickworm.intellij.jugg.project.runtime.JuggPathManager(File(projectPath))),
+                projectCustomConfigManager = mock(),
+                recoverAfterRuntimeOwnerChange = {
+                    taskLogger.info("Recovering project state after runtime ownership changed: idea -> idea")
+                    true
+                },
+                projectModuleCount = 0,
+            )
+
+            task.run(mock())
+            SwingUtilities.invokeAndWait { }
+
+            assertTrue(
+                "Expected ownership recovery info in console, got: $consoleLines",
+                consoleLines.any { it.contains("Recovering project state after runtime ownership changed: idea -> idea") },
+            )
+        } finally {
+            JuggLogger.unregister(project)
+        }
+    }
+
+    @Test
+    fun `recovery exception still calls onEnd detaches process and resets running state`() {
+        val projectPath = temporaryFolder.newFolder().absolutePath
+        val project = mock<Project>()
+        whenever(project.basePath).thenReturn(projectPath)
+        JuggLogger.register(project, File(projectPath, "logs"))
+        try {
+            val handler = mock<CompileUiHandler>()
+            val processHandler = FakeProcessHandler()
+            whenever(handler.processHandler).thenReturn(processHandler)
+            val indicator = mock<ProgressIndicator>()
+            val dependencyChangeManager = mock<IDependencyChangeManager>()
+            val statusManager = mock<com.sickworm.intellij.jugg.deploy.IJuggRunningTaskStatusManager>()
+            val controlPanelController = mock<JuggControlPanelController>()
+            val options = mock<JuggGradleCompileOptions>()
+            whenever(options.projectRootPath).thenReturn(projectPath)
+            val task = JuggRunningTask(
+                options = options,
+                project = project,
+                juggServer = mock(),
+                deployTargetManager = mock(),
+                dependencyChangeManager = dependencyChangeManager,
+                statusManager = statusManager,
+                deployHistoryManager = mock(),
+                juggCompileHelper = mock(),
+                juggDeployHelper = mock(),
+                initIncrementalCompileTask = {},
+                baseCompileUiHandler = handler,
+                eventModel = JuggControlPanelModel(),
+                taskRunnerManager = com.sickworm.intellij.jugg.createTestTaskRunnerManager(
+                    com.sickworm.intellij.jugg.project.runtime.JuggPathManager(File(projectPath))),
+                projectCustomConfigManager = mock(),
+                recoverAfterRuntimeOwnerChange = { throw IllegalStateException("recovery failed") },
+                lastCompileProjectRegistry = mock(),
+                logger = mock(),
+                controlPanelController = controlPanelController,
+                projectModuleCount = 0,
+            )
+
+            task.run(indicator)
+
+            val resultCaptor = org.mockito.kotlin.argumentCaptor<RunResult>()
+            Mockito.verify(handler).onEnd(resultCaptor.capture())
+            assertFalse(resultCaptor.firstValue.isCompileSuccess)
+            assertFalse(resultCaptor.firstValue.isDeploySuccess)
+            assertFalse(resultCaptor.firstValue.isCancel)
+            assertEquals("recovery failed", resultCaptor.firstValue.failedReason)
+            assertEquals(1, processHandler.detachCount.get())
+            Mockito.verify(indicator).stop()
+            assertFalse(task.isRunning)
+            Mockito.verify(dependencyChangeManager, Mockito.never()).onEndBuilding(any(), any())
+            Mockito.verify(statusManager, Mockito.never()).setHasRun(any())
+            Mockito.verify(controlPanelController, Mockito.atLeastOnce()).refresh()
+        } finally {
+            JuggLogger.unregister(project)
+        }
+    }
+
+    @Test
+    fun `project lock acquisition failure still calls onEnd detaches process and resets running state`() {
+        val projectDir = temporaryFolder.newFolder()
+        val projectPath = projectDir.absolutePath
+        val pathManager = com.sickworm.intellij.jugg.project.runtime.JuggPathManager(projectDir)
+        // Turning the lock file path into a directory deterministically triggers IOException during lock acquisition.
+        assertTrue(pathManager.runtimeLockFile.mkdirs())
+
+        val project = mock<Project>()
+        whenever(project.basePath).thenReturn(projectPath)
+        val handler = mock<CompileUiHandler>()
+        val processHandler = FakeProcessHandler()
+        whenever(handler.processHandler).thenReturn(processHandler)
+        val indicator = mock<ProgressIndicator>()
+        val dependencyChangeManager = mock<IDependencyChangeManager>()
+        val statusManager = mock<com.sickworm.intellij.jugg.deploy.IJuggRunningTaskStatusManager>()
+        val controlPanelController = mock<JuggControlPanelController>()
+        val options = mock<JuggGradleCompileOptions>()
+        whenever(options.projectRootPath).thenReturn(projectPath)
+        val task = JuggRunningTask(
+            options = options,
+            project = project,
+            juggServer = mock(),
+            deployTargetManager = mock(),
+            dependencyChangeManager = dependencyChangeManager,
+            statusManager = statusManager,
+            deployHistoryManager = mock(),
+            juggCompileHelper = mock(),
+            juggDeployHelper = mock(),
+            initIncrementalCompileTask = {},
+            baseCompileUiHandler = handler,
+            eventModel = JuggControlPanelModel(),
+            taskRunnerManager = com.sickworm.intellij.jugg.createTestTaskRunnerManager(pathManager),
+            projectCustomConfigManager = mock(),
+            recoverAfterRuntimeOwnerChange = { false },
+            lastCompileProjectRegistry = mock(),
+            logger = mock(),
+            controlPanelController = controlPanelController,
+            projectModuleCount = 0,
+        )
+
+        task.run(indicator)
+
+        val resultCaptor = org.mockito.kotlin.argumentCaptor<RunResult>()
+        Mockito.verify(handler).onEnd(resultCaptor.capture())
+        assertFalse(resultCaptor.firstValue.isCompileSuccess)
+        assertFalse(resultCaptor.firstValue.isDeploySuccess)
+        assertFalse(resultCaptor.firstValue.isCancel)
+        assertTrue(!resultCaptor.firstValue.failedReason.isNullOrBlank())
+        assertEquals(1, processHandler.detachCount.get())
+        Mockito.verify(indicator).stop()
+        assertFalse(task.isRunning)
+        Mockito.verify(dependencyChangeManager, Mockito.never()).onEndBuilding(any(), any())
+        Mockito.verify(statusManager, Mockito.never()).setHasRun(any())
+        Mockito.verify(statusManager, Mockito.never()).resetHasRun()
+        Mockito.verify(controlPanelController, Mockito.atLeastOnce()).refresh()
+    }
+
+    @Test
+    fun `log listener setup failure still calls onEnd detaches process and resets running state`() {
+        val projectPath = temporaryFolder.newFolder().absolutePath
+        val project = mock<Project>()
+        whenever(project.basePath).thenReturn(projectPath)
+        // Intentionally omit JuggLogger.register(project, ...) so listenProjectLog fails before compile starts.
+        val handler = mock<CompileUiHandler>()
+        val processHandler = FakeProcessHandler()
+        whenever(handler.processHandler).thenReturn(processHandler)
+        val indicator = mock<ProgressIndicator>()
+        val dependencyChangeManager = mock<IDependencyChangeManager>()
+        val options = mock<JuggGradleCompileOptions>()
+        whenever(options.projectRootPath).thenReturn(projectPath)
+        val task = JuggRunningTask(
+            options = options,
+            project = project,
+            juggServer = mock(),
+            deployTargetManager = mock(),
+            dependencyChangeManager = dependencyChangeManager,
+            statusManager = mock(),
+            deployHistoryManager = mock(),
+            juggCompileHelper = mock(),
+            juggDeployHelper = mock(),
+            initIncrementalCompileTask = {},
+            baseCompileUiHandler = handler,
+            eventModel = JuggControlPanelModel(),
+            taskRunnerManager = com.sickworm.intellij.jugg.createTestTaskRunnerManager(
+                com.sickworm.intellij.jugg.project.runtime.JuggPathManager(File(projectPath))),
+            projectCustomConfigManager = mock(),
+            recoverAfterRuntimeOwnerChange = { false },
+            lastCompileProjectRegistry = mock(),
+            logger = mock(),
+            projectModuleCount = 0,
+        )
+
+        task.run(indicator)
+
+        val resultCaptor = org.mockito.kotlin.argumentCaptor<RunResult>()
+        Mockito.verify(handler).onEnd(resultCaptor.capture())
+        assertFalse(resultCaptor.firstValue.isCompileSuccess)
+        assertFalse(resultCaptor.firstValue.isDeploySuccess)
+        assertTrue(resultCaptor.firstValue.failedReason.orEmpty().contains("not registered"))
+        assertEquals(1, processHandler.detachCount.get())
+        Mockito.verify(indicator).stop()
+        assertFalse(task.isRunning)
+        Mockito.verify(dependencyChangeManager, Mockito.never()).onEndBuilding(any(), any())
+    }
+
+    @Test
+    fun `queued task waiting for project lock reports running and aborts cleanly when canceled`() {
+        val projectDir = temporaryFolder.newFolder()
+        val projectPath = projectDir.absolutePath
+        val project = mock<Project>()
+        whenever(project.basePath).thenReturn(projectPath)
+        JuggLogger.register(project, File(projectPath, "logs"))
+
+        val taskRunnerManager = com.sickworm.intellij.jugg.createTestTaskRunnerManager(
+            com.sickworm.intellij.jugg.project.runtime.JuggPathManager(projectDir))
+        val compiler = mock<JuggCompilerHelper>()
+        val handler = mock<CompileUiHandler>()
+        val processHandler = FakeProcessHandler()
+        whenever(handler.processHandler).thenReturn(processHandler)
+        val indicator = mock<ProgressIndicator>()
+        val dependencyChangeManager = mock<IDependencyChangeManager>()
+        val statusManager = mock<com.sickworm.intellij.jugg.deploy.IJuggRunningTaskStatusManager>()
+        val options = mock<JuggGradleCompileOptions>()
+        whenever(options.projectRootPath).thenReturn(projectPath)
+        val recoveryCalled = AtomicBoolean(false)
+        val task = JuggRunningTask(
+            options = options,
+            project = project,
+            juggServer = mock(),
+            deployTargetManager = mock(),
+            dependencyChangeManager = dependencyChangeManager,
+            statusManager = statusManager,
+            deployHistoryManager = mock(),
+            juggCompileHelper = compiler,
+            juggDeployHelper = mock(),
+            initIncrementalCompileTask = {},
+            baseCompileUiHandler = handler,
+            eventModel = JuggControlPanelModel(),
+            taskRunnerManager = taskRunnerManager,
+            projectCustomConfigManager = mock(),
+            recoverAfterRuntimeOwnerChange = {
+                recoveryCalled.set(true)
+                false
+            },
+            lastCompileProjectRegistry = mock(),
+            logger = mock(),
+            projectModuleCount = 0,
+        )
+
+        val lockHeldLatch = CountDownLatch(1)
+        val releaseLockLatch = CountDownLatch(1)
+        val onFinishLatch = CountDownLatch(1)
+        val uncaughtError = AtomicReference<Throwable?>(null)
+        val holderThread = Thread({
+            taskRunnerManager.runProjectWriteLocked("Outer Task") {
+                lockHeldLatch.countDown()
+                releaseLockLatch.await(5, TimeUnit.SECONDS)
+            }
+        }, "test-lock-holder")
+        val taskThread = Thread({
+            try {
+                task.run(indicator)
+            } catch (t: Throwable) {
+                uncaughtError.set(t)
+            }
+        }, "test-queued-jugg-task")
+
+        try {
+            holderThread.start()
+            assertTrue("Outer task should acquire project lock", lockHeldLatch.await(5, TimeUnit.SECONDS))
+
+            taskThread.start()
+            val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (System.nanoTime() < deadlineNanos) {
+                if (taskThread.state == Thread.State.WAITING &&
+                    taskThread.stackTrace.any { it.methodName == "runProjectWriteLocked" }
+                ) {
+                    break
+                }
+                Thread.yield()
+            }
+            assertEquals("Queued task thread should be waiting for project lock", Thread.State.WAITING, taskThread.state)
+
+            assertTrue("Queued task waiting for project lock must report isRunning=true", task.isRunning)
+
+            task.cancel { onFinishLatch.countDown() }
+            assertEquals("onFinish should wait until queued task finishes", 1L, onFinishLatch.count)
+            assertTrue(processHandler.isCanceledByNextTask)
+            assertTrue(processHandler.isCanceled)
+
+            releaseLockLatch.countDown()
+            taskThread.join(5_000)
+            holderThread.join(5_000)
+
+            assertEquals(null, uncaughtError.get())
+            assertTrue("onFinish callback must run after queued task cancels", onFinishLatch.await(5, TimeUnit.SECONDS))
+            assertFalse(task.isRunning)
+            assertFalse("Recovery must not run for a task canceled while queued", recoveryCalled.get())
+            Mockito.verify(compiler, Mockito.never()).compile(any(), any(), any())
+            val resultCaptor = org.mockito.kotlin.argumentCaptor<RunResult>()
+            Mockito.verify(handler).onEnd(resultCaptor.capture())
+            assertTrue(resultCaptor.firstValue.isCancel)
+            assertFalse(resultCaptor.firstValue.isCompileSuccess)
+            assertFalse(resultCaptor.firstValue.isDeploySuccess)
+            assertEquals(1, processHandler.detachCount.get())
+            Mockito.verify(indicator).stop()
+            Mockito.verify(dependencyChangeManager, Mockito.never()).onStartBuilding()
+            Mockito.verify(dependencyChangeManager, Mockito.never()).onEndBuilding(any(), any())
+            Mockito.verify(statusManager, Mockito.never()).setHasRun(any())
+        } finally {
+            releaseLockLatch.countDown()
+            taskThread.join(5_000)
+            holderThread.join(5_000)
+            JuggLogger.unregister(project)
+        }
+    }
+
+    private class FakeProcessHandler : IProcessHandler {
+        private val canceled = AtomicBoolean(false)
+        val detachCount = AtomicInteger(0)
+        override var isCanceledByNextTask: Boolean = false
+        override val isCanceled: Boolean get() = canceled.get()
+        override var cancelAction: (() -> Unit)? = null
+        override fun notifyTextAvailable(text: String, outputType: Key<*>) = Unit
+        override fun detachProcess() {
+            detachCount.incrementAndGet()
+            canceled.set(true)
+            cancelAction?.invoke()
+        }
+        override fun destroyProcess() = detachProcess()
     }
 }

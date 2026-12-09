@@ -1,14 +1,20 @@
 package com.sickworm.intellij.jugg.ide.logic
 
 import com.sickworm.intellij.jugg.ai.skills.ClientSetupDocExporter
+import com.sickworm.intellij.jugg.mock.isolateJuggTestStorage
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
 class ClientSetupDocExporterTest {
+
+    @get:Rule
+    val storage = isolateJuggTestStorage("skills")
 
     @Test
     fun export_shouldReuseAgentSetupFileFromBundledSkillsDir() {
@@ -17,11 +23,11 @@ class ClientSetupDocExporterTest {
         val output = ClientSetupDocExporter.export(root, userHome)
 
         assertTrue(output.exists())
-        assertEquals(File(userHome, ".jugg/skills/install/agent_setup.md").path, output.path)
+        assertEquals(JuggGlobalPathManager.rootDir.resolve("skills/install/agent_setup.md").path, output.path)
         val text = output.readText(Charsets.UTF_8)
         assertTrue(text.contains("jugg-android-dev-loop"))
         assertTrue(text.contains("./jugg-android-dev-loop"))
-        assertTrue(File(userHome, ".jugg/skills/jugg-android-dev-loop/SKILL.md").exists())
+        assertTrue(JuggGlobalPathManager.rootDir.resolve("skills/jugg-android-dev-loop/SKILL.md").exists())
         assertFalse(File(root, "build/jugg/config").exists())
     }
 }

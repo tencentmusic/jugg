@@ -30,7 +30,6 @@ import com.sickworm.intellij.jugg.ide.controlpanel.JuggControlPanelModel
 import com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
 import com.sickworm.intellij.jugg.ide.ui.JuggControlPanel
-import com.sickworm.intellij.jugg.ide.ui.CommonConfirmDialog
 import com.sickworm.intellij.jugg.ide.ui.JuggControlPanelController
 import com.sickworm.intellij.jugg.ide.ui.MockJuggControlPanelModel
 import com.sickworm.intellij.jugg.logger.ITestStdoutLogger
@@ -41,7 +40,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import com.sickworm.intellij.jugg.mock.withIsolatedJuggTestStorage
+import com.sickworm.intellij.jugg.platform.IPlatformApi
+import com.sickworm.intellij.jugg.platform.PlatformApi
 import org.junit.Test
+import org.mockito.AdditionalAnswers.delegatesTo
 import org.mockito.Mockito
 import java.awt.Component
 import java.awt.Container
@@ -107,6 +110,7 @@ class JuggRunSettingsComponentTest {
     fun `control panel exposes expected sections and actions`() {
         TestGlobal.init()
         val panel = createPanel()
+        SwingUtilities.invokeAndWait {}
         val tabs = findComponent<JBTabbedPane>(panel)
         val quickActions = findNamedComponent<JPanel>(panel, "quickActions")
         val sectionNames = descendants(panel)
@@ -139,9 +143,9 @@ class JuggRunSettingsComponentTest {
         assertEquals(3, quickActionsLayout.columns)
         assertEquals(3, quickActions.componentCount)
         assertEquals(listOf(
-            "Build" to listOf("Fallback to Gradle", "Clear Jugg Build", "Exec remote CMD"),
-            "Device" to listOf("Restart App", "Clear app data"),
-            "Jugg Plugin" to listOf("Ask AI", "Report Issue", "Check updates", "Install CLI & Skill"),
+            "Build" to listOf("Fallback to Gradle", "Clear Jugg build", "Exec remote CMD"),
+            "Device" to listOf("Restart app", "Clear app data"),
+            "Jugg plugin" to listOf("Ask AI", "Report issue", "Check updates", "Install CLI & skill"),
         ), quickActionGroups)
         assertEquals(listOf(
             "settings.group.runBehavior",
@@ -156,25 +160,60 @@ class JuggRunSettingsComponentTest {
         val settingRows = settingGroupNames.flatMap { groupName ->
             descendants(findNamedComponent<JPanel>(panel, groupName)!!).mapNotNull { it.name }.toList()
         }
-        assertEquals(9, settingCheckboxes)
+        assertEquals(10, settingCheckboxes)
         assertTrue(settingRows.containsAll(listOf(
             "Install CLI and agent skills Install the Jugg CLI, agent skills, hooks, and required permissions.",
             "Check Jugg updates Check whether a newer Jugg plugin is available.",
             "Set custom server URL Configure the server used by Jugg services.",
-            "Clear Jugg Build Delete Jugg project build data and reinitialize the project.",
+            "Clear Jugg build Delete Jugg project build data and reinitialize the project.",
             "Mark as project synced and re-init compiler Reload project information without running Gradle sync.",
             "Mark as Gradle compiled and re-init compiler Reuse the selected Jugg configuration outputs without building.",
         )))
         assertNotNull(findNamedComponent<JComponent>(panel, "logs.source"))
         assertNotNull(findNamedComponent<JComponent>(panel, "logs.level"))
         assertNotNull(findNamedComponent<JBList<*>>(panel, "logs.events"))
-        assertNotNull(findNamedComponent<JBList<*>>(panel, "overview.changedFilesList"))
+        val changedFiles = findNamedComponent<JPanel>(panel, "section.changedFiles")!!
+        assertTrue(descendants(changedFiles).filterIsInstance<JLabel>().any { it.text == "No pending changes" })
         assertNotNull(findNamedComponent<JBList<*>>(panel, "overview.recentRunsList"))
         assertTrue(actionTexts.containsAll(listOf(
-            "Fallback to Gradle", "Clear Jugg Build", "Exec remote CMD", "Restart App", "Clear app data",
-            "Report Issue", "Check updates", "Install CLI & Skill", "Install…", "Check now", "Clear…",
+            "Fallback to Gradle", "Clear Jugg build", "Exec remote CMD", "Restart app", "Clear app data",
+            "Report issue", "Check updates", "Install CLI & skill", "Install…", "Check now", "Clear…",
         )))
         assertTrue("More…" !in actionTexts)
+    }
+
+    @Test
+    fun `running task disables build and clear data actions while keeping restart and jugg plugin enabled`() {
+        TestGlobal.init()
+        val mockModel = MockJuggControlPanelModel().apply {
+            load(MockJuggControlPanelModel.Scenario.RUNNING)
+        }
+        val panel = createPanel(model = mockModel.model)
+        javax.swing.SwingUtilities.invokeAndWait {}
+        val quickActions = findNamedComponent<JPanel>(panel, "quickActions")!!
+        val enabledByGroup = quickActions.components.associate { group ->
+            val title = descendants(group).filterIsInstance<JLabel>().first().text
+            val states = descendants(group).filterIsInstance<ActionLink>().associate {
+                assertTrue("${it.text} should remain visible while disabled", it.isVisible)
+                it.text to it.isEnabled
+            }
+            title to states
+        }
+        assertEquals(mapOf(
+            "Fallback to Gradle" to false,
+            "Clear Jugg build" to false,
+            "Exec remote CMD" to false,
+        ), enabledByGroup["Build"])
+        assertEquals(mapOf(
+            "Restart app" to true,
+            "Clear app data" to false,
+        ), enabledByGroup["Device"])
+        assertEquals(mapOf(
+            "Ask AI" to true,
+            "Report issue" to true,
+            "Check updates" to true,
+            "Install CLI & skill" to true,
+        ), enabledByGroup["Jugg plugin"])
     }
 
     @Test
@@ -311,7 +350,7 @@ class JuggRunSettingsComponentTest {
         assertFalse(findSettingRow(panel, "Embed changes into APK").isVisible)
         assertFalse(findSettingRow(panel, "Use project Kotlin compiler").isVisible)
         assertFalse(findSettingRow(panel, "Backup classpath").isVisible)
-        assertTrue(findSettingRow(panel, ".so(native library) hot update").isVisible)
+        assertTrue(findSettingRow(panel, "Native library hot update").isVisible)
 
         model.updateSettings(JuggControlPanelModel.Settings(
             isInjectGradleCompileEnabled = true,
@@ -439,93 +478,96 @@ class JuggRunSettingsComponentTest {
     }
 
     @Test
-    fun `so hot update toggle confirms data clear and schedules reinstall`() {
-        TestGlobal.init()
-        val previous = JuggSettings.isEnableNativeSandboxDeploy
-        val manager = Mockito.mock(JuggManager::class.java)
+    fun `native library hot update confirmation records a reinstall for the next run`() = withNativeUpdateSettings { platform ->
+        JuggSettings.isEnableNativeSandboxDeploy = false
+        val revision = nativeUpdateRevision()
         val logs = mutableListOf<String>()
-        val controller = createController(CapturingLogger("root", logs), manager)
-        try {
-            JuggSettings.isEnableNativeSandboxDeploy = false
-            javax.swing.SwingUtilities.invokeAndWait {
-                Mockito.mockConstruction(CommonConfirmDialog::class.java) { dialog, _ ->
-                    Mockito.`when`(dialog.showAndGet()).thenReturn(true)
-                }.use { dialogs ->
-                    controller.updateSetting(JuggControlPanelController.Setting.SO_HOT_UPDATE, true)
-                    assertTrue(JuggSettings.isEnableNativeSandboxDeploy)
-                    assertEquals(1, dialogs.constructed().size)
-                    Mockito.verify(manager).forceReInstallNextTime()
-                }
-            }
-            assertEquals(listOf("[UserAction] Setting changed: .so(native library) hot update: enabled"), logs)
-            assertTrue(controller.model.snapshot().settings.nativeSandboxDeploy)
-        } finally {
-            JuggSettings.isEnableNativeSandboxDeploy = previous
+        val controller = createController(CapturingLogger("root", logs))
+        val confirmations = stubNativeUpdateConfirmation(platform) { true }
+
+        SwingUtilities.invokeAndWait {
+            controller.updateSetting(JuggControlPanelController.Setting.SO_HOT_UPDATE, true)
         }
+
+        assertTrue(confirmations.single().contains("The next Run will reinstall the app."))
+        assertTrue(JuggSettings.isEnableNativeSandboxDeploy)
+        assertEquals(revision + 1, nativeUpdateRevision())
+        assertEquals(listOf("[UserAction] Setting changed: Native library hot update: enabled"), logs)
+        assertTrue(controller.model.snapshot().settings.nativeSandboxDeploy)
     }
 
     @Test
-    fun `so hot update toggle changes only after confirmation`() {
-        TestGlobal.init()
-        val previous = JuggSettings.isEnableNativeSandboxDeploy
-        val manager = Mockito.mock(JuggManager::class.java)
-        val controller = createController(CapturingLogger("root", mutableListOf()), manager)
-        try {
-            JuggSettings.isEnableNativeSandboxDeploy = false
-            controller.refreshSettings()
-            val panel = createPanel(model = controller.model, controller = controller)
-            val toggle = descendants(panel).filterIsInstance<JBCheckBox>()
-                .single { it.text == ".so(native library) hot update" }
-            SwingUtilities.invokeAndWait {
-                Mockito.mockConstruction(CommonConfirmDialog::class.java) { dialog, _ ->
-                    Mockito.`when`(dialog.showAndGet()).thenAnswer {
-                        assertFalse(toggle.isSelected)
-                        assertFalse(JuggSettings.isEnableNativeSandboxDeploy)
-                        false
-                    }
-                }.use {
-                    toggle.doClick()
-                }
-                assertFalse(toggle.isSelected)
-                Mockito.verify(manager, Mockito.never()).forceReInstallNextTime()
-                Mockito.mockConstruction(CommonConfirmDialog::class.java) { dialog, _ ->
-                    Mockito.`when`(dialog.showAndGet()).thenAnswer {
-                        assertFalse(toggle.isSelected)
-                        assertFalse(JuggSettings.isEnableNativeSandboxDeploy)
-                        true
-                    }
-                }.use {
-                    toggle.doClick()
-                }
-                assertTrue(toggle.isSelected)
-            }
-            assertTrue(JuggSettings.isEnableNativeSandboxDeploy)
-            assertTrue(controller.model.snapshot().settings.nativeSandboxDeploy)
-            Mockito.verify(manager).forceReInstallNextTime()
-        } finally {
-            JuggSettings.isEnableNativeSandboxDeploy = previous
-        }
-    }
-
-    @Test
-    fun `turning off so hot update skips confirmation and schedules reinstall`() {
-        TestGlobal.init()
-        val previous = JuggSettings.isEnableNativeSandboxDeploy
-        val manager = Mockito.mock(JuggManager::class.java)
-        val controller = createController(CapturingLogger("root", mutableListOf()), manager)
-        try {
-            JuggSettings.isEnableNativeSandboxDeploy = true
-            javax.swing.SwingUtilities.invokeAndWait {
-                Mockito.mockConstruction(CommonConfirmDialog::class.java).use { dialogs ->
-                    controller.updateSetting(JuggControlPanelController.Setting.SO_HOT_UPDATE, false)
-                    assertTrue(dialogs.constructed().isEmpty())
-                }
-            }
+    fun `native library hot update toggle changes only after confirmation`() = withNativeUpdateSettings { platform ->
+        JuggSettings.isEnableNativeSandboxDeploy = false
+        val revision = nativeUpdateRevision()
+        val controller = createController(CapturingLogger("root", mutableListOf()))
+        controller.model.updateSettings(JuggControlPanelModel.Settings(nativeSandboxDeploy = false))
+        val panel = createPanel(model = controller.model, controller = controller)
+        val toggle = descendants(panel).filterIsInstance<JBCheckBox>()
+            .single { it.text == "Native library hot update" }
+        var confirmed = false
+        stubNativeUpdateConfirmation(platform) {
+            assertFalse(toggle.isSelected)
             assertFalse(JuggSettings.isEnableNativeSandboxDeploy)
-            Mockito.verify(manager).forceReInstallNextTime()
-        } finally {
-            JuggSettings.isEnableNativeSandboxDeploy = previous
+            confirmed
         }
+
+        SwingUtilities.invokeAndWait {
+            toggle.doClick()
+            assertFalse(toggle.isSelected)
+            assertEquals(revision, nativeUpdateRevision())
+            confirmed = true
+            toggle.doClick()
+            assertTrue(toggle.isSelected)
+        }
+
+        assertTrue(JuggSettings.isEnableNativeSandboxDeploy)
+        assertTrue(controller.model.snapshot().settings.nativeSandboxDeploy)
+        assertEquals(revision + 1, nativeUpdateRevision())
+    }
+
+    @Test
+    fun `turning off native library hot update records a reinstall without confirmation`() = withNativeUpdateSettings { platform ->
+        JuggSettings.isEnableNativeSandboxDeploy = true
+        val revision = nativeUpdateRevision()
+        val controller = createController(CapturingLogger("root", mutableListOf()))
+
+        SwingUtilities.invokeAndWait {
+            controller.updateSetting(JuggControlPanelController.Setting.SO_HOT_UPDATE, false)
+        }
+
+        Mockito.verify(platform, Mockito.never()).showDialog(
+            Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean(),
+        )
+        assertFalse(JuggSettings.isEnableNativeSandboxDeploy)
+        assertEquals(revision + 1, nativeUpdateRevision())
+    }
+
+    private fun withNativeUpdateSettings(run: (IPlatformApi) -> Unit) {
+        TestGlobal.init()
+        val previousPlatform = PlatformApi.impl
+        val platform = Mockito.mock(IPlatformApi::class.java, delegatesTo<IPlatformApi>(previousPlatform))
+        withIsolatedJuggTestStorage("settings.json") {
+            PlatformApi.impl = platform
+            try {
+                run(platform)
+            } finally {
+                PlatformApi.impl = previousPlatform
+            }
+        }
+    }
+
+    private fun nativeUpdateRevision(): Long = JuggSettings.snapshot()["nativeSandboxRevision"]?.asLong ?: 0L
+
+    private fun stubNativeUpdateConfirmation(platform: IPlatformApi, confirm: () -> Boolean): List<String> {
+        val confirmations = mutableListOf<String>()
+        Mockito.doAnswer { invocation ->
+            confirmations.add(invocation.getArgument(1))
+            confirm()
+        }.`when`(platform).showDialog(
+            Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyString(), Mockito.anyBoolean(),
+        )
+        return confirmations
     }
 
     @Test

@@ -3,19 +3,19 @@ package com.sickworm.intellij.jugg.ai.mcp.actions
 import com.intellij.execution.ExecutionResult
 import com.intellij.execution.Executor
 import com.intellij.execution.configurations.RunProfile
-import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.GradleCompileExecutionResult
-import com.sickworm.intellij.jugg.compiler.RemoteSshInfoResult
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
+import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
 import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
 import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
+import com.sickworm.intellij.jugg.ai.mcp.util.LastDeployTimestampRegistry
 import com.sickworm.intellij.jugg.ai.mcp.util.LastCompileTimestampRegistry
 import com.sickworm.intellij.jugg.deploy.LastChangedDeployRegistry
 import com.sickworm.intellij.jugg.logger.JuggLogger
@@ -23,8 +23,7 @@ import org.junit.After
 import org.junit.Assert
 import org.junit.Before
 import org.junit.Test
-import org.mockito.kotlin.mock
-import org.mockito.kotlin.whenever
+import org.mockito.Mockito
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -70,7 +69,7 @@ class CompileAndDeployMcpToolActionTest {
         Assert.assertEquals(true, data["isFinal"])
         Assert.assertEquals("failed", data["status"])
         Assert.assertEquals("local", data["executionType"])
-        Assert.assertEquals(CompileJobManager.compileLogPath(runtime), data["logPath"])
+        Assert.assertEquals(runtime.compileLatestLogPath, data["logPath"])
         Assert.assertFalse(data.containsKey("isCompileSuccess"))
         Assert.assertFalse(data.containsKey("isDeploySuccess"))
         Assert.assertFalse(result.artifacts.isEmpty())
@@ -142,7 +141,7 @@ class CompileAndDeployMcpToolActionTest {
         Assert.assertEquals(true, data["isCompileSuccess"])
         Assert.assertEquals(true, data["isDeploySuccess"])
         Assert.assertEquals("local", data["executionType"])
-        Assert.assertEquals(CompileJobManager.compileLogPath(runtime), data["logPath"])
+        Assert.assertEquals(runtime.compileLatestLogPath, data["logPath"])
         Assert.assertFalse(data.containsKey("detail"))
         Assert.assertFalse(data.containsKey("detailLength"))
         Assert.assertFalse(data.containsKey("detailTruncated"))
@@ -150,7 +149,7 @@ class CompileAndDeployMcpToolActionTest {
     }
 
     @Test
-    fun testLogPathUsesRegisteredProjectLogDirectory() {
+    fun testLogPathUsesHostRuntimeLogDirectory() {
         val runtime = runtimeWithResult(
             JuggRunInvocationResult(
                 isSuccess = true,
@@ -158,15 +157,16 @@ class CompileAndDeployMcpToolActionTest {
             ),
         )
         val logDir = Files.createTempDirectory("jugg_mcp_log").toFile()
-        JuggLogger.register(runtime.project, logDir)
+        val logRuntime = object : com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime by runtime {
+            override val compileLatestLogPath = File(logDir, "compile_latest.log").absolutePath
+        }
         try {
-            val result = CompileAndDeployMcpToolAction().execute(emptyMap(), runtime)
+            val result = CompileAndDeployMcpToolAction().execute(emptyMap(), logRuntime)
 
             @Suppress("UNCHECKED_CAST")
             val data = result.data as Map<String, Any>
             Assert.assertEquals(File(logDir, "compile_latest.log").absolutePath, data["logPath"])
         } finally {
-            JuggLogger.unregister(runtime.project)
             logDir.deleteRecursively()
         }
     }
@@ -235,7 +235,7 @@ class CompileAndDeployMcpToolActionTest {
         Assert.assertEquals(false, data["isFinal"])
         Assert.assertEquals("running", data["status"])
         Assert.assertEquals("local", data["executionType"])
-        Assert.assertEquals(CompileJobManager.compileLogPath(runtime), data["logPath"])
+        Assert.assertEquals(runtime.compileLatestLogPath, data["logPath"])
         val jobId = data["jobId"] as String
         Assert.assertTrue(jobId.isNotBlank())
         Assert.assertTrue(result.message.contains("get-compile-status"))
@@ -372,6 +372,56 @@ class CompileAndDeployMcpToolActionTest {
         Assert.assertEquals("2000-01-01 00:00:00", registry.getTimestamp(projectDir))
     }
 
+    @Test
+    fun testDeployWithoutSerialUpdatesResolvedDeviceDeployTimestamps() {
+        val projectDir = "/fake/project/no-serial-deploy-updates-device-timestamps"
+        val staleTimestamp = "01-01 00:00:00.000"
+        val registry = LastDeployTimestampRegistry.INSTANCE
+        registry.setTimestamp(projectDir, staleTimestamp, "device-A")
+        registry.setTimestamp(projectDir, staleTimestamp, "device-B")
+        registry.setTimestamp(projectDir, staleTimestamp, "unselected-device")
+
+        val deviceA = Mockito.mock(IDevice::class.java).also {
+            Mockito.`when`(it.serialNumber).thenReturn("device-A")
+        }
+        val deviceB = Mockito.mock(IDevice::class.java).also {
+            Mockito.`when`(it.serialNumber).thenReturn("device-B")
+        }
+        val deployTargetManager = Mockito.mock(IDeployTargetManager::class.java)
+        Mockito.`when`(deployTargetManager.getTargetDevices(null)).thenReturn(listOf(deviceA, deviceB))
+
+        val runtime = runtimeWithRunner(
+            runFirstConfiguration = {
+                JuggRunInvocationResult(
+                    isSuccess = true,
+                    runResult = RunResult(
+                        isGradleCompile = false,
+                        isCompileSuccess = true,
+                        isDeploySuccess = true,
+                        isCancel = false,
+                    ),
+                )
+            },
+            projectDir = projectDir,
+            deployTargetManagerProvider = { deployTargetManager },
+        )
+
+        val result = CompileAndDeployMcpToolAction().execute(
+            mapOf("projectDir" to projectDir),
+            runtime,
+        )
+
+        Assert.assertEquals(McpToolStatus.OK, result.status)
+        Assert.assertNotNull(registry.getTimestamp(projectDir, null))
+        val updatedA = registry.getTimestamp(projectDir, "device-A")
+        val updatedB = registry.getTimestamp(projectDir, "device-B")
+        Assert.assertNotNull(updatedA)
+        Assert.assertNotEquals(staleTimestamp, updatedA)
+        Assert.assertNotNull(updatedB)
+        Assert.assertNotEquals(staleTimestamp, updatedB)
+        Assert.assertEquals(staleTimestamp, registry.getTimestamp(projectDir, "unselected-device"))
+    }
+
     private fun runtimeWithResult(
         result: JuggRunInvocationResult,
         projectDir: String = "/fake/project",
@@ -386,17 +436,17 @@ class CompileAndDeployMcpToolActionTest {
         runFirstConfiguration: () -> JuggRunInvocationResult,
         isAppReadyProvider: () -> Boolean = { true },
         projectDir: String = "/fake/project",
+        deployTargetManagerProvider: () -> IDeployTargetManager = {
+            throw UnsupportedOperationException("not used in this test")
+        },
     ): IMcpRuntime {
-        val project = mock<Project>()
-        whenever(project.basePath).thenReturn(projectDir)
-        return object : IMcpRuntime {
+        return object : com.sickworm.intellij.jugg.ai.mcp.TestMcpRuntime() {
             override val logger: com.intellij.openapi.diagnostic.Logger
                 get() = com.intellij.openapi.diagnostic.Logger.getInstance("TestMcpRuntime")
-            override val project: Project
-                get() = project
+            override val projectDir: String = projectDir
 
             override val deployTargetManager: IDeployTargetManager
-                get() = throw UnsupportedOperationException("not used in this test")
+                get() = deployTargetManagerProvider()
 
             override val forceGradleCompileHelper: ForceGradleCompileHelper = object : ForceGradleCompileHelper() {
                 override fun executeGradleCompile(autoConfirm: Boolean, useCleanAndReinstall: Boolean) {
@@ -409,13 +459,6 @@ class CompileAndDeployMcpToolActionTest {
 
                 override fun resolveExecutionType(): String {
                     return "local"
-                }
-
-                override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult {
-                    return RemoteSshInfoResult(
-                        approved = false,
-                        message = "not used in this test",
-                    )
                 }
             }
 
@@ -445,13 +488,9 @@ class CompileAndDeployMcpToolActionTest {
         runFirstConfiguration: (isAlwaysRestartApp: Boolean) -> JuggRunInvocationResult,
         isAppReadyProvider: () -> Boolean = { true },
     ): IMcpRuntime {
-        val project = mock<Project>()
-        whenever(project.basePath).thenReturn("/fake/project")
-        return object : IMcpRuntime {
+        return object : com.sickworm.intellij.jugg.ai.mcp.TestMcpRuntime() {
             override val logger: com.intellij.openapi.diagnostic.Logger
                 get() = com.intellij.openapi.diagnostic.Logger.getInstance("TestMcpRuntime")
-            override val project: Project
-                get() = project
 
             override val deployTargetManager: IDeployTargetManager
                 get() = throw UnsupportedOperationException("not used in this test")
@@ -466,10 +505,6 @@ class CompileAndDeployMcpToolActionTest {
                 }
 
                 override fun resolveExecutionType(): String = "local"
-
-                override fun requestRemoteSshInfo(requestedBy: String, reason: String): RemoteSshInfoResult {
-                    return RemoteSshInfoResult(approved = false, message = "not used in this test")
-                }
             }
 
             override val juggConfigurationRunner: IJuggConfigurationRunner = object : IJuggConfigurationRunner {
@@ -655,6 +690,7 @@ class CompileAndDeployMcpToolActionTest {
     fun testAsyncDeployWithoutChangedFilesKeepsNoPendingMessage() {
         CompileJobManager.softTimeoutMillisOverrideForTest = 10L
         val projectDir = "/fake/project/async-no-pending-deploy"
+        val serial = "async-deploy-device"
         LastChangedDeployRegistry.INSTANCE.record(
             projectDir = projectDir,
             files = listOf(File("$projectDir/app/src/main/java/Foo.kt")),
@@ -678,6 +714,7 @@ class CompileAndDeployMcpToolActionTest {
         val triggerResult = CompileAndDeployMcpToolAction.deployAction(
             runtime = runtime,
             toolName = McpToolActionRegistry.ToolNames.DEPLOY,
+            targetDeviceSerial = serial,
         )
         @Suppress("UNCHECKED_CAST")
         val jobId = (triggerResult.data as Map<String, Any>)["jobId"] as String
@@ -694,6 +731,66 @@ class CompileAndDeployMcpToolActionTest {
         Assert.assertTrue(message.startsWith("deploy executed successfully. Deployed files (total: 0). No pending file changes."))
         Assert.assertTrue(message.contains("Last successful deployment with file changes:"))
         Assert.assertTrue(message.contains("files (1): Foo.kt"))
+        Assert.assertNotNull(LastDeployTimestampRegistry.INSTANCE.getTimestamp(projectDir, serial))
+        Assert.assertNull(LastDeployTimestampRegistry.INSTANCE.getTimestamp(projectDir, "other-device"))
+    }
+
+    @Test
+    fun testDeployWithoutChangedFilesReportsCompletedDeploymentWithoutIdeSession() {
+        val projectDir = "/fake/project/deploy-without-changes"
+        val runtime = runtimeWithResult(
+            JuggRunInvocationResult(
+                isSuccess = true,
+                runResult = RunResult(
+                    isGradleCompile = false,
+                    isCompileSuccess = true,
+                    isDeploySuccess = true,
+                    isCancel = false,
+                ),
+            ),
+            projectDir = projectDir,
+        )
+
+        val result = CompileAndDeployMcpToolAction.deployAction(
+            runtime = runtime,
+            toolName = McpToolActionRegistry.ToolNames.DEPLOY,
+        )
+
+        Assert.assertEquals(McpToolStatus.OK, result.status)
+        Assert.assertTrue(result.message.startsWith("deploy executed successfully. Deployed files (total: 0). No pending file changes."))
+        Assert.assertTrue(result.message.contains("Last deployment details are unavailable in this IDE session."))
+        Assert.assertTrue(result.message.contains("already deployed"))
+    }
+
+    @Test
+    fun testDeployMessageReadsChangedFileHistoryAfterDeploymentCompletes() {
+        val projectDir = "/fake/project/post-deploy-message"
+        val runtime = runtimeWithRunner(
+            runFirstConfiguration = {
+                LastChangedDeployRegistry.INSTANCE.record(
+                    projectDir = projectDir,
+                    files = listOf(File("$projectDir/app/src/main/java/Foo.kt")),
+                )
+                JuggRunInvocationResult(
+                    isSuccess = true,
+                    runResult = RunResult(
+                        isGradleCompile = false,
+                        isCompileSuccess = true,
+                        isDeploySuccess = true,
+                        isCancel = false,
+                    ),
+                )
+            },
+            projectDir = projectDir,
+        )
+
+        val result = CompileAndDeployMcpToolAction.deployAction(
+            runtime = runtime,
+            toolName = McpToolActionRegistry.ToolNames.DEPLOY,
+        )
+
+        Assert.assertTrue(result.message.contains("Last successful deployment with file changes:"))
+        Assert.assertTrue(result.message.contains("files (1): Foo.kt"))
     }
 
     @Test
@@ -724,7 +821,7 @@ class CompileAndDeployMcpToolActionTest {
         )
 
         Assert.assertEquals(McpToolStatus.OK, result.status)
-        Assert.assertTrue(result.message.contains("All changes currently detected by Jugg are already deployed."))
+        Assert.assertTrue(result.message.contains("Deployed files (total: 0). No pending file changes."))
         Assert.assertTrue(result.message.contains("Last successful deployment with file changes:"))
         Assert.assertTrue(result.message.contains("deployedAt:"))
         Assert.assertTrue(result.message.contains("ago)"))

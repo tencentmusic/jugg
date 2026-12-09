@@ -10,17 +10,10 @@ import kotlin.math.min
  */
 class RJavaFixer(private val logger: Logger) {
 
-    /** avoid duplicate analyze in small projects */
-    private var isNeedFixCache: Boolean? = null
-
     /**
      * Override R.java file directly if constant is too much
      */
     fun fixIfNeeded(rFile: File) {
-        if (isNeedFixCache == false) {
-            logger.debug("R.java no need fix by cache")
-            return
-        }
         if (!rFile.exists()) {
             logger.debug("R.java no need fix for file not exist")
             return
@@ -29,7 +22,6 @@ class RJavaFixer(private val logger: Logger) {
         TimeLogger.start("RJavaFixer analyze")
         val rJavaData = analyze(rFile)
         val isNeedFix = rJavaData.isNeedFix()
-        isNeedFixCache = isNeedFix
         TimeLogger.end("RJavaFixer analyze", logger)
 
         logger.debug("R.java structure: $rJavaData")
@@ -94,17 +86,20 @@ class RJavaFixer(private val logger: Logger) {
                 val splitSize = min(
                     RClassData.MAX_CONSTANT_FIELDS_COUNT,
                     remainFieldLines.size - RClassData.MAX_CONSTANT_FIELDS_COUNT)
-                remainFieldLines = remainFieldLines.subList(0, remainFieldLines.size - splitSize)
+                val splitStart = remainFieldLines.size - splitSize
+                val splitFieldLines = remainFieldLines.subList(splitStart, remainFieldLines.size)
+                remainFieldLines = remainFieldLines.subList(0, splitStart)
 
-                val splitFieldLines = remainFieldLines.subList(remainFieldLines.size - splitSize, remainFieldLines.size)
                 val splitClassName = "${rClassData.name}$index"
                 if (index == 1) {
                     rewriteLines[rClassData.classDeclareLine] = rJavaData.lines[rClassData.classDeclareLine]
                         .replace("{", "extends $splitClassName {")
-                    newLines.add("  public static class $splitClassName {\n")
+                }
+                if (remainFieldLines.size > RClassData.MAX_CONSTANT_FIELDS_COUNT) {
+                    val nextSplitClassName = "${rClassData.name}${index + 1}"
+                    newLines.add("  public static class $splitClassName extends $nextSplitClassName {\n")
                 } else {
-                    val lastSplitClassName = "${rClassData.name}${index - 1}"
-                    newLines.add("  public static class $splitClassName extends $lastSplitClassName {\n")
+                    newLines.add("  public static class $splitClassName {\n")
                 }
                 newLines.add("    private $splitClassName() {}")
 

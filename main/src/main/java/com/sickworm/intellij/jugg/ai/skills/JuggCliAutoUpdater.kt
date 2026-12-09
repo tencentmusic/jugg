@@ -1,11 +1,20 @@
 package com.sickworm.intellij.jugg.ai.skills
 
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import com.sickworm.intellij.jugg.ai.skills.agents.InstallAgents
 import com.intellij.openapi.diagnostic.Logger
-import com.sickworm.intellij.jugg.project.JuggGlobalPathManager
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
+import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
+import com.sickworm.intellij.jugg.project.runtime.isExecutionLockHeld
+import com.sickworm.intellij.jugg.project.runtime.withGlobalResourceLock
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 /**
@@ -22,6 +31,14 @@ object JuggCliAutoUpdater {
     private const val BUNDLED_SKILL_MD_ENTRY = "${SKILL_ROOT_PREFIX}SKILL.md"
     private const val SCRIPTS_PREFIX = "${SKILL_ROOT_PREFIX}scripts/"
     private val SKILL_VERSION_REGEX = Regex("""^version:\s*([^\s]+)""", RegexOption.MULTILINE)
+    private const val STANDALONE_BOOTSTRAP_MAIN = "com.sickworm.intellij.jugg.bootstrap.StandaloneBootstrap"
+    private const val JUGG_ROOT_ARGUMENT = "-Djugg.root.dir="
+    private const val STOP_ALL_ARGUMENT = "--stop-all"
+    private const val VERIFY_ARGUMENT = "--verify"
+    private val MCP_PORT_RANGE = 12320..12329
+    private const val PROBE_CONNECT_TIMEOUT_MS = 500
+    private const val PROBE_READ_TIMEOUT_MS = 1000
+    private val GSON = Gson()
     private var isNeedCheckAndUpdate = false
 
     fun resetForTest() {
@@ -36,33 +53,40 @@ object JuggCliAutoUpdater {
         }
         isNeedCheckAndUpdate = true
 
-        val juggRoot = JuggGlobalPathManager.rootDirFor(userHome)
-        val binDir = File(juggRoot, "bin")
-        if (!binDir.exists()) {
-            logger.info("Jugg CLI bin dir not found, skipping auto-update")
-            return
-        }
-        val juggSkillDir = File(juggRoot, "skills/$SKILL_NAME")
-        val bundledVersion = readVersionFromZip()
-        if (bundledVersion == null) {
-            logger.warn("Failed to read bundled skill version, skipping auto-update")
-            return
-        }
-        val localVersion = readVersionFromLocal(juggSkillDir) ?: "0.0.0"
-        if (compareVersion(bundledVersion, localVersion) <= 0) {
-            logger.info("Jugg CLI is up to date (local=$localVersion, bundled=$bundledVersion)")
-            return
-        }
-        logger.info("Updating Jugg CLI: $localVersion -> $bundledVersion")
-        updateBinDir(binDir)
-        setExecutable(binDir)
-        updateJuggSkillDir(juggSkillDir)
+        val juggRoot = JuggGlobalPathManager.rootDir
+        var updated = false
+        withGlobalResourceLock("Auto update Jugg CLI") {
+            val binDir = JuggGlobalPathManager.binDir
+            if (!binDir.exists()) {
+                logger.info("Jugg CLI bin dir not found, skipping auto-update")
+                return@withGlobalResourceLock
+            }
+            val juggSkillDir = File(JuggGlobalPathManager.skillsDir, SKILL_NAME)
+            val bundledVersion = readVersionFromZip()
+            if (bundledVersion == null) {
+                logger.warn("Failed to read bundled skill version, skipping auto-update")
+                return@withGlobalResourceLock
+            }
+            val localVersion = readVersionFromLocal(juggSkillDir) ?: "0.0.0"
+            if (compareVersion(bundledVersion, localVersion) <= 0) {
+                logger.info("Jugg CLI is up to date (local=$localVersion, bundled=$bundledVersion)")
+                return@withGlobalResourceLock
+            }
+            logger.info("Updating Jugg CLI: $localVersion -> $bundledVersion")
+            updateBinDir(binDir)
+            setExecutable(binDir)
+            updateJuggSkillDir(juggSkillDir)
 
-        val installedClients = detectInstalledClients(userHome)
-        if (installedClients.isNotEmpty()) {
-            JuggSkillInstaller.install(File("."), installedClients, logger, userHome)
+            val installedClients = detectInstalledClients(userHome)
+            if (installedClients.isNotEmpty()) {
+                JuggSkillInstaller.install(File("."), installedClients, logger, userHome)
+            }
+            updated = true
+            logger.info("Jugg CLI auto-update completed")
         }
-        logger.info("Jugg CLI auto-update completed")
+        if (updated) {
+            stopIdleStandaloneDaemons(juggRoot, logger)
+        }
     }
 
     /** Reads version from SKILL.md in the bundled zip resource. */
@@ -238,5 +262,177 @@ object JuggCliAutoUpdater {
             suffix.startsWith("feature") -> 1
             else -> 0
         }
+    }
+
+    /** Best-effort graceful stop for idle standalone daemons under the same Jugg root. */
+    private fun stopIdleStandaloneDaemons(juggRoot: File, logger: Logger) {
+        runCatching {
+            val daemons = findStandaloneDaemons(juggRoot)
+            if (daemons.isEmpty()) return
+
+            val standalonePorts = MCP_PORT_RANGE.filter { isStandalonePort(it) }
+            if (standalonePorts.size != daemons.size) {
+                logger.info("Skip stopping standalone daemons after skill update: " +
+                        "running=${daemons.size}, discoveredPorts=${standalonePorts.size}")
+                return
+            }
+            if (!standalonePorts.all { isStandalonePortIdle(it) }) {
+                logger.info("Skip stopping standalone daemons after skill update: " +
+                        "active task detected")
+                return
+            }
+
+            val stoppedPids = daemons.filter { it.destroy() }.map { it.pid() }
+            logger.info("Requested graceful stop for idle standalone daemons after skill update: " +
+                    "pids=$stoppedPids")
+        }.onFailure { error ->
+            logger.debug("Best-effort stop of idle standalone daemons skipped: ${error.message}", error)
+        }
+    }
+
+    internal fun findStandaloneDaemons(juggRoot: File): List<ProcessHandle> {
+        val currentPid = ProcessHandle.current().pid()
+        val targetRoot = juggRoot.canonicalFile
+        val discovered = LinkedHashMap<Long, ProcessHandle>()
+        // Primary cross-platform discovery via active process leases (works on Windows where ProcessHandle arguments are empty).
+        JuggProcessLease.liveProcesses("standalone", targetRoot)
+            .filter { it != currentPid }
+            .forEach { pid ->
+                ProcessHandle.of(pid).orElse(null)?.takeIf { it.isAlive }?.let { discovered[pid] = it }
+            }
+        ProcessHandle.allProcesses().use { processes ->
+            processes.iterator().asSequence().filter { process ->
+                process.pid() != currentPid && isStandaloneDaemon(process, targetRoot)
+            }.forEach { process ->
+                discovered.putIfAbsent(process.pid(), process)
+            }
+        }
+        return discovered.values.sortedBy { it.pid() }
+    }
+
+    internal fun isStandaloneDaemon(process: ProcessHandle, targetRoot: File): Boolean {
+        val arguments = extractProcessArguments(process.info())
+        if (STANDALONE_BOOTSTRAP_MAIN !in arguments) return false
+        if (STOP_ALL_ARGUMENT in arguments || VERIFY_ARGUMENT in arguments) return false
+        val processRoot = arguments.firstOrNull { it.startsWith(JUGG_ROOT_ARGUMENT) }
+            ?.substringAfter('=')
+            ?.trim('"')
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+            ?: JuggGlobalPathManager.configuredRootDir
+        return pathKey(processRoot) == pathKey(targetRoot)
+    }
+
+    private fun extractProcessArguments(info: ProcessHandle.Info): List<String> {
+        val rawArguments = info.arguments()?.orElse(null)
+        if (!rawArguments.isNullOrEmpty()) return rawArguments.toList()
+        return tokenizeCommandLine(info.commandLine()?.orElse(null))
+    }
+
+    private fun tokenizeCommandLine(commandLine: String?): List<String> {
+        if (commandLine.isNullOrBlank()) return emptyList()
+        val tokens = mutableListOf<String>()
+        val current = StringBuilder()
+        var inQuotes = false
+        var hasToken = false
+        for (ch in commandLine) {
+            when {
+                ch == '"' -> {
+                    inQuotes = !inQuotes
+                    hasToken = true
+                }
+                ch.isWhitespace() && !inQuotes -> {
+                    if (hasToken) {
+                        tokens += current.toString()
+                        current.setLength(0)
+                        hasToken = false
+                    }
+                }
+                else -> {
+                    current.append(ch)
+                    hasToken = true
+                }
+            }
+        }
+        if (hasToken) tokens += current.toString()
+        return tokens
+    }
+
+    private fun pathKey(file: File): String {
+        val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        val osName = System.getProperty("os.name", "").lowercase(Locale.ROOT)
+        return if (osName.contains("mac") || osName.contains("win")) {
+            canonical.lowercase(Locale.ROOT)
+        } else {
+            canonical
+        }
+    }
+
+    internal fun isStandalonePort(port: Int): Boolean {
+        val structured = callMcpTool(port, "version", emptyMap()) ?: return false
+        if (structured.get("status")?.asString != "OK") return false
+        val data = structured.getAsJsonObject("data") ?: return false
+        return data.get("runtimeType")?.asString == "standalone"
+    }
+
+    internal fun isStandalonePortIdle(port: Int): Boolean {
+        val projects = listProjects(port) ?: return false
+        return projects.all { projectDir ->
+            isProjectIdleViaMcp(port, projectDir) && !isProjectLockHeld(File(projectDir))
+        }
+    }
+
+    private fun listProjects(port: Int): List<String>? {
+        val structured = callMcpTool(port, "list-projects", emptyMap()) ?: return null
+        if (structured.get("status")?.asString != "OK") return null
+        val projects = structured.getAsJsonObject("data")?.getAsJsonArray("projects") ?: return null
+        return projects.mapNotNull { element ->
+            element.asJsonObject.get("projectDir")?.asString?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun isProjectIdleViaMcp(port: Int, projectDir: String): Boolean {
+        val structured = callMcpTool(
+            port,
+            "status",
+            mapOf("projectDir" to projectDir, "refreshChanges" to false),
+        ) ?: return false
+        if (structured.get("status")?.asString != "OK") return false
+        val isCompiling = structured.getAsJsonObject("data")?.get("isCompiling") ?: return false
+        return !isCompiling.asBoolean
+    }
+
+    internal fun isProjectLockHeld(projectDir: File): Boolean {
+        return isExecutionLockHeld(File(projectDir, "build/jugg/runtime.lock"))
+    }
+
+    private fun callMcpTool(port: Int, toolName: String, arguments: Map<String, Any>): JsonObject? {
+        return runCatching {
+            val connection = (URL("http://127.0.0.1:$port/jugg-mcp").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = PROBE_CONNECT_TIMEOUT_MS
+                readTimeout = PROBE_READ_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            try {
+                val payload = GSON.toJson(
+                    mapOf(
+                        "jsonrpc" to "2.0",
+                        "id" to 1,
+                        "method" to "tools/call",
+                        "params" to mapOf("name" to toolName, "arguments" to arguments),
+                    )
+                )
+                connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) return@runCatching null
+                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                JsonParser.parseString(body).asJsonObject
+                    .getAsJsonObject("result")
+                    ?.getAsJsonObject("structuredContent")
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrNull()
     }
 }

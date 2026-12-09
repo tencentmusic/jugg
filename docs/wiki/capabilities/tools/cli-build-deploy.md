@@ -32,7 +32,7 @@ jugg clean-reinstall
 jugg restart
 ```
 
-`compile` compiles without deploying. `deploy` compiles and deploys; `--always-restart-app=false` preserves runtime state for Hot Reload when conditions permit. `gradle-build` explicitly falls back to a complete Gradle build and continues into the installation / startup flow.
+`compile` compiles without deploying. It reads the current state to choose incremental compilation or Gradle fallback, but it does not fail merely because multiple devices are online. It falls back to Gradle when a build-file change requires a rebuild, the previous Gradle build failed, or another state requires a full build. `deploy` compiles and deploys; `--always-restart-app=false` preserves runtime state for Hot Reload when conditions permit. `gradle-build` explicitly falls back to a complete Gradle build and continues into the installation / startup flow.
 
 > [!NOTE]
 > The CLI does not currently expose the MCP `waitAppReadyAfterSuccess` argument. Command completion means that the compilation/deployment task reached a terminal state, not that it waited additionally for the app to become ready.
@@ -57,7 +57,7 @@ compile / deploy fails
   -> Read detail and the logs
   -> Fix the code and retry the original command
   -> Use gradle-build when repeated failures still cannot recover
-  -> Request ssh-info when a remote build still fails and environment information is needed
+  -> Ask the user for explicit approval before running remote-command with --confirm true when a remote build still fails and environment information is needed
 ```
 
 Use `clean-reinstall` only when app data genuinely needs to be cleared. It is not the default remedy for a regular deployment failure.

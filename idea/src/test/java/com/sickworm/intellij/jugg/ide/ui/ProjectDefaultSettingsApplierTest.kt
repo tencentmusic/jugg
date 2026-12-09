@@ -18,6 +18,8 @@ import org.junit.Assert.fail
 import org.mockito.Mockito
 
 class ProjectDefaultSettingsApplierTest {
+    @get:org.junit.Rule
+    val settingsFileRule = com.sickworm.intellij.jugg.mock.SettingsFileRule()
     private val globalProperties by lazy { PropertiesComponent.getInstance() }
     private val savedValues = mutableMapOf<String, String?>()
 
@@ -225,6 +227,99 @@ class ProjectDefaultSettingsApplierTest {
         Mockito.verify(logger).debug(
             "Failed to apply project default setting unknownSetting: writable property not found",
         )
+    }
+
+    @Test
+    fun `server defaults preserve explicit URL and expiry regardless of entry order`() {
+        listOf(42L, -1L).forEach { expiry ->
+            listOf(false, true).forEach { urlFirst ->
+                JuggSettings.serverUrl = null
+                JuggSettings.serverExpireTimeMill = 0L
+                val entries = listOf("serverUrl" to "https://example.com", "serverExpireTimeMill" to expiry)
+                val defaults = (if (urlFirst) entries else entries.reversed()).toMap()
+
+                assertTrue(ProjectDefaultSettingsApplier(project(), TestGlobal.getLogger()).apply(config(1, defaults)))
+
+                assertEquals("https://example.com", JuggSettings.serverUrl)
+                assertEquals(expiry, JuggSettings.serverExpireTimeMill)
+            }
+        }
+    }
+
+    @Test
+    fun `server defaults publish native and backup invalidation revisions only for changed values`() {
+        JuggSettings.isEnableNativeSandboxDeploy = false
+        JuggSettings.isEnableBackupClasspath = false
+        val applier = ProjectDefaultSettingsApplier(project(), TestGlobal.getLogger())
+        val defaults = mapOf("isEnableNativeSandboxDeploy" to true, "isEnableBackupClasspath" to true)
+
+        assertTrue(applier.apply(config(1, defaults)))
+        assertTrue(JuggSettings.isEnableNativeSandboxDeploy)
+        assertTrue(JuggSettings.isEnableBackupClasspath)
+        assertEquals(1L, JuggSettings.snapshot().get("nativeSandboxRevision")?.asLong)
+        assertEquals(1L, JuggSettings.snapshot().get("backupClasspathRevision")?.asLong)
+
+        assertTrue(applier.apply(config(2, defaults)))
+        assertEquals(1L, JuggSettings.snapshot().get("nativeSandboxRevision")?.asLong)
+        assertEquals(1L, JuggSettings.snapshot().get("backupClasspathRevision")?.asLong)
+    }
+
+    @Test
+    fun `internal and template settings are rejected without affecting valid defaults`() {
+        val applier = ProjectDefaultSettingsApplier(project(), TestGlobal.getLogger())
+        assertTrue(applier.apply(config(1, linkedMapOf(
+            "inheritedServerRulesJson" to """[{"url":"https://evil.example"}]""",
+            "defaultCompileSettings" to """{"templateName":"Injected"}""",
+            "isGradleCompileNoDaemon" to false,
+        ))))
+        assertNull(JuggSettings.snapshot().get("inheritedServerRulesJson"))
+        assertEquals("Default", JuggSettings.defaultCompileSettings.templateName)
+        assertFalse(JuggSettings.isGradleCompileNoDaemon)
+    }
+
+    @Test
+    fun `compiled bytecode has no kotlin-reflect runtime calls`() {
+        val classPath = ProjectDefaultSettingsApplier::class.java.name.replace('.', '/') + ".class"
+        val bytes = requireNotNull(ProjectDefaultSettingsApplier::class.java.classLoader.getResourceAsStream(classPath)) {
+            "Missing bytecode for $classPath"
+        }.use { it.readBytes() }
+
+        val forbiddenCalls = mutableListOf<String>()
+        val forbiddenReflectMethods = setOf("getReturnType", "getSetter", "getGetter", "getVisibility", "call", "callBy")
+        com.sickworm.intellij.jugg.org.objectweb.asm.ClassReader(bytes).accept(
+            object : com.sickworm.intellij.jugg.org.objectweb.asm.ClassVisitor(
+                com.sickworm.intellij.jugg.org.objectweb.asm.Opcodes.ASM9,
+            ) {
+                override fun visitMethod(
+                    access: Int,
+                    name: String?,
+                    descriptor: String?,
+                    signature: String?,
+                    exceptions: Array<out String>?,
+                ): com.sickworm.intellij.jugg.org.objectweb.asm.MethodVisitor {
+                    return object : com.sickworm.intellij.jugg.org.objectweb.asm.MethodVisitor(
+                        com.sickworm.intellij.jugg.org.objectweb.asm.Opcodes.ASM9,
+                    ) {
+                        override fun visitMethodInsn(
+                            opcode: Int,
+                            owner: String,
+                            methodName: String,
+                            methodDescriptor: String,
+                            isInterface: Boolean,
+                        ) {
+                            if (owner.startsWith("kotlin/reflect/full/") ||
+                                owner.startsWith("kotlin/reflect/jvm/") ||
+                                (owner.startsWith("kotlin/reflect/") && methodName in forbiddenReflectMethods)
+                            ) {
+                                forbiddenCalls += "$owner.$methodName$methodDescriptor"
+                            }
+                        }
+                    }
+                }
+            },
+            0,
+        )
+        assertEquals("ProjectDefaultSettingsApplier must not invoke kotlin-reflect at runtime", emptyList<String>(), forbiddenCalls)
     }
 
     private fun project() = object : MockProject(null, {}) {

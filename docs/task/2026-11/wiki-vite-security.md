@@ -1,3 +1,7 @@
+**Purpose:** Update the Wiki toolchain security dependency.
+**Decision:** Upgrade Vite within the existing toolchain.
+**Impact:** Wiki build dependencies change; product runtime behavior is unchanged.
+
 # 修复 Wiki 构建依赖的 Vite 告警
 
 [Dependabot 告警 #10 至 #14](https://github.com/tencentmusic/jugg/security/dependabot) 均指向 `docs/wiki/package-lock.json` 中的 Vite 6.4.3，GitHub 列出的最低修复版本为 6.4.4。

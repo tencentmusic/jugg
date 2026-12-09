@@ -2,7 +2,7 @@
 
 package com.sickworm.intellij.jugg.gradle.script
 
-import com.sickworm.intellij.jugg.project.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import org.gradle.api.Project
 import org.gradle.api.Task
 import org.gradle.api.provider.Property
@@ -241,6 +241,8 @@ class GradleApplicationInjector(
         rules.add("-keepnames class androidx.compose.ui.platform.AndroidComposeView")
         rules.add("-if class androidx.compose.ui.platform.AbstractComposeView")
         rules.add("-keep class com.sickworm.intellij.jugg.internal.dragonfly.compose.ComposeAdapter { public <init>(); }")
+        // Dragonfly's optional Compose adapter can reference tooling types in apps without Compose.
+        rules.add("-dontwarn androidx.compose.runtime.tooling.CompositionGroup")
         rules.add("-dontwarn com.sickworm.intellij.jugg.internal.dragonfly.runtime.kotlin.Metadata")
         rules.add("-dontwarn com.sickworm.intellij.jugg.internal.dragonfly.runtime.kotlin.jvm.JvmStatic")
         rules.add("-dontwarn com.sickworm.intellij.jugg.internal.dragonfly.runtime.kotlin.jvm.internal.markers.KMappedMarker")

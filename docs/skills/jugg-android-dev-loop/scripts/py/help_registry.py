@@ -28,10 +28,27 @@ class CommandHelp:
 
 
 COMMAND_HELP: dict[str, CommandHelp] = {
+    "settings": CommandHelp(
+        "settings", "List, read, set, or reset global Jugg settings.",
+        "jugg settings list|get <key>|set <key> <value>|reset <key>",
+        (OptionHelp(("--confirm",), "Accept the shared IDE confirmation; required for guarded settings.", "true|false", "confirm"),),
+        ("jugg settings list", "jugg settings set maxCompileSourceModules 30",
+         "jugg settings set isEmbeddedToApk true --confirm true"),
+    ),
     "version": CommandHelp(
         "version",
         "Show CLI version and plugin version from all initialized projects.",
         "jugg version",
+    ),
+    "stop": CommandHelp(
+        "stop",
+        "Stop all standalone Runtimes and hosted projects.",
+        "jugg stop",
+    ),
+    "report": CommandHelp(
+        "report",
+        "Prepare diagnostics, show the exact archive contents, and upload only after confirmation.",
+        "jugg report",
     ),
     "compile": CommandHelp(
         "compile",
@@ -214,10 +231,11 @@ COMMAND_HELP: dict[str, CommandHelp] = {
         "tap",
         "Perform tap, long-press, or swipe on device.",
         "jugg tap [--action tap|long-press|swipe] "
-        "(--x <n> --y <n> | --x-percent <n> --y-percent <n> | --text <text> | "
+        "(--x <n> --y <n> --unit dp|px | --x-percent <n> --y-percent <n> | --text <text> | "
         "--resource-id <id> | --content-desc <desc>) [--duration <ms>]",
         (
             OptionHelp(("--action",), "Gesture action; default is tap.", "<action>", "action"),
+            OptionHelp(("--unit",), "Required for absolute coordinates. Use layout-dump units.bounds.", "dp|px", "unit"),
             OptionHelp(("--x",), "Start x coordinate.", "<n>", "x"),
             OptionHelp(("--y",), "Start y coordinate.", "<n>", "y"),
             OptionHelp(("--end-x", "--endX"), "Swipe end x coordinate.", "<n>", "endX"),
@@ -248,11 +266,42 @@ COMMAND_HELP: dict[str, CommandHelp] = {
         "Show current Activity stack.",
         "jugg activity-stack",
     ),
-    "ssh-info": CommandHelp(
-        "ssh-info",
-        "Request remote SSH troubleshooting info when remote compile is enabled.",
-        "jugg ssh-info --reason <reason>",
-        (OptionHelp(("--reason",), "Reason for requesting SSH info.", "<reason>", "reason", True),),
+    "remote-command": CommandHelp(
+        "remote-command",
+        "Run one non-interactive shell command in the configured remote project directory (requires explicit user authorization).",
+        "jugg remote-command --command <cmd> --reason <reason> [--confirm true|false] [--timeout-seconds <5..600>]",
+        (
+            OptionHelp(
+                ("--command", "--cmd"),
+                "Non-interactive shell command to run in the configured remote project directory.",
+                "<cmd>",
+                "command",
+                True,
+            ),
+            OptionHelp(
+                ("--reason",),
+                "Why this remote command is needed for troubleshooting.",
+                "<reason>",
+                "reason",
+                True,
+            ),
+            OptionHelp(
+                ("--confirm",),
+                "Explicit confirmation that the user authorized execution. Never pass --confirm true automatically without prior user approval.",
+                "true|false",
+                "confirm",
+            ),
+            OptionHelp(
+                ("--timeout-seconds", "--timeoutSeconds"),
+                "Maximum execution time in seconds (5..600, default 120).",
+                "<seconds>",
+                "timeoutSeconds",
+            ),
+        ),
+        (
+            "jugg remote-command --command 'ls -la build/outputs' --reason 'Inspect remote build outputs'",
+            "jugg remote-command --command 'ls -la build/outputs' --reason 'Inspect remote build outputs' --confirm true",
+        ),
     ),
     "wait-logs": CommandHelp(
         "wait-logs",
@@ -266,6 +315,22 @@ COMMAND_HELP: dict[str, CommandHelp] = {
     ),
 }
 
+DEVICE_TARGET_COMMANDS = {
+    "deploy",
+    "gradle-build",
+    "clean-reinstall",
+    "restart",
+    "instrument",
+    "status",
+    "devices",
+    "layout-dump",
+    "view-locate",
+    "view-inspect",
+    "tap",
+    "activity-stack",
+    "wait-logs",
+}
+
 
 def format_command_help(command: CommandHelp) -> str:
     lines = [
@@ -273,6 +338,12 @@ def format_command_help(command: CommandHelp) -> str:
         "",
         f"Usage: {command.usage}",
     ]
+    if command.name in DEVICE_TARGET_COMMANDS:
+        lines.extend([
+            "",
+            "Global device option:",
+            "  --serial <adbSerial>                       Target one online adb device for this command.",
+        ])
     if command.options:
         lines.extend(["", "Options:"])
         for option in command.options:

@@ -4,8 +4,8 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.util.Disposer
 import com.sickworm.intellij.jugg.apk.ApkFileUnit
 import com.sickworm.intellij.jugg.logger.getInstance
-import com.sickworm.intellij.jugg.project.JuggInternalException
-import com.sickworm.intellij.jugg.project.data.ModuleInfo
+import com.sickworm.intellij.jugg.JuggInternalException
+import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import java.io.File
 
 /**
@@ -141,15 +141,19 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
 
     private fun getModuleCompileOrder(task: CompileTask): Pair<List<ModuleInfo>, Map<String, List<CompileFile>>> {
         val modulesWithOrder = context.modulesWithOrder
-        val fileGroups = linkedMapOf<String, MutableList<CompileFile>>()
+        val resolved = mutableListOf<Pair<ModuleInfo, CompileFile>>()
         val unresolvedFiles = mutableListOf<CompileFile>()
         task.files.forEach { file ->
             val targetModule = resolveCompileModule(file, modulesWithOrder)
             if (targetModule == null) {
                 unresolvedFiles.add(file)
             } else {
-                fileGroups.getOrPut(targetModule.compileIdentityKey) { mutableListOf() }.add(file)
+                resolved.add(targetModule to file)
             }
+        }
+        val fileGroups = linkedMapOf<String, MutableList<CompileFile>>()
+        coalesceSharedAndroidOwners(resolved, modulesWithOrder).forEach { (targetModule, file) ->
+            fileGroups.getOrPut(targetModule.compileIdentityKey) { mutableListOf() }.add(file)
         }
         val moduleCompileOrder = modulesWithOrder.filter {
             it.compileIdentityKey in fileGroups
@@ -162,6 +166,42 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
         }
 
         return moduleCompileOrder to fileGroups
+    }
+
+    /**
+     * Coalesces multiple modules in the same batch that compile under one unique same-root Android
+     * owner (e.g. KMP commonMain + androidMain) so brand-new expect/actual pairs compile together
+     * in one invocation while preserving single-source-set isolation.
+     */
+    private fun coalesceSharedAndroidOwners(
+        resolved: List<Pair<ModuleInfo, CompileFile>>,
+        modulesWithOrder: List<ModuleInfo>,
+    ): List<Pair<ModuleInfo, CompileFile>> {
+        val ownerByModuleKey = linkedMapOf<String, ModuleInfo>()
+        val modulesByOwnerKey = linkedMapOf<String, MutableSet<String>>()
+        resolved.forEach { (module, _) ->
+            val owner = resolveSharedAndroidOwner(module, modulesWithOrder) ?: return@forEach
+            ownerByModuleKey[module.compileIdentityKey] = owner
+            modulesByOwnerKey.getOrPut(owner.compileIdentityKey) { linkedSetOf() }.add(module.compileIdentityKey)
+        }
+        val coalescedOwnerKeys = modulesByOwnerKey.filterValues { it.size > 1 }.keys
+        if (coalescedOwnerKeys.isEmpty()) {
+            return resolved
+        }
+        return resolved.map { (module, file) ->
+            val owner = ownerByModuleKey[module.compileIdentityKey]
+            if (owner != null && owner.compileIdentityKey in coalescedOwnerKeys) owner to file else module to file
+        }
+    }
+
+    private fun resolveSharedAndroidOwner(module: ModuleInfo, modulesWithOrder: List<ModuleInfo>): ModuleInfo? {
+        if (module.isAndroidTestModule) return null
+        if (module.moduleType.isAndroidModule) return module
+        if (module.moduleType != ModuleInfo.Type.Unknown) return null
+        val rootPath = module.normalizedRootPath
+        return modulesWithOrder.filter {
+            !it.isAndroidTestModule && it.moduleType.isAndroidModule && it.normalizedRootPath == rootPath
+        }.distinctBy { it.compileIdentityKey }.singleOrNull()
     }
 
     private fun resolveCompileModule(file: CompileFile, modulesWithOrder: List<ModuleInfo>): ModuleInfo? {
@@ -284,25 +324,27 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
 
         var filteredCompileTask = compileTask
         var customCompileResult = CompileResult.empty(filteredCompileTask)
-        toExecuteCustomCompilers.forEach {
+        for (customCompiler in toExecuteCustomCompilers) {
             filteredCompileTask = CompileTask(
-                it.consumeFiles(filteredCompileTask.files),
+                customCompiler.consumeFiles(filteredCompileTask.files),
                 compileTask.outputDir,
                 compileTask,
             )
             try {
-                logger.debug("run custom compiler: $it, order: ${it.order}")
-                val subCompileResult = it.compile(filteredCompileTask)
+                logger.debug("run custom compiler: $customCompiler, order: ${customCompiler.order}")
+                val subCompileResult = customCompiler.compile(filteredCompileTask)
                 if (subCompileResult.isAllSuccess) {
                     customCompileResult += subCompileResult
                 } else {
                     customCompileResult = subCompileResult.quickFailedOthers(compileTask)
+                    return filteredCompileTask to customCompileResult.copy(task = compileTask)
                 }
             } catch (e: Throwable) {
-                logger.debug("custom compiler ${it::class.java.name} failed", e)
-                logger.warn("Custom compiler ${it::class.java.name} got unexcepted error: ${e.message}")
+                logger.debug("custom compiler ${customCompiler::class.java.name} failed", e)
+                logger.warn("Custom compiler ${customCompiler::class.java.name} got unexcepted error: ${e.message}")
                 logger.warn("Please report to your project admin.")
                 customCompileResult = customCompileResult.quickFailedOthers(compileTask)
+                return filteredCompileTask to customCompileResult.copy(task = compileTask)
             }
         }
         return filteredCompileTask to customCompileResult.copy(task = compileTask)
@@ -326,21 +368,24 @@ abstract class BaseCompiler(val context: ICompileContext, parent: Disposable): I
             output.toCompileFile(context.tempModule)
         }
         val customCompileTask = CompileTask(files, compileTask.outputDir, compileTask)
+        val failureTargetTask = if (compileTask.files.isNotEmpty()) compileTask else customCompileTask
         var customCompileResult = CompileResult.empty(customCompileTask)
-        toExecuteCustomCompilers.forEach {
+        for (customCompiler in toExecuteCustomCompilers) {
             try {
-                logger.debug("run custom compiler: $it, order: ${it.order}")
-                val subCompileResult = it.compile(customCompileTask)
+                logger.debug("run custom compiler: $customCompiler, order: ${customCompiler.order}")
+                val subCompileResult = customCompiler.compile(customCompileTask)
                 if (subCompileResult.isAllSuccess) {
                     customCompileResult += subCompileResult
                 } else {
-                    customCompileResult = subCompileResult.quickFailedOthers(compileTask)
+                    customCompileResult = subCompileResult.quickFailedOthers(failureTargetTask)
+                    return customCompileResult.copy(task = compileTask)
                 }
             } catch (e: Throwable) {
-                logger.debug("custom compiler ${it::class.java.name} failed", e)
-                logger.warn("Custom compiler ${it::class.java.name} got unexcepted error: ${e.message}")
+                logger.debug("custom compiler ${customCompiler::class.java.name} failed", e)
+                logger.warn("Custom compiler ${customCompiler::class.java.name} got unexcepted error: ${e.message}")
                 logger.warn("Please report to your project admin.")
-                customCompileResult = customCompileResult.quickFailedOthers(compileTask)
+                customCompileResult = customCompileResult.quickFailedOthers(failureTargetTask)
+                return customCompileResult.copy(task = compileTask)
             }
         }
         return customCompileResult.copy(task = compileTask)

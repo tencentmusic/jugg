@@ -1,6 +1,6 @@
 package com.sickworm.intellij.jugg.ide.logic
 
-import com.android.ddmlib.IDevice
+import com.sickworm.intellij.jugg.deploy.api.IDevice
 import com.google.gson.Gson
 import com.intellij.execution.runners.ExecutionUtil
 import com.intellij.openapi.diagnostic.Logger
@@ -19,12 +19,16 @@ import com.sickworm.intellij.jugg.deploy.LastChangedDeploySnapshot
 import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
 import com.sickworm.intellij.jugg.deploy.IJuggRunningTaskStatusManager
+import com.sickworm.intellij.jugg.deploy.getTargetDeviceSerialList
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestResultModel
 import com.sickworm.intellij.jugg.deploy.run.DeployOptions
+import com.sickworm.intellij.jugg.deploy.run.DeployProgress
 import com.sickworm.intellij.jugg.deploy.run.DeployTaskResult
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployerHelper
+import com.sickworm.intellij.jugg.deploy.run.AsDeployerCompat
+import com.sickworm.intellij.jugg.deploy.run.IdeVersion
 import com.sickworm.intellij.jugg.ide.controlpanel.JuggControlPanelModel
 import com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent
 import com.sickworm.intellij.jugg.ide.bean.IProcessHandler
@@ -33,15 +37,19 @@ import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.ide.ui.ProcessHandlerLoggerWrapper
 import com.sickworm.intellij.jugg.ide.ui.JuggControlPanelController
 import com.sickworm.intellij.jugg.logger.JuggLogger
-import com.sickworm.intellij.jugg.project.ILastCompileProjectRegistry
-import com.sickworm.intellij.jugg.project.LastCompileProjectRegistry
+import com.sickworm.intellij.jugg.project.runtime.ILastCompileProjectRegistry
+import com.sickworm.intellij.jugg.project.runtime.LastCompileProjectRegistry
+import com.sickworm.intellij.jugg.project.runtime.ProjectCustomConfigManager
+import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
 import com.sickworm.intellij.jugg.project.dependency.IDependencyChangeManager
+import com.sickworm.intellij.jugg.server.isFailureLogUploadEligible
 import com.sickworm.intellij.jugg.server.JuggServer
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.util.Collections
 import java.util.UUID
+import java.util.WeakHashMap
 import javax.swing.SwingUtilities
 import org.jetbrains.annotations.TestOnly
 
@@ -50,6 +58,8 @@ private typealias JuggEventLevel = JuggEvent.Level
 private typealias JuggEventPhase = JuggEvent.Phase
 private typealias JuggEventSource = JuggEvent.Source
 private typealias JuggEventStatus = JuggEvent.Status
+
+private val QUAIL_4_VERSION = IdeVersion("Android Studio Quail 4", "AI", "261.26222.65")
 
 /**
  * Implementation of compilation and deployment.
@@ -69,6 +79,9 @@ class JuggRunningTask(
     private val initIncrementalCompileTask: () -> Unit,
     baseCompileUiHandler: CompileUiHandler,
     private val eventModel: JuggControlPanelModel,
+    private val taskRunnerManager: TaskRunnerManager,
+    private val projectCustomConfigManager: ProjectCustomConfigManager,
+    private val recoverAfterRuntimeOwnerChange: () -> Boolean,
     private val androidTestRunSpec: AndroidTestRunSpec? = null,
     private val lastCompileProjectRegistry: ILastCompileProjectRegistry = LastCompileProjectRegistry.INSTANCE,
     private val logger: Logger = JuggLogger.getInstance(project, "JuggRunningTask"),
@@ -104,31 +117,91 @@ class JuggRunningTask(
         override fun stopped() { }
     }
 
+    private val lifecycleLock = Any()
+
+    @Volatile
     override var isRunning: Boolean = false
         private set
 
     override fun run(indicator: ProgressIndicator) {
-        val loggerListener = createRunProjectLogListener(processHandler)
-        var isNeedResetHasRun = false
+        synchronized(lifecycleLock) {
+            isRunning = true
+        }
+        var hasCalledOnEnd = false
         try {
+            attachIndicator(indicator)
+            taskRunnerManager.runProjectWriteLocked("Run Jugg") {
+                runLocked(indicator, onEndCalled = { hasCalledOnEnd = true })
+            }
+        } catch (e: Throwable) {
+            if (!hasCalledOnEnd) {
+                handleUnexpectedRunError(
+                    error = e,
+                    hasStartedBuilding = false,
+                    hasEndedBuilding = false,
+                ) { result ->
+                    if (!hasCalledOnEnd) {
+                        hasCalledOnEnd = true
+                        compileUiHandler.onEnd(result)
+                    }
+                }
+            } else {
+                logger.warn("Run cleanup failed after task ended.", e)
+            }
+        } finally {
+            stop(indicator)
+        }
+    }
+
+    private fun runLocked(indicator: ProgressIndicator, onEndCalled: () -> Unit) {
+        val loggerListener = createRunProjectLogListener(processHandler)
+        var isListeningProjectLog = false
+        var isNeedResetHasRun = false
+        var hasStartedBuilding = false
+        var hasEndedBuilding = false
+        var hasCalledOnEnd = false
+        fun notifyOnEnd(result: RunResult) {
+            if (hasCalledOnEnd) return
+            hasCalledOnEnd = true
+            onEndCalled()
+            compileUiHandler.onEnd(result)
+        }
+        try {
+            if (processHandler.isCanceled || indicator.isCanceled) {
+                val canceledResult = RunResult(
+                    isGradleCompile = false,
+                    isCompileSuccess = false,
+                    isDeploySuccess = false,
+                    isCancel = true,
+                )
+                notifyOnEnd(canceledResult)
+                finishRunEvent(canceledResult)
+                return
+            }
             if (TestModeManager.isRuntimeTestEnabled()) {
                 RuntimeMockUtils.runTest(logger)
                 return
             }
 
+            JuggLogger.recreateLogFileIfDeleted(project)
+            // Start forwarding INFO logs before ownership recovery so switch notices appear in the Run console.
+            JuggLogger.listenProjectLog(project, loggerListener)
+            isListeningProjectLog = true
+
+            projectCustomConfigManager.refresh()
+            val runtimeOwnerChanged = recoverAfterRuntimeOwnerChange()
+
             controlPanelController?.refresh()
 
-            statusManager.isProjectSwitchedThisRun =
+            statusManager.isProjectSwitchedThisRun = statusManager.isProjectSwitchedThisRun || runtimeOwnerChanged ||
                 lastCompileProjectRegistry.detectSwitch(options.projectRootPath)
 
             dependencyChangeManager.onStartBuilding()
-            JuggLogger.recreateLogFileIfDeleted(project)
-            JuggLogger.listenProjectLog(project, loggerListener)
+            hasStartedBuilding = true
             juggServer.onCompile()
 
-            isRunning = true
             showGreenDotOnRunToolWindow()
-            initIndicator(indicator)
+            logger.info("Jugg compile started.\n")
             if (compileUiHandler.isForceGradleCompile) {
                 notifyFallback(project, "force fallback", logger)
             }
@@ -140,6 +213,7 @@ class JuggRunningTask(
             val isSuccess = if (runResult.isGradleCompile) runResult.isCompileSuccess else runResult.isDeploySuccess
             val isCanceled = processHandler.isCanceled && !processHandler.isCanceledByNextTask
             dependencyChangeManager.onEndBuilding(isSuccess, isCanceled)
+            hasEndedBuilding = true
             if (runResult.isGradleCompile && !processHandler.isCanceled) {
                 deployHistoryManager.isLastFullCompileFailed = !runResult.isCompileSuccess
             }
@@ -147,46 +221,80 @@ class JuggRunningTask(
                 runResult,
                 isEligible = isFailureLogUploadEligible(runResult, hasAttemptedDeploy),
             )
-            compileUiHandler.onEnd(runResult)
+            notifyOnEnd(runResult)
             finishRunEvent(runResult)
         } catch (e: Throwable) {
-            val sw = StringWriter()
-            val pw = PrintWriter(sw)
-            e.printStackTrace(pw)
-            logger.warn("Run stop unexpected with ${e::class.java}:\n$sw\nRun stop unexpected.")
-            dependencyChangeManager.onEndBuilding(isSuccess = false, isCancelled = false)
-            val compileResult = lastCompileResult
-            val isCompileSuccess = compileResult?.isSuccess == true
-            finishEvent(if (isCompileSuccess) JuggEventCategory.DEPLOY else JuggEventCategory.COMPILE,
-                JuggEventStatus.FAILED, "Jugg task failed", e.message)
-            val runResult = RunResult(
-                isGradleCompile = compileResult?.isGradleCompile ?: (compileMode == JuggEvent.CompileMode.GRADLE),
-                isCompileSuccess = isCompileSuccess, isDeploySuccess = false, isCancel = processHandler.isCanceled,
-                errorLog = compileResult?.errorLog.orEmpty(), failedReason = e.message,
+            handleUnexpectedRunError(
+                error = e,
+                hasStartedBuilding = hasStartedBuilding,
+                hasEndedBuilding = hasEndedBuilding,
+                notifyOnEnd = ::notifyOnEnd,
             )
-            uploadFailureLogsIfNeeded(
-                runResult.copy(failedReason = listOfNotNull(e::class.java.name, e.message).joinToString(": ")),
-                isEligible = !processHandler.isCanceled,
-            )
-            compileUiHandler.onEnd(withCompileDetails(runResult, null))
         } finally {
-            isRunning = false
-            lastCompileProjectRegistry.record(options.projectRootPath)
-            val isCanceled = processHandler.isCanceled && !processHandler.isCanceledByNextTask
-            if (isCanceled) {
-                isNeedResetHasRun = true
-            }
-            if (isNeedResetHasRun) {
+            val isCanceled = (processHandler.isCanceled || indicator.isCanceled) && !processHandler.isCanceledByNextTask
+            if (hasStartedBuilding) {
+                lastCompileProjectRegistry.record(options.projectRootPath)
+                if (isCanceled) {
+                    isNeedResetHasRun = true
+                }
+                if (isNeedResetHasRun) {
+                    statusManager.resetHasRun()
+                } else {
+                    statusManager.setHasRun(deployTargetManager.getTargetDeviceSerialList(compileUiHandler.targetDeviceSerial))
+                }
+            } else if (isCanceled) {
                 statusManager.resetHasRun()
-            } else {
-                statusManager.setHasRun(deployTargetManager.getDeviceNameList())
             }
+            statusManager.isProjectSwitchedThisRun = false
             if (!hasTerminalEvent && isCanceled) {
                 finishEvent(JuggEventCategory.COMPILE, JuggEventStatus.CANCELED, "Jugg task canceled")
             }
-            JuggLogger.stopListenProjectLog(project, loggerListener)
-            stop(indicator)
-            controlPanelController?.refresh()
+            if (isListeningProjectLog) {
+                try {
+                    JuggLogger.stopListenProjectLog(project, loggerListener)
+                } catch (_: IllegalAccessException) {
+                    // Project unregistration already disposes its dispatcher and all listeners.
+                }
+            }
+        }
+    }
+
+    private fun handleUnexpectedRunError(
+        error: Throwable,
+        hasStartedBuilding: Boolean,
+        hasEndedBuilding: Boolean,
+        notifyOnEnd: (RunResult) -> Unit,
+    ) {
+        val compileResult = lastCompileResult
+        val isCompileSuccess = compileResult?.isSuccess == true
+        val runResult = RunResult(
+            isGradleCompile = compileResult?.isGradleCompile ?: (compileMode == JuggEvent.CompileMode.GRADLE),
+            isCompileSuccess = isCompileSuccess,
+            isDeploySuccess = false,
+            isCancel = processHandler.isCanceled,
+            errorLog = compileResult?.errorLog.orEmpty(),
+            failedReason = error.message,
+        )
+        try {
+            val sw = StringWriter()
+            val pw = PrintWriter(sw)
+            error.printStackTrace(pw)
+            logger.warn("Run stop unexpected with ${error::class.java}:\n$sw\nRun stop unexpected.")
+            if (hasStartedBuilding && !hasEndedBuilding) {
+                dependencyChangeManager.onEndBuilding(isSuccess = false, isCancelled = false)
+            }
+            finishEvent(
+                if (isCompileSuccess) JuggEventCategory.DEPLOY else JuggEventCategory.COMPILE,
+                JuggEventStatus.FAILED,
+                "Jugg task failed",
+                error.message,
+            )
+            uploadFailureLogsIfNeeded(
+                runResult.copy(failedReason = listOfNotNull(error::class.java.name, error.message).joinToString(": ")),
+                isEligible = !processHandler.isCanceled,
+            )
+        } finally {
+            notifyOnEnd(withCompileDetails(runResult, null))
         }
     }
 
@@ -197,15 +305,16 @@ class JuggRunningTask(
                 compileUiHandler.showRunWindow()
             }
             val toolWindowManager: ToolWindowManager = ToolWindowManager.getInstance(project)
-            toolWindowManager.getToolWindow("Run")?.let {
-                val icon = ExecutionUtil.getLiveIndicator(it.icon)
-                it.setIcon(icon)
+            if (AsDeployerCompat.ideVersion < QUAIL_4_VERSION) {
+                toolWindowManager.getToolWindow("Run")?.let {
+                    val icon = ExecutionUtil.getLiveIndicator(it.icon)
+                    it.setIcon(icon)
+                }
             }
         }
     }
 
-    private fun initIndicator(indicator: ProgressIndicator) {
-        logger.info("Jugg compile started.\n")
+    private fun attachIndicator(indicator: ProgressIndicator) {
         compileUiHandler.progressIndicator = indicator
         indicatorListener.installToProgressIfPossible(indicator)
         indicator.text = "Compiling by Jugg..."
@@ -307,14 +416,16 @@ class JuggRunningTask(
                 isCompileSuccess = true, isDeploySuccess = false, isNeedResetHasRun = true, isCancel = processHandler.isCanceled)
         }
 
-        val devices = deployTargetManager.getSelectedDevices()
+        val devices = deployTargetManager.getTargetDevices(compileUiHandler.targetDeviceSerial)
         if (devices.isEmpty()) {
             val deployType = if (compileTaskResult.isGradleCompile) {
                 "installing"
             } else {
                 "deploying"
             }
-            val failedReason = "No device found. Stop $deployType."
+            val failedReason = compileUiHandler.targetDeviceSerial?.let {
+                "Device $it is not connected. Stop $deployType."
+            } ?: "No device found. Stop $deployType."
             logger.warn(failedReason)
             failedAndActiveRunWindowIfNotCanceled()
 
@@ -445,7 +556,7 @@ class JuggRunningTask(
                 isLastDevice = isLastDevice,
                 isMultipleDevices = isMultipleDevices,
                 processHandler = processHandler,
-                indicator = indicator,
+                progress = DeployProgress { text -> indicator.text = text },
                 isInstall = compileTaskResult.isGradleCompile,
                 compileUiHandler = compileUiHandler,
                 customApkInstallScript = options.customApkInstallScript.takeIf {
@@ -515,27 +626,8 @@ class JuggRunningTask(
     }
 
     private fun uploadFailureLogsIfNeeded(result: RunResult, isEligible: Boolean) {
-        if (!autoUploadFailureLogs || !isEligible || result.isCancel) {
-            return
-        }
-        val failureSummary = (listOfNotNull(result.failedReason) + result.errorLog).joinToString("\n")
-        val excludeRegex = autoUploadFailureLogsExcludeRegex?.takeIf { it.isNotBlank() }
-        if (excludeRegex != null && runCatching { Regex(excludeRegex) }.isFailure) {
-            logger.debug("Auto upload failure logs skipped: invalid exclude regex")
-            return
-        }
-        if (!shouldAutoUploadFailureLogs(
-                autoUploadFailureLogs,
-                isEligible && !result.isCancel,
-                excludeRegex,
-                failureSummary,
-            )) {
-            return
-        }
-        val failureLines = failureSummary.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        val reason = failureLines.firstOrNull()
-            ?: if (result.isCompileSuccess) "Deploy failed" else "Compile failed"
-        juggServer.uploadFailureLogs(reason, failureSummary.takeIf { it.isNotBlank() && it != reason }, projectModuleCount)
+        juggServer.reportRunFailure(result, isEligible, autoUploadFailureLogs,
+            autoUploadFailureLogsExcludeRegex, projectModuleCount)
     }
 
     private fun recordCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
@@ -613,22 +705,39 @@ class JuggRunningTask(
     }
 
     private fun stop(indicator: ProgressIndicator) {
-        indicator.stop()
-        if (shouldDetachProcessOnTaskStop(processHandler.isCanceled)) {
-            processHandler.detachProcess()
-        }
-        if (onFinishListener != null) {
-            onFinishListener?.invoke()
-            onFinishListener = null
+        try {
+            try {
+                indicator.stop()
+            } finally {
+                if (shouldDetachProcessOnTaskStop(processHandler.isCanceled)) {
+                    processHandler.detachProcess()
+                }
+            }
+        } finally {
+            val finishListener = synchronized(lifecycleLock) {
+                isRunning = false
+                onFinishListener.also { onFinishListener = null }
+            }
+            try {
+                controlPanelController?.refresh()
+            } finally {
+                finishListener?.invoke()
+            }
         }
     }
 
-    @Volatile
     private var onFinishListener: (() -> Unit)? = null
 
     override fun cancel(onFinishListener: () -> Unit) {
-        if (isRunning) {
-            this.onFinishListener = onFinishListener
+        val shouldCancel = synchronized(lifecycleLock) {
+            if (isRunning) {
+                this.onFinishListener = onFinishListener
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldCancel) {
             logger.debug("Try canceling process, processCanceled=${processHandler.isCanceled}, isCanceledByNextTask=${processHandler.isCanceledByNextTask}")
             processHandler.isCanceledByNextTask = true
             processHandler.detachProcess()
@@ -640,14 +749,22 @@ class JuggRunningTask(
 
     companion object {
 
-        private val hasRunProjects = Collections.synchronizedSet(mutableSetOf<String>())
+        private val hasRunProjects = Collections.synchronizedSet(
+            Collections.newSetFromMap(WeakHashMap<Project, Boolean>())
+        )
 
         /**
-         * Checks whether the given [project] runs for the first time in this IDE session and marks it as run.
+         * Checks whether the given [project] runs for the first time in this project lifecycle and marks it as run.
          */
         fun checkAndMarkFirstRun(project: Project): Boolean {
-            val key = project.basePath ?: project.name
-            return hasRunProjects.add(key)
+            return hasRunProjects.add(project)
+        }
+
+        /**
+         * Clears the first-run record for [project] when the project closes.
+         */
+        fun clearFirstRun(project: Project) {
+            hasRunProjects.remove(project)
         }
 
         @TestOnly
@@ -685,27 +802,6 @@ internal fun prepareRunToolWindowOnTaskStart(isFirstTimeRun: Boolean, compileUiH
 
 internal fun shouldDetachProcessOnTaskStop(isProcessCanceled: Boolean): Boolean {
     return !isProcessCanceled
-}
-
-internal fun shouldAutoUploadFailureLogs(
-    isEnabled: Boolean,
-    isEligible: Boolean,
-    excludeRegex: String?,
-    failureSummary: String,
-): Boolean {
-    if (!isEnabled || !isEligible) {
-        return false
-    }
-    val pattern = excludeRegex?.takeIf { it.isNotBlank() } ?: return true
-    val regex = runCatching { Regex(pattern) }.getOrNull() ?: return false
-    return !regex.containsMatchIn(failureSummary)
-}
-
-internal fun isFailureLogUploadEligible(result: RunResult, hasAttemptedDeploy: Boolean): Boolean {
-    if (result.isCancel) {
-        return false
-    }
-    return !result.isCompileSuccess || hasAttemptedDeploy && !result.isDeploySuccess
 }
 
 internal fun buildDeployFailureReason(results: List<DeployTaskResult>): String {
@@ -782,5 +878,5 @@ private val IDevice.desc: String get() {
             "model: ${model}, " +
             "version: ${version}, " +
             "isOnline: ${isOnline}, " +
-            "clients: ${clients.size}"
+            "clients: $clientCount"
 }

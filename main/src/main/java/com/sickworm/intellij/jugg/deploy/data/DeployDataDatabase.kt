@@ -12,8 +12,8 @@ import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
 import com.sickworm.intellij.jugg.jvmti_agent.BuildConfig
 import com.sickworm.intellij.jugg.logger.TimeLogger
 import com.sickworm.intellij.jugg.logger.getInstance
-import com.sickworm.intellij.jugg.project.JuggException
-import com.sickworm.intellij.jugg.project.JuggInternalException
+import com.sickworm.intellij.jugg.JuggException
+import com.sickworm.intellij.jugg.JuggInternalException
 import java.io.File
 import java.util.zip.ZipFile
 
@@ -123,6 +123,19 @@ class DeployDataDatabase(private val dbDir: File, private val logger: Logger) : 
         apkFiles: List<ApkFileUnit>,
         helper: DeployDataDatabaseSqLiteHelper
     ): List<ParsedApkUpdateResult> {
+        val isUnchanged = try {
+            helper.isApksUnchanged(apkFiles.map { it.apkFile })
+        } catch (e: Exception) {
+            logger.debug("Fast APK unchanged check failed, fallback to normal parsing: ${e.message}")
+            false
+        }
+        if (isUnchanged) {
+            logger.debug("APK files unchanged, skip APK parsing")
+            return apkFiles.map {
+                ParsedApkUpdateResult.success(ParsedApkDiffResult(it.apkFile, updatedApkInfos = 0))
+            }
+        }
+
         // Determine whether to use an independent process for parsing.
         val launcher = ApkParserProcessLauncher(logger)
         val useIsolatedProcess = launcher.shouldUseIsolatedProcess(apkFiles)
@@ -432,6 +445,25 @@ class IncrementalDeployDataDatabase(private val logger: Logger) {
         fieldOwnerRefs.clear()
         val dexDeployItems = deployedItems.filter { it.type == CompileOutput.Type.Dex }
         val parsedDex = ApkParser().parseDex(dexDeployItems)
+        indexParsedDex(parsedDex)
+
+        val overlayDeployItems = deployedItems.filter {
+            it.type == CompileOutput.Type.Res || it.type == CompileOutput.Type.Asset
+        }
+        overlayDeployItems.forEach {
+            deployedOverlays[it.name] = JuggFileInfo(it.name, it.checksum)
+        }
+    }
+
+    fun commitDeployedData(juggDeployData: JuggDeployData) {
+        indexParsedDex(juggDeployData.parsedDex)
+
+        juggDeployData.overlays.forEach {
+            deployedOverlays[it.name] = JuggFileInfo(it.name, it.checksum)
+        }
+    }
+
+    private fun indexParsedDex(parsedDex: ParsedDex) {
         parsedDex.classDeployItems.forEach { classDeployItem ->
             classDeployItem.classNodes.forEach {
                 deployedClasses[it.className] = it
@@ -445,35 +477,8 @@ class IncrementalDeployDataDatabase(private val logger: Logger) {
             fieldRefs.getOrPut(it.key.matchKey) { mutableListOf() }.addAll(it.value)
             fieldOwnerRefs.getOrPut(it.key.owner) { mutableListOf() }.addAll(it.value)
         }
-
-        val overlayDeployItems = deployedItems.filter {
-            it.type == CompileOutput.Type.Res || it.type == CompileOutput.Type.Asset
-        }
-        overlayDeployItems.forEach {
-            deployedOverlays[it.name] = JuggFileInfo(it.name, it.checksum)
-        }
-    }
-
-    fun commitDeployedData(juggDeployData: JuggDeployData) {
-        juggDeployData.parsedDex.classDeployItems.forEach { classDeployItem ->
-            classDeployItem.classNodes.forEach {
-                deployedClasses[it.className] = it
-            }
-        }
-        juggDeployData.parsedDex.methodRefs.forEach {
-            methodRefs.getOrPut(it.key.matchKey) { mutableListOf() }.addAll(it.value)
-            methodOwnerRefs.getOrPut(it.key.owner) { mutableListOf() }.addAll(it.value)
-        }
-        juggDeployData.parsedDex.fieldRefs.forEach {
-            fieldRefs.getOrPut(it.key.matchKey) { mutableListOf() }.addAll(it.value)
-            fieldOwnerRefs.getOrPut(it.key.owner) { mutableListOf() }.addAll(it.value)
-        }
-        juggDeployData.parsedDex.subclassRefs.forEach {
+        parsedDex.subclassRefs.forEach {
             subclassRefs.getOrPut(it.key) { mutableListOf() }.addAll(it.value)
-        }
-
-        juggDeployData.overlays.forEach {
-            deployedOverlays[it.name] = JuggFileInfo(it.name, it.checksum)
         }
     }
 

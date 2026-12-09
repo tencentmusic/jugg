@@ -1,6 +1,6 @@
 package com.sickworm.intellij.jugg.gradle.script
 
-import com.sickworm.intellij.jugg.project.data.ModuleInfo
+import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import org.gradle.api.Project
 import org.gradle.api.Task
 import org.gradle.api.artifacts.Configuration
@@ -54,6 +54,76 @@ class GradleProjectInfoReaderKotlinOptionsTest {
             kotlinExtension = MultiplatformExtension(listOf(KotlinTarget("jvm"))),
         ).getProjectInfo(false).modules.getValue("app")
         assertEquals(ModuleInfo.Type.Application, module.moduleType)
+    }
+
+    @Test
+    fun `flavored variant collects main, buildType, flavor, and variant source sets`() {
+        val mainRes = File("/project/app/src/main/res")
+        val debugRes = File("/project/app/src/debug/res")
+        val proRes = File("/project/app/src/pro/res")
+        val proDebugRes = File("/project/app/src/proDebug/res")
+        val proJava = File("/project/app/src/pro/java")
+        val sourceSets = SourceSets(
+            mapOf(
+                "main" to AndroidSourceSetStub("main", resDirs = listOf(mainRes)),
+                "debug" to AndroidSourceSetStub("debug", resDirs = listOf(debugRes)),
+                "pro" to AndroidSourceSetStub("pro", javaDirs = listOf(proJava), resDirs = listOf(proRes)),
+                "proDebug" to AndroidSourceSetStub("proDebug", resDirs = listOf(proDebugRes)),
+            ),
+        )
+        val variant = AndroidVariant(
+            name = "proDebug",
+            sourceSets = listOf(
+                NamedItem("main"),
+                NamedItem("debug"),
+                NamedItem("pro"),
+                NamedItem("proDebug"),
+            ),
+        )
+        val module = createReader(
+            kotlinTask = kotlinTask(),
+            kotlinTaskName = "compileProDebugKotlin",
+            hasLegacyKotlinPlugin = true,
+            androidExt = AndroidExtension(
+                sourceSets = sourceSets,
+                variants = listOf(variant),
+            ),
+            runtimeClasspathName = "proDebugRuntimeClasspath",
+        ).getProjectInfo(false).modules.getValue("app")
+
+        assertEquals("proDebug", module.buildVariant)
+        assertEquals(listOf(mainRes, debugRes, proRes, proDebugRes), module.resourceDirs)
+        assertEquals(listOf(proJava), module.sourceDirs)
+    }
+
+    @Test
+    fun `flavored variant resolves buildType and flavor source sets without variant sourceSets`() {
+        val mainRes = File("/project/app/src/main/res")
+        val debugRes = File("/project/app/src/debug/res")
+        val proRes = File("/project/app/src/pro/res")
+        val sourceSets = SourceSets(
+            mapOf(
+                "main" to AndroidSourceSetStub("main", resDirs = listOf(mainRes)),
+                "debug" to AndroidSourceSetStub("debug", resDirs = listOf(debugRes)),
+                "pro" to AndroidSourceSetStub("pro", resDirs = listOf(proRes)),
+            ),
+        )
+        val variant = AndroidVariant(name = "proDebug", sourceSets = null)
+        val module = createReader(
+            kotlinTask = kotlinTask(),
+            kotlinTaskName = "compileProDebugKotlin",
+            hasLegacyKotlinPlugin = true,
+            androidExt = AndroidExtension(
+                sourceSets = sourceSets,
+                variants = listOf(variant),
+                buildTypes = listOf(NamedItem("debug"), NamedItem("release")),
+                productFlavors = listOf(NamedItem("free"), NamedItem("pro")),
+            ),
+            runtimeClasspathName = "proDebugRuntimeClasspath",
+        ).getProjectInfo(false).modules.getValue("app")
+
+        assertEquals("proDebug", module.buildVariant)
+        assertEquals(listOf(mainRes, debugRes, proRes), module.resourceDirs)
     }
 
     class MultiplatformExtension(val targets: List<KotlinTarget>)
@@ -250,6 +320,8 @@ class GradleProjectInfoReaderKotlinOptionsTest {
         kspTask: Task? = null,
         kotlinExtension: MultiplatformExtension? = null,
         buildDir: File = File("/project/app/build"),
+        androidExt: AndroidExtension = AndroidExtension(),
+        runtimeClasspathName: String = "debugRuntimeClasspath",
     ): GradleProjectInfoReader {
         val projectDir = File("/project")
         val appDir = File(projectDir, "app")
@@ -270,14 +342,14 @@ class GradleProjectInfoReaderKotlinOptionsTest {
         whenever(tasks.iterator()).thenReturn(mutableListOf<Task>().iterator())
         val configurations = mock<ConfigurationContainer>()
         // Application modules must expose a variant runtime classpath, like real Gradle.
-        whenever(configurations.names).thenReturn(sortedSetOf("debugRuntimeClasspath"))
+        whenever(configurations.names).thenReturn(sortedSetOf(runtimeClasspathName))
         val runtimeDependencies = mock<DependencySet>()
         whenever(runtimeDependencies.isEmpty()).thenReturn(true)
         val runtimeClasspath = mock<Configuration>()
         whenever(runtimeClasspath.allDependencies).thenReturn(runtimeDependencies)
-        whenever(configurations.findByName("debugRuntimeClasspath")).thenReturn(runtimeClasspath)
+        whenever(configurations.findByName(runtimeClasspathName)).thenReturn(runtimeClasspath)
         val extensions = mock<ExtensionContainer>()
-        whenever(extensions.getByName("android")).thenReturn(AndroidExtension())
+        whenever(extensions.getByName("android")).thenReturn(androidExt)
         whenever(extensions.findByName("kapt")).thenReturn(null)
         whenever(extensions.findByName("kotlin")).thenReturn(kotlinExtension)
         val appLayout = layout(buildDir)
@@ -377,7 +449,12 @@ class GradleProjectInfoReaderKotlinOptionsTest {
         fun getFreeCompilerArgs(): List<String> = freeCompilerArgs
     }
 
-    private class AndroidExtension {
+    private class AndroidExtension(
+        private val sourceSets: SourceSets = SourceSets(),
+        private val variants: List<Any> = listOf(AndroidVariant()),
+        private val buildTypes: List<NamedItem> = emptyList(),
+        private val productFlavors: List<NamedItem> = emptyList(),
+    ) {
         fun getCompileSdkVersion(): String = "android-36"
 
         fun getBuildToolsVersion(): String = "35.0.0"
@@ -388,9 +465,13 @@ class GradleProjectInfoReaderKotlinOptionsTest {
 
         fun getExtensions(): LegacyExtensions = LegacyExtensions()
 
-        fun getSourceSets(): SourceSets = SourceSets()
+        fun getSourceSets(): SourceSets = sourceSets
 
-        fun getApplicationVariants(): List<Any> = listOf(AndroidVariant())
+        fun getApplicationVariants(): List<Any> = variants
+
+        fun getBuildTypes(): List<NamedItem> = buildTypes
+
+        fun getProductFlavors(): List<NamedItem> = productFlavors
 
         fun getSigningConfigs(): List<Any> = emptyList()
 
@@ -403,10 +484,37 @@ class GradleProjectInfoReaderKotlinOptionsTest {
         fun getTargetCompatibility(): String = "11"
     }
 
-    private class AndroidVariant {
-        fun getName(): String = "debug"
+    private class AndroidVariant(
+        private val name: String = "debug",
+        private val sourceSets: List<NamedItem>? = null,
+    ) {
+        fun getName(): String = name
 
         fun getSigningConfig(): Any? = null
+
+        fun getSourceSets(): List<NamedItem>? = sourceSets
+    }
+
+    private class NamedItem(private val name: String) {
+        fun getName(): String = name
+    }
+
+    private class AndroidSourceSetStub(
+        private val name: String,
+        private val javaDirs: List<File> = emptyList(),
+        private val resDirs: List<File> = emptyList(),
+    ) {
+        fun getName(): String = name
+
+        fun getJavaDirectories(): Collection<File> = javaDirs
+
+        fun getKotlinDirectories(): Collection<File> = emptyList()
+
+        fun getResDirectories(): Collection<File> = resDirs
+
+        fun getAssetsDirectories(): Collection<File> = emptyList()
+
+        fun getManifestFile(): File = File("/project/app/src/$name/AndroidManifest.xml")
     }
 
     private class DefaultConfig {
@@ -426,8 +534,9 @@ class GradleProjectInfoReaderKotlinOptionsTest {
         fun getByName(name: String): Any? = null
     }
 
-    @Suppress("UNUSED_PARAMETER")
-    private class SourceSets {
-        fun findByName(name: String): Any? = null
+    private class SourceSets(
+        private val entries: Map<String, AndroidSourceSetStub> = emptyMap(),
+    ) {
+        fun findByName(name: String): Any? = entries[name]
     }
 }

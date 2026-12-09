@@ -8,4 +8,7 @@
     <color name="mcp_style_title_text">#FF0000</color>
     <color name="mcp_bg_block">#0000FF</color>
     <color name="mcp_body_text">#333333</color>
+
+    <!-- E2E runtime probe color -->
+    <color name="e2e_probe_color">#FF112233</color>
 </resources>

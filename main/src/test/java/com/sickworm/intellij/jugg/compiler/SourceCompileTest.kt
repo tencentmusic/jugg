@@ -1,15 +1,24 @@
 package com.sickworm.intellij.jugg.compiler
 
+import com.sickworm.intellij.jugg.apk.ApkInfo
+import com.sickworm.intellij.jugg.compiler.context.BaseCompileContext
+import com.sickworm.intellij.jugg.compiler.custom.CustomCompilerManager
+import com.sickworm.intellij.jugg.compiler.obfuscation.MinifyInfo
 import com.sickworm.intellij.jugg.compiler.source.SourceCompiler
+import com.sickworm.intellij.jugg.deploy.DeployFileManager
+import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
 import com.sickworm.intellij.jugg.deploy.classSigName
 import com.sickworm.intellij.jugg.deploy.data.ApkParser
 import com.sickworm.intellij.jugg.deploy.toDeployItem
 import com.sickworm.intellij.jugg.mock.*
 import com.sickworm.intellij.jugg.mock.TestGlobal.assetsAndroidDir
-import com.sickworm.intellij.jugg.project.ChangedFile
+import com.sickworm.intellij.jugg.project.change.ChangedFile
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -76,16 +85,24 @@ class SourceCompileTest {
         val trackingSourceCompiler = SourceCompiler(trackingContext, TestGlobal.mockParentDisposable)
 
         val sourceBaseDir = module.sourceDirs.first()
+        val pageAnnotationFile = File(sourceBaseDir, "com/tencent/kuikly/core/annotations/Page.kt").apply {
+            parentFile.mkdirs()
+            writeText(
+                """
+                package com.tencent.kuikly.core.annotations
+
+                annotation class Page(val value: String)
+                """.trimIndent(),
+            )
+        }
         val pageFile = File(sourceBaseDir, "TestPage.kt").apply {
             parentFile.mkdirs()
             writeText(
                 """
                 package com.example.kuikly
-                
-                // import com.tencent.kuikly.core.annotations.Page
-                
-                annotation class Page(val value: String)
-                
+
+                import com.tencent.kuikly.core.annotations.Page
+
                 @Page("test/page")
                 class TestPage
                 """.trimIndent(),
@@ -110,14 +127,14 @@ class SourceCompileTest {
 
         try {
             val task = CompileTask(
-                files = listOf(
+                files = listOf(pageAnnotationFile, pageFile).map { file ->
                     CompileFile(
                         type = CompileFile.Type.Kotlin,
-                        file = pageFile,
+                        file = file,
                         baseDir = sourceBaseDir,
                         module = module,
-                    ),
-                ),
+                    )
+                },
                 outputDir = File(TestGlobal.buildDir, "staging_kuikly_retry"),
                 compileStatusHolder = CompileStatusHolder.DEFAULT,
             )
@@ -139,6 +156,8 @@ class SourceCompileTest {
             assertEquals(1, removedPaths.count { it == entryFile.absolutePath })
         } finally {
             pageFile.delete()
+            pageAnnotationFile.delete()
+            File(sourceBaseDir, "com/tencent").deleteRecursively()
             entryFile.delete()
         }
     }
@@ -149,15 +168,23 @@ class SourceCompileTest {
         val trackingContext = TrackingCompileContext(TestGlobal.context)
         val trackingSourceCompiler = SourceCompiler(trackingContext, TestGlobal.mockParentDisposable)
         val sourceBaseDir = module.sourceDirs.first()
+        val pageAnnotationFile = File(sourceBaseDir, "com/tencent/kuikly/core/annotations/Page.kt").apply {
+            parentFile.mkdirs()
+            writeText(
+                """
+                package com.tencent.kuikly.core.annotations
+
+                annotation class Page(val value: String)
+                """.trimIndent(),
+            )
+        }
         val pageFile = File(sourceBaseDir, "TestPage.kt").apply {
             parentFile.mkdirs()
             writeText(
                 """
                 package com.example.kuikly
 
-                // import com.tencent.kuikly.core.annotations.Page
-
-                annotation class Page(val value: String)
+                import com.tencent.kuikly.core.annotations.Page
 
                 @Page("test/page")
                 class TestPage
@@ -195,7 +222,7 @@ class SourceCompileTest {
 
         try {
             val task = CompileTask(
-                files = listOf(pageFile, unrelatedFile).map { file ->
+                files = listOf(pageAnnotationFile, pageFile, unrelatedFile).map { file ->
                     CompileFile(
                         type = CompileFile.Type.Kotlin,
                         file = file,
@@ -223,18 +250,41 @@ class SourceCompileTest {
             )
         } finally {
             pageFile.delete()
+            pageAnnotationFile.delete()
+            File(sourceBaseDir, "com/tencent").deleteRecursively()
             unrelatedFile.delete()
             entryFile.delete()
         }
     }
 
     @Test
-    fun romHiddenApi_shouldRecoverWhenSdkAndroidJarShadowsFrameworkJar() {
-        val module = TestGlobal.applicationModule
+    fun romHiddenApi_shouldPrioritizeCompileOnlyFrameworkJarBeforeSdkAndroidJar() {
+        val modules = AssembleAndroidProjectOnce.getProjectInfo().modules
+        val module = modules.getValue("app")
         val sourceBaseDir = File(assetsAndroidDir, "app/src/main/java")
         val childFile = File(sourceBaseDir, "com/sickworm/jugg/demo/testcase/romhiddenapi/RomHiddenApiChild.kt")
         assertTrue(childFile.exists(), "The rom hidden api testcase is missing: $childFile")
 
+        val deployFileManager = mock<DeployFileManager> {
+            on { getDesugarInfo(any(), any(), any(), any()) } doReturn DesugarInfo.EMPTY
+            on { getMinifyInfo(any()) } doReturn MinifyInfo.EMPTY
+            on { getDeployedFiles() } doReturn emptyList()
+        }
+        val compileContext = BaseCompileContext(
+            logger = TestGlobal.logger,
+            tempCompileDir = File(TestGlobal.buildDir, "compiled_rom_hidden_api"),
+            tempModuleDir = File(TestGlobal.buildDir, "temp_module_rom_hidden_api"),
+            androidHome = TestGlobal.androidHome,
+            modules = modules,
+            apkInfos = listOf(ApkInfo(TestGlobal.apkFile, TestGlobal.packageName)),
+            projectDir = TestGlobal.projectRootDir,
+            incrementalDataDir = File(TestGlobal.buildDir, "incremental_rom_hidden_api"),
+            cmdCompileEnv = emptyList(),
+            scene = ICompileContext.Scene.IDE,
+            deployFileManager = deployFileManager,
+            deployHistoryManager = mock<IDeployHistoryManager>(),
+            customCompilerManager = mock<CustomCompilerManager>(),
+        )
         val task = CompileTask(
             files = listOf(
                 CompileFile(
@@ -248,11 +298,20 @@ class SourceCompileTest {
             compileStatusHolder = CompileStatusHolder.DEFAULT,
         )
 
-        val result = sourceCompiler.compile(task)
+        val classpath = compileContext.getModuleDependencies(module, task)
+        val frameworkIndex = classpath.indexOfFirst { File(it).name == "rom_framework.jar" }
+        val androidJarIndex = classpath.indexOfFirst { File(it).name == "android.jar" }
+        assertTrue(frameworkIndex >= 0, "rom_framework.jar should be present on classpath: $classpath")
+        assertTrue(
+            frameworkIndex < androidJarIndex,
+            "BaseCompileContext should place compile-only rom_framework.jar before SDK android.jar.",
+        )
+
+        val result = SourceCompiler(compileContext, TestGlobal.mockParentDisposable).compile(task)
         result.printCompileErrors()
         assertTrue(
             result.isAllSuccess,
-            "Compile should recover by retrying once with the SDK android.jar last.",
+            "Compile should succeed with compile-only framework JAR placed before SDK android.jar.",
         )
     }
 

@@ -1,8 +1,8 @@
 package com.sickworm.intellij.jugg.gradle.script
 
-import com.sickworm.intellij.jugg.project.data.*
-import com.sickworm.intellij.jugg.project.data.Dependency
-import com.sickworm.intellij.jugg.project.data.ModuleDependency
+import com.sickworm.intellij.jugg.project.info.*
+import com.sickworm.intellij.jugg.project.info.Dependency
+import com.sickworm.intellij.jugg.project.info.ModuleDependency
 import org.gradle.api.*
 import org.gradle.api.artifacts.*
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
@@ -91,6 +91,7 @@ class GradleProjectInfoReader(
                         "${moduleInfo.buildVariant}AndroidTestCompileClasspath",
                         isAndroidDepend = true,
                     )
+                    val testVariants = readTestVariants(androidExt)
                     val androidTestModuleInfo = buildAndroidTestModuleInfo(
                         appModuleInfo = moduleInfo,
                         sourceDirs = sourceDirs.filter { it.exists() },
@@ -100,6 +101,8 @@ class GradleProjectInfoReader(
                         kotlinModuleName = readKotlinModuleName(
                             findKotlinTask(project, resolveAndroidTestBuildVariant(moduleInfo.buildVariant).camelCompat)
                         ),
+                        variants = testVariants,
+                        signingConfigs = moduleInfo.signingConfigs
                     )
                     if (androidTestModuleInfo != null) {
                         modules[androidTestModuleInfo.name] = androidTestModuleInfo
@@ -197,18 +200,7 @@ class GradleProjectInfoReader(
                 val assetDirs = mutableSetOf<File>()
                 var manifestFile: File? = null
 
-                val sourceSetsList = mutableListOf<Reflector>()
-                androidExt["sourceSets"]?.let { sourceSets ->
-                    // com.android.build.gradle.api.AndroidSourceSet
-                    val mainSourceSet = sourceSets.invoke("findByName", "main")
-                    if (mainSourceSet != null) {
-                        sourceSetsList.add(mainSourceSet)
-                    }
-                    val variantSourceSet = sourceSets.invoke("findByName", moduleInfo.buildVariant)
-                    if (variantSourceSet != null) {
-                        sourceSetsList.add(variantSourceSet)
-                    }
-                }
+                val sourceSetsList = resolveActiveSourceSets(androidExt, moduleInfo)
 
                 @Suppress("UNCHECKED_CAST")
                 sourceSetsList.forEach { sourceSets ->
@@ -275,7 +267,6 @@ class GradleProjectInfoReader(
                 moduleInfo = moduleInfo.copy(
                     compileVersion = compileSdkVersion?.substringAfter("android-"),
                     buildToolsVersion = buildToolsVersion,
-                    minSdkVersion = defaultConfig["minSdkVersion"]["apiLevel"]?.valueString,
                     kotlinJvmTarget = kotlinJvmTarget,
                     kotlinModuleName = readKotlinModuleName(kotlinTask),
                     kotlinFreeCompilerArgs = kotlinFreeCompilerArgs,
@@ -714,38 +705,20 @@ class GradleProjectInfoReader(
         val isApplication = moduleInfo.moduleType == ModuleInfo.Type.Application
         val isDynamicFeature = moduleInfo.moduleType == ModuleInfo.Type.DynamicFeature
         if (isApplication) {
-            signingConfigs = mutableListOf()
             // com.android.build.gradle.internal.dsl.BaseAppModuleExtension -> AppExtension ->
             // com.android.build.gradle.AbstractAppExtension.applicationVariants
             (androidExt["applicationVariants"]?.value as? Collection<*>)?.mapNotNull { obj ->
                 // com.android.build.gradle.api.ApplicationVariant
                 val variant = reflector(obj)
                 variants.add(Variant(
-                    variant["name"]?.valueString ?: return@mapNotNull null,
-                    variant["signingConfig"]["name"]?.valueString,
-                    readVariantMinifyEnabled(variant),
+                    name = variant["name"]?.valueString ?: return@mapNotNull null,
+                    signingConfigName = variant["signingConfig"]["name"]?.valueString,
+                    minSdkVersion = variant["mergedFlavor"]["minSdkVersion"]["apiLevel"]?.valueString,
+                    minifyEnabled = readVariantMinifyEnabled(variant),
                 ))
             }
 
-            // com.android.build.gradle.internal.dsl.BaseAppModuleExtension.signingConfigs
-            (androidExt["signingConfigs"]?.value as? Collection<*>)?.mapNotNull { obj ->
-                // com.android.builder.model.SigningConfig
-                // com.android.build.gradle.internal.api.ReadOnlySigningConfig
-                val signingConfig = reflector(obj)
-                signingConfigs.add(SigningConfig(
-                    signingConfig["name"]?.valueString ?: return@mapNotNull null,
-                    signingConfig["storeFile"]?.value as? File,
-                    signingConfig["storePassword"]?.valueString,
-                    signingConfig["keyAlias"]?.valueString,
-                    signingConfig["keyPassword"]?.valueString,
-                    signingConfig["storeType"]?.valueString,
-                    (signingConfig["isV1SigningEnabled"]?.value == true) || (signingConfig["enableV1Signing"]?.value == true),
-                    (signingConfig["isV2SigningEnabled"]?.value == true) || (signingConfig["enableV2Signing"]?.value == true),
-                    signingConfig["enableV3Signing"]?.value == true,
-                    signingConfig["enableV4Signing"]?.value == true,
-                    signingConfig["isSigningReady"]?.value == true,
-                ))
-            }
+            signingConfigs = readSigningConfigs(androidExt)
         } else if (isDynamicFeature) {
             // com.android.build.gradle.internal.dsl.DynamicFeatureExtension -> AppExtension ->
             // com.android.build.gradle.AbstractAppExtension.applicationVariants
@@ -754,22 +727,26 @@ class GradleProjectInfoReader(
                 val variant = reflector(obj)
                 variants.add(
                     Variant(
-                        variant["name"]?.valueString ?: return@mapNotNull null,
-                        variant["signingConfig"]["name"]?.valueString,
-                        readVariantMinifyEnabled(variant),
+                        name = variant["name"]?.valueString ?: return@mapNotNull null,
+                        signingConfigName = variant["signingConfig"]["name"]?.valueString,
+                        minSdkVersion = variant["mergedFlavor"]["minSdkVersion"]["apiLevel"]?.valueString,
+                        minifyEnabled = readVariantMinifyEnabled(variant),
                     )
                 )
             }
+            signingConfigs = readSigningConfigs(androidExt)
         } else {
             // com.android.build.gradle.api.LibraryVariant
             (androidExt["libraryVariants"]?.value as? Collection<*>)?.forEach { obj ->
                 val variant = reflector(obj)
                 variants.add(Variant(
-                    variant["name"]?.valueString ?: return@forEach,
-                    null,
-                    readVariantMinifyEnabled(variant),
+                    name = variant["name"]?.valueString ?: return@forEach,
+                    signingConfigName = null,
+                    minSdkVersion = variant["mergedFlavor"]["minSdkVersion"]["apiLevel"]?.valueString,
+                    minifyEnabled = readVariantMinifyEnabled(variant),
                 ))
             }
+            signingConfigs = readSigningConfigs(androidExt)
         }
 
         if (variants.isEmpty()) {
@@ -780,6 +757,8 @@ class GradleProjectInfoReader(
 
         return moduleInfo.copy(
             buildVariant = buildVariant,
+            minSdkVersion = variants.firstOrNull { it.name == buildVariant }?.minSdkVersion
+                ?: androidExt["defaultConfig"]["minSdkVersion"]["apiLevel"]?.valueString,
             variants = variants,
             signingConfigs = signingConfigs,
             buildPathInfo = ModuleBuildPathInfo(
@@ -789,6 +768,156 @@ class GradleProjectInfoReader(
                 buildDirRelativePath = project.layout.buildDirectory.get().asFile.relativeTo(ideProjectDir).path
             ),
         )
+    }
+
+    /**
+     * Collects all active AndroidSourceSets for [moduleInfo.buildVariant] in overlay order
+     * (main, buildType, product flavors, combined flavors, and variant).
+     */
+    private fun resolveActiveSourceSets(androidExt: Reflector, moduleInfo: ModuleInfo): List<Reflector> {
+        val sourceSets = androidExt["sourceSets"] ?: return emptyList()
+        val result = mutableListOf<Reflector>()
+        val seenNames = linkedSetOf<String>()
+
+        fun addByName(name: String?) {
+            if (name.isNullOrEmpty() || !seenNames.add(name)) {
+                return
+            }
+            val found = sourceSets.invoke("findByName", name)
+            if (found != null) {
+                result.add(found)
+            }
+        }
+
+        addByName("main")
+
+        val variantsKey = if (moduleInfo.moduleType == ModuleInfo.Type.Application ||
+            moduleInfo.moduleType == ModuleInfo.Type.DynamicFeature
+        ) {
+            "applicationVariants"
+        } else {
+            "libraryVariants"
+        }
+        val matchedVariant = (androidExt[variantsKey]?.value as? Collection<*>)
+            ?.map { reflector(it) }
+            ?.firstOrNull { it["name"]?.valueString == moduleInfo.buildVariant }
+
+        var addedFromVariant = false
+        if (matchedVariant != null) {
+            val variantSourceSets = matchedVariant["sourceSets"]?.value as? Collection<*>
+            if (variantSourceSets != null && variantSourceSets.isNotEmpty()) {
+                variantSourceSets.forEach { provider ->
+                    addByName(reflector(provider)["name"]?.valueString)
+                }
+                addedFromVariant = true
+            } else {
+                val buildTypeName = matchedVariant["buildType"]["name"]?.valueString
+                if (!buildTypeName.isNullOrEmpty()) {
+                    addByName(buildTypeName)
+                    addedFromVariant = true
+                }
+                val flavorList = matchedVariant["productFlavors"]?.value as? Collection<*>
+                if (flavorList != null && flavorList.isNotEmpty()) {
+                    flavorList.forEach { flavor ->
+                        addByName(reflector(flavor)["name"]?.valueString)
+                    }
+                    addedFromVariant = true
+                }
+            }
+        }
+
+        if (!addedFromVariant) {
+            val buildTypeNames = (androidExt["buildTypes"]?.value as? Collection<*>)
+                ?.mapNotNull { reflector(it)["name"]?.valueString }
+                .orEmpty()
+            val flavorNames = (androidExt["productFlavors"]?.value as? Collection<*>)
+                ?.mapNotNull { reflector(it)["name"]?.valueString }
+                .orEmpty()
+            val matchedBuildType = buildTypeNames
+                .filter { bt ->
+                    moduleInfo.buildVariant == bt || moduleInfo.buildVariant.endsWith(bt.camelCompat)
+                }
+                .maxByOrNull { it.length }
+            if (matchedBuildType != null) {
+                addByName(matchedBuildType)
+                if (moduleInfo.buildVariant != matchedBuildType) {
+                    val flavorPrefix = moduleInfo.buildVariant.removeSuffix(matchedBuildType.camelCompat)
+                    matchFlavorSourceSetNames(flavorPrefix, flavorNames, isFirst = true).forEach {
+                        addByName(it)
+                    }
+                    addByName(flavorPrefix)
+                }
+            }
+        }
+
+        addByName(moduleInfo.buildVariant)
+        return result
+    }
+
+    private fun matchFlavorSourceSetNames(
+        remaining: String,
+        flavorNames: List<String>,
+        isFirst: Boolean
+    ): List<String> {
+        if (remaining.isEmpty()) {
+            return emptyList()
+        }
+        val candidates = flavorNames.sortedByDescending { it.length }
+        for (flavor in candidates) {
+            val token = if (isFirst) flavor else flavor.camelCompat
+            if (remaining == token) {
+                return listOf(flavor)
+            }
+            if (remaining.startsWith(token)) {
+                val tail = matchFlavorSourceSetNames(
+                    remaining.substring(token.length),
+                    flavorNames.filter { it != flavor },
+                    isFirst = false
+                )
+                if (tail.isNotEmpty()) {
+                    return listOf(flavor) + tail
+                }
+            }
+        }
+        return emptyList()
+    }
+
+    private fun readSigningConfigs(androidExt: Reflector): List<SigningConfig> {
+        val signingConfigs = mutableListOf<SigningConfig>()
+        // com.android.build.gradle.internal.dsl.BaseAppModuleExtension.signingConfigs
+        (androidExt["signingConfigs"]?.value as? Collection<*>)?.mapNotNull { obj ->
+            // com.android.builder.model.SigningConfig
+            // com.android.build.gradle.internal.api.ReadOnlySigningConfig
+            val signingConfig = reflector(obj)
+            signingConfigs.add(SigningConfig(
+                signingConfig["name"]?.valueString ?: return@mapNotNull null,
+                signingConfig["storeFile"]?.value as? File,
+                signingConfig["storePassword"]?.valueString,
+                signingConfig["keyAlias"]?.valueString,
+                signingConfig["keyPassword"]?.valueString,
+                signingConfig["storeType"]?.valueString,
+                (signingConfig["isV1SigningEnabled"]?.value == true) || (signingConfig["enableV1Signing"]?.value == true),
+                (signingConfig["isV2SigningEnabled"]?.value == true) || (signingConfig["enableV2Signing"]?.value == true),
+                signingConfig["enableV3Signing"]?.value == true,
+                signingConfig["enableV4Signing"]?.value == true,
+                signingConfig["isSigningReady"]?.value == true
+            ))
+        }
+        return signingConfigs
+    }
+
+    private fun readTestVariants(androidExt: Reflector): List<Variant> {
+        val variants = mutableListOf<Variant>()
+        (androidExt["testVariants"]?.value as? Collection<*>)?.mapNotNull { obj ->
+            val variant = reflector(obj)
+            variants.add(Variant(
+                name = variant["name"]?.valueString ?: return@mapNotNull null,
+                signingConfigName = variant["signingConfig"]["name"]?.valueString,
+                minSdkVersion = variant["mergedFlavor"]["minSdkVersion"]["apiLevel"]?.valueString,
+                minifyEnabled = readVariantMinifyEnabled(variant)
+            ))
+        }
+        return variants
     }
 
     /**
@@ -2151,6 +2280,8 @@ class GradleProjectInfoReader(
             moduleDependencies: List<ModuleDependency> = emptyList(),
             testApplicationId: String?,
             kotlinModuleName: String? = null,
+            variants: List<Variant> = emptyList(),
+            signingConfigs: List<SigningConfig>? = null
         ): ModuleInfo? {
             if (sourceDirs.isEmpty()) return null
             val ownerPackage = appModuleInfo.applicationId ?: appModuleInfo.namespace ?: return null
@@ -2179,8 +2310,8 @@ class GradleProjectInfoReader(
                 kaptDependencies = emptyList(),
                 moduleDependencies = (listOf(ModuleDependency(appModuleInfo.name)) + moduleDependencies)
                     .distinctBy { it.moduleName },
-                variants = emptyList(),
-                signingConfigs = null,
+                variants = variants,
+                signingConfigs = signingConfigs
             )
         }
 

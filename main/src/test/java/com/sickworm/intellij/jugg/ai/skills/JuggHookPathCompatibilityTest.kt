@@ -1,5 +1,6 @@
 package com.sickworm.intellij.jugg.ai.skills
 
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import com.intellij.openapi.diagnostic.Logger
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,9 +20,9 @@ class JuggHookPathCompatibilityTest {
         JuggHookInstaller.installForClaude(userHome, logger, pythonCommand)
 
         val content = File(userHome, ".claude/settings.json").readText()
-        assertTrue(content.contains(".jugg/skills/hooks/start.py"))
-        assertTrue(content.contains(".jugg/skills/hooks/stop.py"))
-        assertTrue(content.contains(".jugg/skills/hooks/edit.py"))
-        assertTrue(content.contains(".jugg/skills/hooks/command.py"))
+        assertTrue(content.contains(JuggGlobalPathManager.hooksDir.resolve("start.py").invariantSeparatorsPath))
+        assertTrue(content.contains(JuggGlobalPathManager.hooksDir.resolve("stop.py").invariantSeparatorsPath))
+        assertTrue(content.contains(JuggGlobalPathManager.hooksDir.resolve("edit.py").invariantSeparatorsPath))
+        assertTrue(content.contains(JuggGlobalPathManager.hooksDir.resolve("command.py").invariantSeparatorsPath))
     }
 }

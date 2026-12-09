@@ -14,6 +14,9 @@
             tools:replace="android:appComponentFactory"
             android:theme="@style/AppTheme">
         <activity
+            android:name="com.sickworm.jugg.demo.testcase.style.StyleMergeProbeActivity"
+            android:exported="true" />
+        <activity
             android:name=".MainActivity2"
             android:exported="true"
             >
@@ -78,6 +81,11 @@
             android:exported="false" />
         <activity android:name="com.sickworm.jugg.demo.testcase.butterknife.ButterKnifeDemoActivity"
             android:exported="true" />
+        <activity
+            android:name="com.sickworm.jugg.demo.testcase.e2e.E2eProbeActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:label="@string/e2e_probe_label" />
         <meta-data android:name="com.test.metadata" android:value="0" /> <!-- do not wrap line for test replace -->
     </application>
 

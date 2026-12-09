@@ -5,6 +5,7 @@ import com.google.gson.reflect.TypeToken
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.deploy.run.IAsDeployerCompat
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
+import com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.logger.getInstance
 import com.sickworm.intellij.jugg.platform.IPlatformApi
@@ -99,6 +100,12 @@ class CompatDeployHelper(
         return true
     }
 
+    fun setForceCompatDevice(device: IDeviceAdb, enabled: Boolean) {
+        val updated = records.filter { it.displayName != device.displayName }.toMutableList()
+        if (enabled) updated.add(CompatDeployRecord(device.displayName))
+        JuggSettingsEditor().set("deviceCompatRecordJson", Gson().toJson(updated))
+    }
+
     fun recordCompatDeviceRecord(device: IDeviceAdb, applications: List<String>? = null) {
         logger.debug("before record: $records")
         var newApplications = applications
@@ -121,16 +128,22 @@ class CompatDeployHelper(
     fun clearCompatDeviceRecord(device: IDeviceAdb, applications: List<String>? = null) {
         logger.debug("before clear record: $records")
         if (applications != null) {
-            val oldRecord = records.find { it.displayName == device.displayName }
-            if (oldRecord?.applications != null) {
-                // try filter applications
-                val newApplications = oldRecord.applications.filter { it !in applications }
-                val newRecords = records.filter { it.displayName != device.displayName }.toMutableList()
-                newRecords.add(CompatDeployRecord(device.displayName, newApplications))
-                records = newRecords
-                logger.debug("after clear record: $newRecords")
+            if (applications.isEmpty()) {
                 return
             }
+            val oldRecord = records.find { it.displayName == device.displayName } ?: return
+            if (oldRecord.applications.isNullOrEmpty()) {
+                // Keep whole-device force-compat record intact unless applications is null.
+                return
+            }
+            val newApplications = oldRecord.applications.filter { it !in applications }
+            val newRecords = records.filter { it.displayName != device.displayName }.toMutableList()
+            if (newApplications.isNotEmpty()) {
+                newRecords.add(CompatDeployRecord(device.displayName, newApplications))
+            }
+            records = newRecords
+            logger.debug("after clear record: $newRecords")
+            return
         }
 
         val newRecords = records.filter { it.displayName != device.displayName }.toMutableList()

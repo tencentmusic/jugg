@@ -15,16 +15,23 @@ from pathlib import Path
 from typing import Any
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "jugg-android-dev-loop" / "scripts" / "py"))
+from jugg_paths import global_root
+
 STATE_DIR_NAME = ".state"
 HOOK_BLOCK_DISABLED_FLAG_NAME = "DISABLE_BLOCK"
 SESSION_WRITE_SEEN_KEY = "sessionWriteSeen"
 LAST_WRITE_TIME_MS_KEY = "lastWriteTimeMs"
-SESSION_WRITE_FILE_NAMES_KEY = "sessionWriteFileNames"
 PROJECT_CWD_KEY = "projectCwd"
+PROJECT_CWDS_KEY = "projectCwds"
+WORKSPACE_ROOTS_KEY = "workspaceRoots"
+AVAILABLE_PROJECTS_KEY = "availableProjects"
+SESSION_WRITE_FILES_KEY = "sessionWriteFiles"
+SESSION_WRITE_FILE_NAMES_KEY = "sessionWriteFileNames"
 JUGG_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 DEBUG_LOG_ENV = "JUGG_HOOK_DEBUG_LOG"
 DEBUG_PAYLOAD_ENV = "JUGG_HOOK_DEBUG_PAYLOAD"
-DEFAULT_DEBUG_LOG_PATH = Path.home() / ".jugg" / "skills" / "hooks" / "jugg-hook-debug.log"
+DEFAULT_DEBUG_LOG_PATH = global_root() / "skills" / "hooks" / "jugg-hook-debug.log"
 DEBUG_LOG_ROTATE_SIZE_BYTES = 1024 * 1024
 DEBUG_LOG_BACKUP_SUFFIX = ".1"
 ANDROID_SOURCE_SUFFIXES = (".java", ".kt", ".xml", ".gradle", ".gradle.kts")
@@ -65,6 +72,9 @@ FILE_PATH_KEYS = {
     "uri",
 }
 PROJECT_ROOT_MARKERS = ("settings.gradle", "settings.gradle.kts", "gradlew")
+COMPLETE_FLAG_RELATIVE_PATH = (
+    "build", "jugg", "database", "compile_context.db", "complete_flag"
+)
 
 
 def _is_truthy(value: str) -> bool:
@@ -225,6 +235,17 @@ def resolve_hook_client(client: str, payload: dict[str, Any], script: str) -> st
 def hook_state_cwd(client: str, payload: dict[str, Any]) -> str:
     if client == "cursor" and payload.get("cursor_version"):
         return str((Path.home() / ".cursor").resolve())
+    if client == "antigravity":
+        # Prefer the workspace shared by all events over the current tool's Gradle project.
+        fallback_cwd = str(Path.cwd())
+        for value in collect_strings(payload.get("workspacePaths")):
+            workspace = _directory_from_path_value(value, fallback_cwd)
+            if workspace:
+                return _find_project_root_from_path(workspace) or workspace
+        workspace_payload = {
+            key: value for key, value in payload.items() if _normalized_payload_key(key) in PROJECT_CWD_KEYS
+        }
+        return resolve_project_cwd({}, workspace_payload, fallback_cwd)
     return str(Path.cwd())
 
 
@@ -277,8 +298,14 @@ def _directory_from_path_value(value: str, base_cwd: str | None = None) -> str |
     path = _path_from_string(value, base_cwd)
     if path is None:
         return None
-    directory = path if path.is_dir() else path.parent
-    return str(directory.resolve()) if directory.exists() else None
+    try:
+        if path.is_dir():
+            return str(path.resolve())
+        if path.is_file():
+            return str(path.parent.resolve())
+    except OSError:
+        return None
+    return None
 
 
 def _find_project_root_from_path(value: str, base_cwd: str | None = None) -> str | None:
@@ -317,7 +344,10 @@ def resolve_project_cwd(state: dict[str, Any], payload: dict[str, Any], fallback
             return resolved_stored
 
     for value in _collect_keyed_strings(payload, PROJECT_CWD_KEYS):
-        project_root = _find_project_root_from_path(value, fallback_cwd)
+        workspace_dir = _directory_from_path_value(value, fallback_cwd)
+        if not workspace_dir:
+            continue
+        project_root = _find_project_root_from_path(workspace_dir)
         if project_root:
             return project_root
 
@@ -344,6 +374,131 @@ def remember_project_cwd(
         return project_cwd, False
     state[PROJECT_CWD_KEY] = project_cwd
     return project_cwd, True
+
+
+def canonical_path(value: str, base_cwd: str | None = None) -> str | None:
+    path = _path_from_string(value, base_cwd)
+    return str(path) if path is not None else None
+
+
+def resolve_workspace_roots(
+    state: dict[str, Any], payload: dict[str, Any], fallback_cwd: str
+) -> list[str]:
+    values: list[str] = []
+    stored = state.get(WORKSPACE_ROOTS_KEY)
+    if isinstance(stored, list):
+        values.extend(value for value in stored if isinstance(value, str))
+    values.extend(_collect_keyed_strings(payload, PROJECT_CWD_KEYS))
+    values.append(fallback_cwd)
+    roots: list[str] = []
+    for value in values:
+        directory = _directory_from_path_value(value, fallback_cwd)
+        if not directory or directory in roots:
+            continue
+        roots.append(directory)
+    return roots
+
+
+def _has_complete_flag(directory: Path) -> bool:
+    return (directory.joinpath(*COMPLETE_FLAG_RELATIVE_PATH)).is_file()
+
+
+def discover_available_projects(workspace_roots: list[str]) -> list[str]:
+    """Find Jugg projects in session workspaces without scanning unrelated paths."""
+    projects: list[str] = []
+    for root_value in workspace_roots:
+        root = Path(root_value)
+        if not root.is_dir():
+            continue
+        if _has_complete_flag(root):
+            candidates = [root]
+        else:
+            candidates = []
+            pending: list[tuple[Path, int]] = [(root, 0)]
+            while pending:
+                directory, depth = pending.pop(0)
+                if depth >= 2:
+                    continue
+                try:
+                    children = sorted(directory.iterdir(), key=lambda path: path.name)
+                except OSError:
+                    continue
+                for child in children:
+                    if not child.is_dir() or child.name.startswith("."):
+                        continue
+                    if _has_complete_flag(child):
+                        candidates.append(child)
+                        continue
+                    pending.append((child, depth + 1))
+        for candidate in candidates:
+            resolved = str(candidate.resolve())
+            if resolved not in projects:
+                projects.append(resolved)
+    return projects
+
+
+def _normalize_base_cwds(base_cwds: list[str] | None) -> list[str]:
+    if not base_cwds:
+        return []
+    normalized: list[str] = []
+    for base in base_cwds:
+        if not isinstance(base, str) or not base.strip():
+            continue
+        resolved = canonical_path(base, os.getcwd())
+        if resolved and resolved not in normalized:
+            normalized.append(resolved)
+    return normalized
+
+
+def _resolve_file_path(value: str, base_cwds: list[str] | None = None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate or "\n" in candidate:
+        return None
+    if candidate.startswith("file://"):
+        candidate = candidate[7:]
+    if Path(candidate).expanduser().is_absolute():
+        return canonical_path(value)
+    candidates = _normalize_base_cwds(base_cwds)
+    if not candidates:
+        return canonical_path(value, os.getcwd())
+    for base in candidates:
+        resolved = _path_from_string(value, base)
+        if resolved is None:
+            continue
+        try:
+            exists = resolved.exists()
+        except OSError:
+            exists = False
+        if exists:
+            return str(resolved)
+    return canonical_path(value, candidates[0])
+
+
+def project_cwds_for_files(
+    file_paths: list[str],
+    projects: list[str],
+    base_cwds: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    matched: list[str] = []
+    unmatched: list[str] = []
+    normalized_projects = sorted((str(Path(project).resolve()) for project in projects), key=len, reverse=True)
+    for file_path in file_paths:
+        resolved = _resolve_file_path(file_path, base_cwds)
+        if not resolved:
+            unmatched.append(file_path)
+            continue
+        project = next(
+            (candidate for candidate in normalized_projects
+             if resolved == candidate or resolved.startswith(candidate + os.sep)),
+            None,
+        )
+        if project is None:
+            unmatched.append(resolved)
+        elif project not in matched:
+            matched.append(project)
+    return matched, unmatched
 
 
 def is_android_source_path(value: str) -> bool:
@@ -399,7 +554,7 @@ def extract_tool_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 def resolve_hooks_dir(home: Path | None = None) -> Path:
     resolved_home = home if home is not None else Path.home()
-    return resolved_home / ".jugg" / "skills" / "hooks"
+    return global_root(resolved_home) / "skills" / "hooks"
 
 
 def is_hook_block_disabled(home: Path | None = None) -> bool:
@@ -440,7 +595,11 @@ def is_codebuddy_ide_payload(payload: dict[str, Any]) -> bool:
 
 
 def has_session_write_seen(state: dict[str, Any]) -> bool:
-    return bool(state.get(SESSION_WRITE_SEEN_KEY) or get_session_write_file_names(state))
+    return bool(
+        state.get(SESSION_WRITE_SEEN_KEY)
+        or state.get(SESSION_WRITE_FILES_KEY)
+        or get_session_write_file_names(state)
+    )
 
 
 def _extract_file_name(value: str) -> str | None:
@@ -452,6 +611,7 @@ def _extract_file_name(value: str) -> str | None:
 
 
 def get_session_write_file_names(state: dict[str, Any]) -> list[str]:
+    """Read legacy basename write records from pre-upgrade hook state files."""
     raw = state.get(SESSION_WRITE_FILE_NAMES_KEY)
     if not isinstance(raw, list):
         return []
@@ -466,19 +626,36 @@ def get_session_write_file_names(state: dict[str, Any]) -> list[str]:
     return names
 
 
-def mark_session_write_seen(state: dict[str, Any], file_paths: list[str] | None = None) -> None:
+def _state_base_cwds(state: dict[str, Any]) -> list[str]:
+    candidates: list[str] = []
+    project_cwd = state.get(PROJECT_CWD_KEY)
+    if isinstance(project_cwd, str) and project_cwd.strip():
+        candidates.append(project_cwd)
+    for key in (PROJECT_CWDS_KEY, AVAILABLE_PROJECTS_KEY, WORKSPACE_ROOTS_KEY):
+        values = state.get(key)
+        if isinstance(values, list):
+            candidates.extend(value for value in values if isinstance(value, str) and value.strip())
+    return candidates
+
+
+def mark_session_write_seen(
+    state: dict[str, Any],
+    file_paths: list[str] | None = None,
+    base_cwds: list[str] | None = None,
+) -> None:
     state[SESSION_WRITE_SEEN_KEY] = True
     state[LAST_WRITE_TIME_MS_KEY] = int(time.time() * 1000)
     if not file_paths:
         return
-    names = get_session_write_file_names(state)
+    resolved_bases = base_cwds if base_cwds is not None else _state_base_cwds(state)
+    paths = state.get(SESSION_WRITE_FILES_KEY)
+    if not isinstance(paths, list):
+        paths = []
     for path in file_paths:
-        name = _extract_file_name(path)
-        if not name or name in names:
-            continue
-        names.append(name)
-    if names:
-        state[SESSION_WRITE_FILE_NAMES_KEY] = names
+        resolved = _resolve_file_path(path, resolved_bases)
+        if resolved and resolved not in paths:
+            paths.append(resolved)
+    state[SESSION_WRITE_FILES_KEY] = paths
 
 
 def extract_status_file_names(structured: dict[str, Any]) -> list[str]:
@@ -499,6 +676,25 @@ def extract_status_file_names(structured: dict[str, Any]) -> list[str]:
     return names
 
 
+def extract_status_file_paths(structured: dict[str, Any], project_dir: str) -> set[str]:
+    data = structured.get("data", {})
+    if not isinstance(data, dict) or not isinstance(data.get("files"), list):
+        return set()
+    root = Path(project_dir).resolve()
+    paths: set[str] = set()
+    for value in data["files"]:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = root / path
+        try:
+            paths.add(str(path.resolve(strict=False)))
+        except OSError:
+            continue
+    return paths
+
+
 def extract_last_compile_time_ms(structured: dict[str, Any]) -> int:
     data = structured.get("data", {})
     if not isinstance(data, dict):
@@ -513,14 +709,56 @@ def extract_last_compile_time_ms(structured: dict[str, Any]) -> int:
     return int(parsed_time.timestamp() * 1000)
 
 
-def session_write_needs_verification(state: dict[str, Any], structured: dict[str, Any]) -> bool:
+def _path_in_project(path: str, project_root: str) -> bool:
+    norm_path = os.path.normcase(path)
+    norm_root = os.path.normcase(project_root)
+    prefix = norm_root if norm_root.endswith(os.sep) else norm_root + os.sep
+    return norm_path == norm_root or norm_path.startswith(prefix)
+
+
+def session_write_needs_verification(
+    state: dict[str, Any], structured: dict[str, Any], project_dir: str | None = None
+) -> bool:
     if not has_session_write_seen(state):
         return False
-    session_file_names = get_session_write_file_names(state)
-    if session_file_names:
-        status_file_names = set(extract_status_file_names(structured))
-        if not any(name in status_file_names for name in session_file_names):
-            return False
+    session_files = state.get(SESSION_WRITE_FILES_KEY)
+    recorded_files: list[str] = []
+    if isinstance(session_files, list):
+        for path in session_files:
+            if not isinstance(path, str) or not path.strip():
+                continue
+            resolved = canonical_path(path, project_dir)
+            if resolved and resolved not in recorded_files:
+                recorded_files.append(resolved)
+    if recorded_files:
+        if project_dir:
+            project_root = canonical_path(project_dir) or str(Path(project_dir).resolve())
+            status_paths = {
+                os.path.normcase(path)
+                for path in extract_status_file_paths(structured, project_root)
+            }
+            relevant_files = [
+                path for path in recorded_files if _path_in_project(path, project_root)
+            ]
+            if not relevant_files:
+                # Out-of-project edits do not require verification for this project unless
+                # status explicitly reports one of the recorded paths (e.g. subdirectory cwd).
+                if not (
+                    status_paths
+                    and any(os.path.normcase(path) in status_paths for path in recorded_files)
+                ):
+                    return False
+            elif status_paths:
+                if not any(os.path.normcase(path) in status_paths for path in relevant_files):
+                    return False
+    else:
+        legacy_file_names = get_session_write_file_names(state)
+        if legacy_file_names:
+            status_file_names = set(extract_status_file_names(structured))
+            if status_file_names and not any(
+                name in status_file_names for name in legacy_file_names
+            ):
+                return False
     last_write_time_ms = safe_int(state.get(LAST_WRITE_TIME_MS_KEY, 0))
     if last_write_time_ms <= 0:
         # Legacy states only recorded a boolean write marker; keep the old conservative behavior.
@@ -533,7 +771,7 @@ def session_write_needs_verification(state: dict[str, Any], structured: dict[str
 
 
 def jugg_cli_path(home: Path) -> Path:
-    return home / ".jugg" / "bin" / "jugg.py"
+    return global_root(home) / "bin" / "jugg.py"
 
 
 def jugg_cli_command(home: Path) -> list[str]:
@@ -696,6 +934,7 @@ def read_status_snapshot(
             capture_output=True,
             text=True,
             cwd=cwd,
+            env={**os.environ, "JUGG_CALLER": "hook"},
             check=False,
             timeout=timeout_seconds,
         )

@@ -1,14 +1,18 @@
 package com.sickworm.intellij.jugg.server
 
-import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.diagnostics.IssueReportDestination
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
+import com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor
+import com.sickworm.intellij.jugg.mock.SettingsFileRule
 import com.sickworm.intellij.jugg.mock.TestGlobal
+import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import com.sickworm.intellij.jugg.platform.IPlatformApi
 import com.sickworm.intellij.jugg.platform.PlatformApi
 import com.sickworm.intellij.jugg.server.protocols.ServerRule
 import org.junit.After
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.mockito.ArgumentMatchers.anyBoolean
 import org.mockito.ArgumentMatchers.anyString
@@ -18,28 +22,19 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class JuggServerChooserTest {
-    private var oldServerUrl: String? = null
-    private var oldServerExpireTimeMill: Long = 0
-    private var oldInheritedServerRules: String? = null
+    @get:Rule
+    val settingsFileRule = SettingsFileRule()
+
     private lateinit var originalPlatformApi: IPlatformApi
 
     @Before
     fun setUp() {
         TestGlobal.init()
-        oldServerUrl = JuggSettings.serverUrl
-        oldServerExpireTimeMill = JuggSettings.serverExpireTimeMill
-        oldInheritedServerRules = PropertiesComponent.getInstance().getValue("jugg.inheritedServerRulesJson")
-        PropertiesComponent.getInstance().unsetValue("jugg.inheritedServerRulesJson")
-        JuggSettings.serverUrl = null
-        JuggSettings.serverExpireTimeMill = 0L
         originalPlatformApi = PlatformApi.impl
     }
 
     @After
     fun tearDown() {
-        JuggSettings.serverUrl = oldServerUrl
-        JuggSettings.serverExpireTimeMill = oldServerExpireTimeMill
-        PropertiesComponent.getInstance().setValue("jugg.inheritedServerRulesJson", oldInheritedServerRules)
         PlatformApi.impl = originalPlatformApi
     }
 
@@ -59,9 +54,11 @@ class JuggServerChooserTest {
         JuggSettings.serverUrl = "https://previous.example.com"
         JuggSettings.serverExpireTimeMill = System.currentTimeMillis() + 60_000L
 
-        assertFalse(JuggServerChooser(TestGlobal.getLogger()).hasAvailableServer())
-        assertEquals(null, JuggServerChooser(TestGlobal.getLogger()).availableServerUrl)
-        assertTrue(JuggServerChooser(TestGlobal.getLogger()).issueReportDestination.redactLogs)
+        val chooser = chooserWithEmbeddedServers(null)
+        assertFalse(chooser.javaClass.getMethod("hasAvailableServer").invoke(chooser) as Boolean)
+        assertEquals(null, chooser.availableUrl())
+        val destination = chooser.javaClass.getMethod("getIssueReportDestination").invoke(chooser) as IssueReportDestination
+        assertTrue(destination.redactLogs)
     }
 
     @Test
@@ -189,10 +186,64 @@ class JuggServerChooserTest {
         PlatformApi.impl = platformApi
         val publicChooser = chooserWithEmbeddedServers(null)
 
+        publicChooser.updateServers()
         publicChooser.javaClass.getMethod("setCustomServer").invoke(publicChooser)
 
+        assertEquals("https://internal.example.com", JuggSettings.serverUrl)
+        assertTrue(JuggSettings.serverExpireTimeMill > System.currentTimeMillis())
         assertEquals("https://internal.example.com", publicChooser.availableUrl())
-        assertTrue(JuggSettings.serverExpireTimeMill > 0L)
+        val destination = publicChooser.issueDestination()
+        assertEquals("https://internal.example.com/report_issue", destination.uploadUrl)
+        assertFalse(destination.redactLogs)
+    }
+
+    @Test
+    fun `clearing custom server without prior update uses inherited defaults and updates selected server`() {
+        chooserWithEmbeddedServers(INTERNAL_SERVERS).updateServers()
+        JuggSettings.serverUrl = "https://custom.example.com"
+        JuggSettings.serverExpireTimeMill = -1L
+        val publicChooser = chooserWithEmbeddedServers(null)
+
+        publicChooser.javaClass.getMethod("setCustomServer", String::class.java).invoke(publicChooser, "")
+
+        assertEquals("https://internal.example.com", JuggSettings.serverUrl)
+        assertTrue(JuggSettings.serverExpireTimeMill > System.currentTimeMillis())
+        assertEquals("https://internal.example.com", publicChooser.availableUrl())
+        val destination = publicChooser.issueDestination()
+        assertEquals("https://internal.example.com/report_issue", destination.uploadUrl)
+        assertFalse(destination.redactLogs)
+    }
+
+    @Test
+    fun `clearing custom server with no candidates clears stale automatic selection without dropping stored url`() {
+        val chooser = JuggServerChooser(TestGlobal.getLogger())
+        chooser.updateServer(listOf(ServerRule("https://auto.example.com", null)))
+        assertEquals("https://auto.example.com", chooser.availableServerUrl)
+
+        chooser.setCustomServer("https://auto.example.com")
+        chooser.updateServer(emptyList())
+        chooser.setCustomServer("")
+
+        assertEquals("https://auto.example.com", JuggSettings.serverUrl)
+        assertEquals(0L, JuggSettings.serverExpireTimeMill)
+        assertEquals(null, chooser.availableServerUrl)
+        assertTrue(chooser.issueReportDestination.redactLogs)
+    }
+
+    @Test
+    fun `clearing custom server on fresh internal build selects and remembers bundled defaults`() {
+        JuggSettings.serverUrl = "https://custom.example.com"
+        JuggSettings.serverExpireTimeMill = -1L
+        val internalChooser = chooserWithEmbeddedServers(INTERNAL_SERVERS)
+
+        internalChooser.javaClass.getMethod("setCustomServer", String::class.java).invoke(internalChooser, "")
+
+        assertEquals("https://internal.example.com", JuggSettings.serverUrl)
+        assertTrue(JuggSettings.serverExpireTimeMill > System.currentTimeMillis())
+        assertEquals("https://internal.example.com", internalChooser.availableUrl())
+
+        val publicChooser = chooserWithEmbeddedServers(null)
+        assertTrue(publicChooser.javaClass.getMethod("hasAvailableServer").invoke(publicChooser) as Boolean)
     }
 
     @Test
@@ -242,7 +293,8 @@ class JuggServerChooserTest {
     @Test
     fun `corrupt inherited rules do not enable a backend or block bundled rules`() {
         listOf("broken json", "{}", "[null]", "[{}]", """[{"url":""}]""").forEach { json ->
-            PropertiesComponent.getInstance().setValue("jugg.inheritedServerRulesJson", json)
+            val settings = JuggSettings.snapshot().apply { addProperty("inheritedServerRulesJson", json) }
+            JuggGlobalPathManager.settingsFile.writeText(settings.toString())
             val publicChooser = chooserWithEmbeddedServers(null)
             publicChooser.updateServers()
             assertFalse(publicChooser.javaClass.getMethod("hasAvailableServer").invoke(publicChooser) as Boolean)
@@ -258,9 +310,13 @@ class JuggServerChooserTest {
     // Load the production chooser with each distribution's resources while sharing IDE settings.
     private fun chooserWithEmbeddedServers(serversJson: String?): Any {
         val className = JuggServerChooser::class.java.name
+        // The editor's constructor takes a chooser, so both classes must share this loader.
+        val isolatedClasses = listOf(className, JuggSettingsEditor::class.java.name)
         val loader = object : ClassLoader(JuggServerChooser::class.java.classLoader) {
             override fun loadClass(name: String, resolve: Boolean): Class<*> {
-                if (name != className && !name.startsWith("$className$")) return super.loadClass(name, resolve)
+                if (isolatedClasses.none { name == it || name.startsWith("$it$") }) {
+                    return super.loadClass(name, resolve)
+                }
                 val clazz = findLoadedClass(name) ?: run {
                     val bytes = parent.getResourceAsStream(name.replace('.', '/') + ".class")!!.use { it.readBytes() }
                     defineClass(name, bytes, 0, bytes.size)
@@ -283,6 +339,9 @@ class JuggServerChooserTest {
     }
 
     private fun Any.availableUrl(): String? = javaClass.getMethod("getAvailableServerUrl").invoke(this) as String?
+
+    private fun Any.issueDestination(): IssueReportDestination =
+        javaClass.getMethod("getIssueReportDestination").invoke(this) as IssueReportDestination
 
     companion object {
         private const val INTERNAL_SERVERS = """[{"url":"https://internal.example.com"},{"url":"https://backup.example.com"}]"""

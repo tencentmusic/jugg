@@ -4,7 +4,7 @@ import com.sickworm.intellij.jugg.apk.ApkInfo
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.apk.ApkFileUnit
 import com.sickworm.intellij.jugg.compiler.*
-import com.sickworm.intellij.jugg.project.data.ModuleInfo
+import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import java.io.File
 
 /**
@@ -39,11 +39,8 @@ class CompileContextDb(
             }
         }
 
-    private var apkInfosCache: List<ApkInfo>? = if (apkInfoFile.exists()) {
-        ApkInfoSerializer().deserialize(juggRootDir, apkInfoFile.readText())
-    } else {
-        null
-    }
+    @Volatile
+    private var apkInfosCache: List<ApkInfo>? = null
 
     fun saveCompileContext(
         fullBuildInfo: FullBuildInfo,
@@ -100,18 +97,21 @@ class CompileContextDb(
     fun deleteCompileContext() {
         completeFlagFile.delete()
         dbDir.deleteRecursively()
+        apkInfosCache = null
     }
 
     fun getCompileBuildPathInfoFromDb(): CompileContextInfo? {
         if (!hasBeenFullCompiled) {
+            apkInfosCache = null
             logger.debug("No compile context db found")
             return null
         }
 
-        val apkInfos = ApkInfoSerializer().deserialize(juggRootDir, apkInfoFile.readText())
+        val apkInfos = loadApkInfosFromFile().orEmpty()
         if (apkInfos.isEmpty()) {
             logger.warn("Failed to load apk info from db")
             completeFlagFile.delete()
+            apkInfosCache = null
             return null
         }
         apkInfos.forEach { apkInfo ->
@@ -119,6 +119,7 @@ class CompileContextDb(
                 if (apkFileUnit.apkFile.exists().not()) {
                     logger.warn("Apk file not exists: ${apkFileUnit.apkFile}")
                     completeFlagFile.delete()
+                    apkInfosCache = null
                     return null
                 }
             }
@@ -128,8 +129,10 @@ class CompileContextDb(
         if (moduleBuilds.isNullOrEmpty()) {
             logger.warn("Failed to load module build path info from db")
             completeFlagFile.delete()
+            apkInfosCache = null
             return null
         }
+        apkInfosCache = apkInfos
         return CompileContextInfo(apkInfos, moduleBuilds)
     }
 
@@ -160,6 +163,7 @@ class CompileContextDb(
 
     fun getDeployedData(): List<CompileOutput>? {
         if (!hasBeenFullCompiled) {
+            apkInfosCache = null
             return null
         }
 
@@ -174,7 +178,7 @@ class CompileContextDb(
         val assetFiles = mutableListOf<CompileOutput>()
         val nativeFiles = mutableListOf<CompileOutput>()
 
-        val apkFileUnits = apkInfosCache?.flatMap { it.files }
+        val apkFileUnits = getOrLoadApkInfos()?.flatMap { it.files }
         apkFileUnits?.forEach { apkFileUnit ->
             val apkPath = apkFileUnit.apkFile.path
             val resDir = getDeployStorageDir(apkPath, CompileOutput.Type.Res)
@@ -208,13 +212,41 @@ class CompileContextDb(
         if (apkPath == null) {
             return baseDirName
         }
-        val isBaseApk = apkInfosCache
-            ?.flatMap { it.files }
-            ?.find { it.apkFile.path == apkPath }
-            ?.isBaseApk
-        if (isBaseApk == true) {
+        // Only the primary non-test base APK uses the un-suffixed directory; test APKs also
+        // report isBaseApk == true per ApkInfo and would otherwise overwrite each other.
+        val primaryBaseApkPath = getOrLoadApkInfos()
+            ?.firstOrNull { !it.isTestApk }
+            ?.baseApk
+            ?.apkFile
+            ?.path
+        if (apkPath == primaryBaseApkPath) {
             return baseDirName
         }
         return baseDirName + "_" + ApkFileUnit.getUniqueKey(apkPath)
+    }
+
+    private fun getOrLoadApkInfos(): List<ApkInfo>? {
+        val cached = apkInfosCache
+        if (cached != null) {
+            return cached
+        }
+        if (!hasBeenFullCompiled) {
+            return null
+        }
+        return loadApkInfosFromFile()?.also {
+            apkInfosCache = it
+        }
+    }
+
+    private fun loadApkInfosFromFile(): List<ApkInfo>? {
+        if (!apkInfoFile.exists()) {
+            return null
+        }
+        return try {
+            ApkInfoSerializer().deserialize(juggRootDir, apkInfoFile.readText())
+        } catch (e: Exception) {
+            logger.warn("Failed to load apk info from ${apkInfoFile.absolutePath}", e)
+            null
+        }
     }
 }

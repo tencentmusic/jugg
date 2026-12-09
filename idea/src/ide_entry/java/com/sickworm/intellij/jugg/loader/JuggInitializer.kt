@@ -7,13 +7,16 @@ import com.intellij.openapi.project.ProjectManager
 import com.sickworm.intellij.jugg.ide.SyncEvent
 import com.sickworm.intellij.jugg.ide.IJuggManagerCaller
 import com.sickworm.intellij.jugg.ai.mcp.McpLocalServer
-import com.sickworm.intellij.jugg.project.ProjectDirNormalizer
+import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
+import com.sickworm.intellij.jugg.project.runtime.JuggProcessLease
 
 object JuggInitializer {
+
+    private var processLease: JuggProcessLease? = null
 
     private val instanceSet = mutableMapOf<String, JuggLoader>()
 
@@ -39,11 +42,19 @@ object JuggInitializer {
             return
         }
 
+        if (processLease == null) {
+            processLease = JuggProcessLease.acquire("idea")
+            Runtime.getRuntime().addShutdownHook(Thread({ processLease?.close() }, "jugg-process-lease"))
+        }
         val instance = JuggLoader(project, File(projectDir))
         instanceSet[projectDir] = instance
         instance.init()
 
-        McpLocalServer.start()
+        try {
+            McpLocalServer.start()
+        } catch (e: IllegalArgumentException) {
+            logger.warn("Failed to start MCP Local Server due to invalid port configuration", e)
+        }
     }
 
     @Synchronized

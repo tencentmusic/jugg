@@ -5,6 +5,7 @@ import com.intellij.execution.Executor
 import com.intellij.execution.configurations.RunProfile
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.CompileUiHandler
+import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
 import com.sickworm.intellij.jugg.deploy.instrument.AndroidTestRunSpec
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
@@ -28,11 +29,18 @@ interface IJuggConfigurationRunner {
 
     fun forceReInstallNextTime()
 
+    fun runCleanReinstall(targetDeviceSerial: String?): JuggRunInvocationResult {
+        ForceGradleCompileHelper.isCleanAndReinstallNextTime = true
+        return runFirstConfigurationWithSpec(
+            isRpcMode = true, isAlwaysRestartApp = true, targetDeviceSerial = targetDeviceSerial,
+        )
+    }
+
     fun runFirstConfiguration(isRpcMode: Boolean, isSkipDeploy: Boolean = false, isAlwaysRestartApp: Boolean = false): JuggRunInvocationResult
 
     /**
-     * Optional overload for MCP-side invocations that need explicit androidTest filters
-     * or BuildTarget override without mutating persisted run configuration.
+     * Optional overload for MCP-side invocations that need request-scoped test, build target,
+     * or device overrides without mutating persisted run configuration.
      */
     fun runFirstConfigurationWithSpec(
         isRpcMode: Boolean,
@@ -40,6 +48,7 @@ interface IJuggConfigurationRunner {
         isAlwaysRestartApp: Boolean = false,
         androidTestRunSpec: AndroidTestRunSpec? = null,
         buildTargetOverride: BuildTarget? = null,
+        targetDeviceSerial: String? = null,
     ): JuggRunInvocationResult {
         return runFirstConfiguration(
             isRpcMode = isRpcMode,
