@@ -52,7 +52,7 @@ If the change cannot be asserted automatically without binding private implement
 
 - [ ] No user-facing or architecture change
 - [ ] Updated user Wiki (English root source, `docs/wiki/zh/` in sync)
-- [ ] Updated maintainer notes (`docs/ai_knowledge`)
+- [ ] Updated maintainer notes (`docs/ai/`)
 
 ## Checklist
 

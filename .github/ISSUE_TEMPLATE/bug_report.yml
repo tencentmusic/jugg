@@ -1,0 +1,115 @@
+name: Bug Report / Bug 反馈
+description: Report a Jugg failure or unexpected behavior / 报告 Jugg 故障或非预期行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue with Jugg. Do not report security vulnerabilities here — see the [security policy](https://github.com/tencentmusic/jugg/security/policy).
+        感谢反馈 Jugg 问题。请勿在此报告安全漏洞，详情见[安全策略](https://github.com/tencentmusic/jugg/security/policy)。
+
+  - type: dropdown
+    id: problem_type
+    attributes:
+      label: Problem type / 问题类型
+      options:
+        - Compilation failure / 编译失败
+        - Deployment failure / 部署失败
+        - Runtime crash / 运行时 crash
+        - Changes not applied at runtime / 运行时不生效
+        - Android test issue / Android test 问题
+        - Android Studio compatibility / Android Studio 兼容性
+        - IDE UI issue / IDE UI 问题
+        - CLI or MCP issue / CLI 或 MCP 问题
+        - Other / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description and reproduction steps / 问题描述与复现
+      description: Describe the symptoms, expected behavior, and shortest steps to reproduce. Include key errors or stack traces for compile, deploy, or crash issues. / 请说明问题表现、期望结果和最短复现步骤；编译、部署或 crash 请附关键报错或堆栈（可拖入截图或录屏）。
+      placeholder: |
+        Symptoms / 问题表现:
+        - Actual / 实际现象（或关键报错堆栈）:
+        - Expected / 期望结果:
+
+        Steps to reproduce / 复现步骤:
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: diagnostic_type
+    attributes:
+      label: Diagnostic material type / 诊断材料类型
+      description: Select the highest-priority material you can provide (listed in priority order). / 请按优先级选择你能提供的最高优先级材料。
+      options:
+        - Jugg Report ID (recommended) / 推荐
+        - Diagnostics Bundle (ZIP)
+        - Reproducible demo / 可复现 Demo
+        - Manual diagnostic info (only if the first three are unavailable) / 手工诊断信息（仅前三项不可用时）
+    validations:
+      required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        Remove any sensitive information before attaching files. Report ID data stays privately on the Jugg server and is deleted automatically after expiration or issue closure.
+        上传附件前请移除不希望公开的信息；Report ID 对应的诊断数据不会公开，过期或 Issue 关闭后自动删除。
+
+        <details>
+        <summary>How to get a Jugg Report ID or Diagnostics Bundle / 获取 Report ID 或 Diagnostics Bundle</summary>
+
+        1. Press Shift twice in Android Studio and select **Report Jugg Issue**, or open **Jugg Running Panel** and click **Report Issue**.
+           在 Android Studio 中双击 Shift 选择 **Report Jugg Issue**，或打开 **Jugg Running Panel** 点击 **Report Issue**。
+        2. Choose **Upload logs** and copy the Report ID.
+           选择 **Upload logs** 上传后复制 Report ID。
+        3. If upload is unavailable, select **Save locally without uploading** and click **Create Diagnostics Bundle** to export a ZIP.
+           无法上传时，勾选 **Save locally without uploading**，点击 **Create Diagnostics Bundle** 导出 ZIP。
+
+        See [Report an issue](https://tencentmusic.github.io/jugg/guide/report-issue) / [报告问题](https://tencentmusic.github.io/jugg/zh/guide/report-issue) for details.
+
+        </details>
+
+        <details>
+        <summary>Manual diagnostic template (copy if needed) / 手工诊断模板（按需复制）</summary>
+
+        ```text
+        Jugg version:
+        Android Studio version:
+        AGP version:
+        Gradle version:
+        Kotlin version:
+        JDK version:
+        OS (macOS / Windows / Linux):
+        Build variant:
+        Key logs or stack trace:
+        ```
+
+        </details>
+
+  - type: textarea
+    id: diagnostic_material
+    attributes:
+      label: Diagnostic material / 诊断材料
+      description: Paste the Report ID, drag the Diagnostics Bundle ZIP here, link a demo, or fill in the manual template above. / 请根据上方选择粘贴 Report ID、拖入 Diagnostics Bundle ZIP、提供 Demo 链接，或填写手工诊断信息。
+      placeholder: |
+        - Jugg Report ID: a1b2c3d4
+        - Diagnostics Bundle: drag the ZIP file here / 将 ZIP 拖入此处
+        - Reproducible demo: paste the repo URL / 粘贴仓库地址
+        - Manual diagnostic info: paste and fill in the template above / 粘贴上方模板并填写
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirmation
+    attributes:
+      label: Confirmation / 提交确认
+      options:
+        - label: I searched existing issues and did not find the same bug. / 我已搜索现有 Issue，未发现相同问题。
+          required: true

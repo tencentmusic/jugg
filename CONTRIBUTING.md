@@ -19,7 +19,7 @@ Please search [existing issues](https://github.com/tencentmusic/jugg/issues) bef
 
 ## Report a bug
 
-Use the [Bug Report](https://github.com/tencentmusic/jugg/issues/new?template=01_bug_report_en.yml) template.
+Use the [Bug Report](https://github.com/tencentmusic/jugg/issues/new?template=bug_report.yml) template.
 
 1. Describe the unexpected behavior, the expected result, and the shortest reproduction steps.
 2. Attach the highest-priority diagnostic material you can provide:
@@ -40,7 +40,7 @@ Do not post credentials, private diagnostic dumps, or suspected security vulnera
 
 ## Request a feature
 
-Use the [Feature Request](https://github.com/tencentmusic/jugg/issues/new?template=02_feature_request_en.yml) template.
+Use the [Feature Request](https://github.com/tencentmusic/jugg/issues/new?template=feature_request.yml) template.
 
 Describe the real use case and the user-visible result you want. You do not need to design the internal implementation.
 

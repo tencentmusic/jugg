@@ -1,0 +1,25 @@
+name: Other Feedback / 其他反馈
+description: Submit feedback that is neither a bug report nor a feature request / 提交不属于 Bug 反馈或功能建议的内容
+title: "[Other]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For bugs or feature requests, please use **Bug Report / Bug 反馈** or **Feature Request / 功能建议** instead.
+        Bug 和功能建议请分别使用 **Bug Report / Bug 反馈** 和 **Feature Request / 功能建议** 模板。
+
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Feedback / 反馈内容
+      description: Describe the context, your specific feedback, and the help you expect. / 请说明相关背景、具体内容和期望获得的帮助。
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirmation
+    attributes:
+      label: Confirmation / 提交确认
+      options:
+        - label: I confirmed this is neither a bug report nor a feature request, and I searched existing issues. / 我已确认此内容不属于 Bug 反馈或功能建议，并搜索了现有 Issue。
+          required: true

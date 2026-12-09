@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Documentation & Wiki / 文档与排查指南
+    url: https://tencentmusic.github.io/jugg/
+    about: Read installation, usage, and troubleshooting guides before opening an issue. / 提交 Issue 前可先查阅安装、使用与排查文档。
   - name: Security policy / 安全策略
     url: https://github.com/tencentmusic/jugg/security/policy
-    about: Report vulnerabilities privately. Do not open a public issue. 请私下报告安全漏洞，不要提交公开 Issue。
+    about: Report vulnerabilities privately. Do not open a public issue. / 请私下报告安全漏洞，不要提交公开 Issue。

@@ -19,7 +19,7 @@
 
 ## 反馈缺陷
 
-请使用 [Bug 反馈](https://github.com/tencentmusic/jugg/issues/new?template=04_bug_report_zh.yml) 模板。
+请使用 [Bug Report / Bug 反馈](https://github.com/tencentmusic/jugg/issues/new?template=bug_report.yml) 模板。
 
 1. 说明非预期行为、期望结果，以及最短复现步骤。
 2. 按优先级提供你能给出的最高优先级诊断材料：
@@ -40,7 +40,7 @@
 
 ## 提出功能建议
 
-请使用 [功能建议](https://github.com/tencentmusic/jugg/issues/new?template=05_feature_request_zh.yml) 模板。
+请使用 [Feature Request / 功能建议](https://github.com/tencentmusic/jugg/issues/new?template=feature_request.yml) 模板。
 
 描述真实使用场景和期望的用户可观察结果即可，不必设计内部实现。
 
