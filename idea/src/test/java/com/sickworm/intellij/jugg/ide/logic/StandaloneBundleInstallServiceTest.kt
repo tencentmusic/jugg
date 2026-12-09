@@ -35,12 +35,13 @@ class StandaloneBundleInstallServiceTest {
     }
 
     @Test
-    fun `idea managed runtime updates when embedded tooling build changes`() {
+    fun `idea managed runtime updates when embedded bundle is newer`() {
         val rootDir = Files.createTempDirectory("jugg-standalone-tooling-update").toFile()
+        seedInstalledTooling(rootDir, "tooling-1")
         assertTrue(StandaloneBundleInstallService.shouldInstallRuntime(
             isCliInstalled = true,
-            activeManifest = manifest("runtime-1", "tooling-1", "idea"),
-            bundledReleaseBuildId = "tooling-2",
+            activeManifest = manifest("tooling-1", "tooling-1", "idea", targetVersion = "4.0.6-release"),
+            bundledManifest = manifest("tooling-2", "tooling-2", "external", targetVersion = "4.0.7-release"),
             juggRootDir = rootDir,
         ))
     }
@@ -51,7 +52,7 @@ class StandaloneBundleInstallServiceTest {
         assertTrue(StandaloneBundleInstallService.shouldInstallRuntime(
             isCliInstalled = true,
             activeManifest = null,
-            bundledReleaseBuildId = "tooling-1",
+            bundledManifest = manifest("tooling-1", "tooling-1", "external"),
             juggRootDir = rootDir,
         ))
     }
@@ -62,7 +63,7 @@ class StandaloneBundleInstallServiceTest {
         assertFalse(StandaloneBundleInstallService.shouldInstallRuntime(
             isCliInstalled = false,
             activeManifest = null,
-            bundledReleaseBuildId = "tooling-1",
+            bundledManifest = manifest("tooling-1", "tooling-1", "external"),
             juggRootDir = rootDir,
         ))
     }
@@ -74,7 +75,7 @@ class StandaloneBundleInstallServiceTest {
         assertFalse(StandaloneBundleInstallService.shouldInstallRuntime(
             isCliInstalled = true,
             activeManifest = manifest("hot-update-2", "tooling-1", "idea"),
-            bundledReleaseBuildId = "tooling-1",
+            bundledManifest = manifest("tooling-1", "tooling-1", "external"),
             juggRootDir = rootDir,
         ))
     }
@@ -85,20 +86,87 @@ class StandaloneBundleInstallServiceTest {
         assertTrue(StandaloneBundleInstallService.shouldInstallRuntime(
             isCliInstalled = true,
             activeManifest = manifest("hot-update-2", "tooling-1", "idea"),
-            bundledReleaseBuildId = "tooling-1",
+            bundledManifest = manifest("tooling-1", "tooling-1", "external"),
             juggRootDir = rootDir,
         ))
     }
 
     @Test
-    fun `external runtime is not replaced automatically`() {
-        val rootDir = Files.createTempDirectory("jugg-standalone-external").toFile()
-        assertFalse(StandaloneBundleInstallService.shouldInstallRuntime(
+    fun `external runtime updates when embedded bundle is newer by version or build id`() {
+        val rootDir = Files.createTempDirectory("jugg-standalone-external-upgrade").toFile()
+        seedInstalledTooling(rootDir, "20261208073532479-4c4b51f89282")
+        assertTrue(StandaloneBundleInstallService.shouldInstallRuntime(
             isCliInstalled = true,
-            activeManifest = manifest("runtime-2", "tooling-2", "external"),
-            bundledReleaseBuildId = "tooling-1",
+            activeManifest = manifest(
+                releaseBuildId = "20261208073532479-4c4b51f89282",
+                toolingReleaseBuildId = "20261208073532479-4c4b51f89282",
+                managedBy = "external",
+                targetVersion = "4.0.6-SNAPSHOT",
+            ),
+            bundledManifest = manifest(
+                releaseBuildId = "20261209084450446-a113cf8567cb",
+                toolingReleaseBuildId = "20261209084450446-a113cf8567cb",
+                managedBy = "external",
+                targetVersion = "4.0.7-release",
+            ),
             juggRootDir = rootDir,
         ))
+        assertTrue(StandaloneBundleInstallService.shouldInstallRuntime(
+            isCliInstalled = true,
+            activeManifest = manifest(
+                releaseBuildId = "20261208073532479-4c4b51f89282",
+                toolingReleaseBuildId = "20261208073532479-4c4b51f89282",
+                managedBy = "external",
+                targetVersion = "4.0.7-SNAPSHOT",
+            ),
+            bundledManifest = manifest(
+                releaseBuildId = "20261209084450446-a113cf8567cb",
+                toolingReleaseBuildId = "20261209084450446-a113cf8567cb",
+                managedBy = "external",
+                targetVersion = "4.0.7-release",
+            ),
+            juggRootDir = rootDir,
+        ))
+    }
+
+    @Test
+    fun `newer active runtime is not downgraded automatically regardless of ownership`() {
+        val rootDir = Files.createTempDirectory("jugg-standalone-no-downgrade").toFile()
+        seedInstalledTooling(rootDir, "20261209084450446-a113cf8567cb")
+        listOf("external", "idea").forEach { managedBy ->
+            assertFalse(StandaloneBundleInstallService.shouldInstallRuntime(
+                isCliInstalled = true,
+                activeManifest = manifest(
+                    releaseBuildId = "20261209084450446-a113cf8567cb",
+                    toolingReleaseBuildId = "20261209084450446-a113cf8567cb",
+                    managedBy = managedBy,
+                    targetVersion = "4.0.7-release",
+                ),
+                bundledManifest = manifest(
+                    releaseBuildId = "20261208073532479-4c4b51f89282",
+                    toolingReleaseBuildId = "20261208073532479-4c4b51f89282",
+                    managedBy = "external",
+                    targetVersion = "4.0.6-release",
+                ),
+                juggRootDir = rootDir,
+            ))
+            assertFalse(StandaloneBundleInstallService.shouldInstallRuntime(
+                isCliInstalled = true,
+                activeManifest = manifest(
+                    releaseBuildId = "20261209084450446-a113cf8567cb",
+                    toolingReleaseBuildId = "20261209084450446-a113cf8567cb",
+                    managedBy = managedBy,
+                    targetVersion = "4.0.7-release",
+                ),
+                bundledManifest = manifest(
+                    releaseBuildId = "20261209070000000-000000000001",
+                    toolingReleaseBuildId = "20261209070000000-000000000001",
+                    managedBy = "external",
+                    targetVersion = "4.0.7-release",
+                ),
+                juggRootDir = rootDir,
+            ))
+        }
     }
 
     @Test
@@ -128,23 +196,29 @@ class StandaloneBundleInstallServiceTest {
         assertTrue(StandaloneBundleInstallService.shouldInstallRuntime(
             isCliInstalled = true,
             activeManifest = activeManifest,
-            bundledReleaseBuildId = "tooling-1",
+            bundledManifest = manifest("tooling-1", "tooling-1", "external"),
             juggRootDir = rootDir,
         ))
     }
 
     @Test
-    fun `hot update does not convert external standalone runtime to idea managed`() {
+    fun `newer hot update upgrades external standalone runtime without triggering older bundle reinstall`() {
         val rootDir = Files.createTempDirectory("jugg-standalone-external-hot-update").toFile()
+        seedInstalledTooling(rootDir, "20261208070000000-ext1")
         val idea = "idea".toByteArray()
         val standalone = "standalone".toByteArray()
         val server = downloadServer(mapOf(
             "https://server/idea.jar" to idea,
             "https://server/standalone.jar" to standalone,
         ))
-        val manager = JuggHotUpdateManager(server, "tooling-2", rootDir.resolve("hot_update"), mock())
+        val manager = JuggHotUpdateManager(server, "20261209070000000-tool2", rootDir.resolve("hot_update"), mock())
         manager.standaloneLoadManifestFile.parentFile?.mkdirs()
-        manager.standaloneLoadManifestFile.writeText(Gson().toJson(manifest("ext-1", "ext-1", "external")))
+        manager.standaloneLoadManifestFile.writeText(Gson().toJson(manifest(
+            releaseBuildId = "20261208070000000-ext1",
+            toolingReleaseBuildId = "20261208070000000-ext1",
+            managedBy = "external",
+            targetVersion = "4.0.0-SNAPSHOT",
+        )))
 
         manager.prepareUpdate(HotUpdateData(
             isNeedUpdate = true,
@@ -153,7 +227,7 @@ class StandaloneBundleInstallServiceTest {
             jarFileInfos = listOf(JarFileInfo("idea.jar", "https://server/idea.jar", idea.md5())),
             isNeedReinstall = false,
             standaloneJarFileInfos = listOf(JarFileInfo("standalone.jar", "https://server/standalone.jar", standalone.md5())),
-            releaseBuildId = "release-2",
+            releaseBuildId = "20261210070000000-rel2",
             releaseChannel = "stable",
         ))
 
@@ -161,10 +235,17 @@ class StandaloneBundleInstallServiceTest {
             manager.standaloneLoadManifestFile.readText(),
             StandaloneHotUpdateManifest::class.java,
         )
+        assertEquals("4.1.0", activeManifest.targetVersion)
+        assertEquals("20261210070000000-rel2", activeManifest.releaseBuildId)
         assertFalse(StandaloneBundleInstallService.shouldInstallRuntime(
             isCliInstalled = true,
             activeManifest = activeManifest,
-            bundledReleaseBuildId = "tooling-2",
+            bundledManifest = manifest(
+                releaseBuildId = "20261209070000000-tool2",
+                toolingReleaseBuildId = "20261209070000000-tool2",
+                managedBy = "external",
+                targetVersion = "4.0.7-release",
+            ),
             juggRootDir = rootDir,
         ))
     }
@@ -483,12 +564,17 @@ class StandaloneBundleInstallServiceTest {
 
     private fun ByteArray.md5(): String =
         MessageDigest.getInstance("MD5").digest(this).joinToString("") { "%02x".format(it) }
-    private fun manifest(releaseBuildId: String, toolingReleaseBuildId: String, managedBy: String) =
+    private fun manifest(
+        releaseBuildId: String,
+        toolingReleaseBuildId: String,
+        managedBy: String,
+        targetVersion: String = "4.0.0-SNAPSHOT",
+    ) =
         StandaloneHotUpdateManifest(
             schemaVersion = 1,
             runtimeApiVersion = 1,
             bootstrapApiVersion = 1,
-            targetVersion = "4.0.0-SNAPSHOT",
+            targetVersion = targetVersion,
             releaseBuildId = releaseBuildId,
             releaseChannel = "snapshot",
             toolingReleaseBuildId = toolingReleaseBuildId,

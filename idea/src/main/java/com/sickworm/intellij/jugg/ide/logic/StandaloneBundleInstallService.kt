@@ -22,7 +22,7 @@ object StandaloneBundleInstallService {
         install(embeddedBundle.bundle, embeddedBundle.pluginLibDir)
     }
 
-    /** Refreshes an IDEA-managed standalone runtime when the embedded tooling build changes. */
+    /** Refreshes an installed standalone runtime when the embedded bundle is newer or declared tooling is missing. */
     @Synchronized
     fun installIfNeeded(): Boolean {
         val juggRootDir = JuggGlobalPathManager.rootDir
@@ -31,7 +31,7 @@ object StandaloneBundleInstallService {
         val embeddedBundle = resolveBundle()
         val bundledManifest = readBundleManifest(embeddedBundle.bundle)
         val activeManifest = readManifest(juggRootDir.resolve("hot_update/standalone_load_manifest.json"))
-        if (!shouldInstallRuntime(isCliInstalled, activeManifest, bundledManifest.releaseBuildId, juggRootDir)) {
+        if (!shouldInstallRuntime(isCliInstalled, activeManifest, bundledManifest, juggRootDir)) {
             return false
         }
         install(embeddedBundle.bundle, embeddedBundle.pluginLibDir)
@@ -41,14 +41,14 @@ object StandaloneBundleInstallService {
     internal fun shouldInstallRuntime(
         isCliInstalled: Boolean,
         activeManifest: StandaloneHotUpdateManifest?,
-        bundledReleaseBuildId: String,
+        bundledManifest: StandaloneHotUpdateManifest,
         juggRootDir: File,
     ): Boolean {
         if (!isCliInstalled) return false
         if (activeManifest == null) return true
-        if (activeManifest.managedBy == "external") return false
-        if (activeManifest.toolingReleaseBuildId != bundledReleaseBuildId) return true
-        return !hasInstalledTooling(juggRootDir, activeManifest.toolingReleaseBuildId)
+        if (!hasInstalledTooling(juggRootDir, activeManifest.toolingReleaseBuildId)) return true
+        if (activeManifest.toolingReleaseBuildId == bundledManifest.releaseBuildId) return false
+        return activeManifest.isOlderThan(bundledManifest.targetVersion, bundledManifest.releaseBuildId)
     }
 
     private fun hasInstalledTooling(juggRootDir: File, toolingReleaseBuildId: String): Boolean {

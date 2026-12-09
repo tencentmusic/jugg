@@ -1,5 +1,7 @@
 package com.sickworm.intellij.jugg.project.runtime
 
+import com.sickworm.intellij.jugg.ide.logic.PluginVersionComparator
+
 /**
  * Describes the complete shared runtime jar set for one embedded build.
  */
@@ -20,4 +22,13 @@ data class StandaloneHotUpdateManifest(
     val managedBy: String,
     val jarFileNames: List<String>,
     val jarSha256: Map<String, String>,
-)
+) {
+    /** Returns true when a candidate standalone build is strictly newer than this active snapshot. */
+    fun isOlderThan(candidateVersion: String, candidateBuildId: String): Boolean {
+        val versionCompare = PluginVersionComparator.compare(candidateVersion, targetVersion)
+        if (versionCompare != 0) {
+            return versionCompare > 0
+        }
+        return candidateBuildId > releaseBuildId
+    }
+}

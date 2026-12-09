@@ -425,8 +425,8 @@ class JuggHotUpdateManagerTest {
     }
 
     @Test
-    fun `external standalone manifest is not clobbered by compatible update or reinstall activation`() {
-        val rootDir = Files.createTempDirectory("jugg-standalone-external-preserved").toFile()
+    fun `external standalone manifest is upgraded by newer compatible update and reinstall activation`() {
+        val rootDir = Files.createTempDirectory("jugg-standalone-external-upgrade").toFile()
         val idea = "idea".toByteArray()
         val standalone2 = "standalone-2".toByteArray()
         val standalone3 = "standalone-3".toByteArray()
@@ -440,14 +440,16 @@ class JuggHotUpdateManagerTest {
         val manager = newManager(rootDir, server)
         seedStandaloneManifest(
             manager = manager,
-            releaseBuildId = "ext-1",
-            toolingReleaseBuildId = "ext-1",
+            targetVersion = "4.0.6-SNAPSHOT",
+            releaseBuildId = "20261208073532479-ext1",
+            toolingReleaseBuildId = "20261208073532479-ext1",
             managedBy = "external",
             jarFileNames = listOf("ext.jar"),
         )
 
         val compatibleData = updateData(false, "idea.jar", idea).copy(
-            releaseBuildId = "release-2",
+            targetVersion = "4.1.0",
+            releaseBuildId = "20261209080000000-rel2",
             releaseChannel = "stable",
             standaloneJarFileInfos = listOf(JarFileInfo("standalone-2.jar", "https://server/standalone-2.jar", standalone2.md5())),
         )
@@ -455,25 +457,80 @@ class JuggHotUpdateManagerTest {
 
         val afterCompatible = manager.resolveStandaloneLoadManifest()
         assertEquals("external", afterCompatible?.managedBy)
-        assertEquals("ext-1", afterCompatible?.releaseBuildId)
-        assertEquals("ext-1", afterCompatible?.toolingReleaseBuildId)
-        assertEquals(listOf("ext.jar"), afterCompatible?.jarFileNames)
+        assertEquals("4.1.0", afterCompatible?.targetVersion)
+        assertEquals("20261209080000000-rel2", afterCompatible?.releaseBuildId)
+        assertEquals("20261208073532479-ext1", afterCompatible?.toolingReleaseBuildId)
+        assertEquals(listOf("standalone-2.jar"), afterCompatible?.jarFileNames)
 
         val reinstallData = updateData(true, "idea.jar", idea).copy(
+            targetVersion = "4.2.0",
             jarFileInfos = emptyList(),
-            releaseBuildId = "release-3",
+            releaseBuildId = "20261210080000000-rel3",
             releaseChannel = "stable",
             standaloneJarFileInfos = listOf(JarFileInfo("standalone-3.jar", "https://server/standalone-3.jar", standalone3.md5())),
             standaloneBundleFileInfo = JarFileInfo("standalone-3.zip", "https://server/standalone-3.zip", bundle3.md5()),
         )
         manager.prepareUpdate(reinstallData)
 
-        assertFalse(manager.activateReinstallCandidate("release-3"))
+        assertTrue(manager.activateReinstallCandidate("20261210080000000-rel3"))
         val afterReinstall = manager.resolveStandaloneLoadManifest()
         assertEquals("external", afterReinstall?.managedBy)
-        assertEquals("ext-1", afterReinstall?.releaseBuildId)
-        assertEquals(listOf("ext.jar"), afterReinstall?.jarFileNames)
-        assertFalse(manager.candidatesDir.resolve("release-3").exists())
+        assertEquals("4.2.0", afterReinstall?.targetVersion)
+        assertEquals("20261210080000000-rel3", afterReinstall?.releaseBuildId)
+        assertEquals(listOf("standalone-3.jar"), afterReinstall?.jarFileNames)
+        assertFalse(manager.candidatesDir.resolve("20261210080000000-rel3").exists())
+    }
+
+    @Test
+    fun `newer active standalone manifest is not downgraded by older compatible update or reinstall activation`() {
+        val rootDir = Files.createTempDirectory("jugg-standalone-no-downgrade").toFile()
+        val idea = "idea".toByteArray()
+        val standaloneOld = "standalone-old".toByteArray()
+        val bundleOld = "bundle-old".toByteArray()
+        val server = downloadServer(mapOf(
+            "https://server/idea.jar" to idea,
+            "https://server/standalone-old.jar" to standaloneOld,
+            "https://server/standalone-old.zip" to bundleOld,
+        ))
+        val manager = newManager(rootDir, server)
+        seedStandaloneManifest(
+            manager = manager,
+            targetVersion = "4.2.0",
+            releaseBuildId = "20261210080000000-new1",
+            toolingReleaseBuildId = "20261210080000000-new1",
+            managedBy = "external",
+            jarFileNames = listOf("newer.jar"),
+        )
+
+        val olderCompatible = updateData(false, "idea.jar", idea).copy(
+            targetVersion = "4.1.0",
+            releaseBuildId = "20261209080000000-old1",
+            releaseChannel = "stable",
+            standaloneJarFileInfos = listOf(JarFileInfo("standalone-old.jar", "https://server/standalone-old.jar", standaloneOld.md5())),
+        )
+        manager.prepareUpdate(olderCompatible)
+
+        val afterCompatible = manager.resolveStandaloneLoadManifest()
+        assertEquals("4.2.0", afterCompatible?.targetVersion)
+        assertEquals("20261210080000000-new1", afterCompatible?.releaseBuildId)
+        assertEquals(listOf("newer.jar"), afterCompatible?.jarFileNames)
+
+        val olderSameVersionReinstall = updateData(true, "idea.jar", idea).copy(
+            targetVersion = "4.2.0",
+            jarFileInfos = emptyList(),
+            releaseBuildId = "20261210070000000-old2",
+            releaseChannel = "stable",
+            standaloneJarFileInfos = listOf(JarFileInfo("standalone-old.jar", "https://server/standalone-old.jar", standaloneOld.md5())),
+            standaloneBundleFileInfo = JarFileInfo("standalone-old.zip", "https://server/standalone-old.zip", bundleOld.md5()),
+        )
+        manager.prepareUpdate(olderSameVersionReinstall)
+
+        assertFalse(manager.activateReinstallCandidate("20261210070000000-old2"))
+        val afterReinstall = manager.resolveStandaloneLoadManifest()
+        assertEquals("4.2.0", afterReinstall?.targetVersion)
+        assertEquals("20261210080000000-new1", afterReinstall?.releaseBuildId)
+        assertEquals(listOf("newer.jar"), afterReinstall?.jarFileNames)
+        assertFalse(manager.candidatesDir.resolve("20261210070000000-old2").exists())
     }
 
     @Test
@@ -619,13 +676,14 @@ class JuggHotUpdateManagerTest {
         toolingReleaseBuildId: String,
         managedBy: String,
         jarFileNames: List<String>,
+        targetVersion: String = "4.0.0",
     ) {
         manager.standaloneLoadManifestFile.parentFile?.mkdirs()
         manager.standaloneLoadManifestFile.writeText(Gson().toJson(StandaloneHotUpdateManifest(
             schemaVersion = 1,
             runtimeApiVersion = 1,
             bootstrapApiVersion = 1,
-            targetVersion = "4.0.0",
+            targetVersion = targetVersion,
             releaseBuildId = releaseBuildId,
             releaseChannel = "stable",
             toolingReleaseBuildId = toolingReleaseBuildId,

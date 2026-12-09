@@ -218,7 +218,7 @@ class JuggHotUpdateManager(
             val data = readHotUpdateData() ?: return@withGlobalResourceLock false
             if (!data.isNeedReinstall || data.releaseBuildId != activePluginBuildId) return@withGlobalResourceLock false
             val current = resolveStandaloneLoadManifest()
-            if (current == null || current.managedBy == "external") {
+            if (current == null || !current.isOlderThan(data.targetVersion, activePluginBuildId)) {
                 candidatesDir.resolve(activePluginBuildId).deleteRecursively()
                 return@withGlobalResourceLock false
             }
@@ -282,8 +282,14 @@ class JuggHotUpdateManager(
     ): StandaloneHotUpdateManifest? {
         val buildId = requireNotNull(data.releaseBuildId) { "releaseBuildId is required for standalone hot update" }
         validateBuildId(buildId)
-        if (current == null || current.managedBy == "external") {
-            logger.debug("Skip standalone load manifest publish: managedBy=${current?.managedBy ?: "uninstalled"}")
+        if (current == null) {
+            logger.debug("Skip standalone load manifest publish: standalone is not installed")
+            return null
+        }
+        if (!current.isOlderThan(data.targetVersion, buildId)) {
+            logger.debug("Skip standalone load manifest publish: active runtime is not older than candidate" +
+                    " (active=${current.targetVersion}/${current.releaseBuildId}," +
+                    " candidate=${data.targetVersion}/$buildId)")
             return null
         }
         return StandaloneHotUpdateManifest(
