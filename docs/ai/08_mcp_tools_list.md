@@ -1,11 +1,11 @@
 # MCP Tool Catalog
 
-> Last verified: 2026-10-27
+> Last verified: 2026-12-09
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Discovery and Common Contract
 
-`McpToolActionRegistry.defaultActions()` registers 21 public actions. Both the IDEA Runtime and the Standalone Runtime expose all 21 registered actions (marked **Both** below). A host's `McpToolRegistry` limits both `tools/list` and dispatch to its capabilities; **the connected Runtime's `tools/list` is authoritative** for public availability and its current `inputSchema`. A source action, name constant, or CLI command alone does not make a tool callable over that Runtime's MCP endpoint. CLI availability and argument spelling are in `08_cli_tools_list.md`.
+`McpToolActionRegistry.defaultActions()` registers 22 public actions. Both the IDEA Runtime and the Standalone Runtime expose all 22 registered actions (marked **Both** below). A host's `McpToolRegistry` limits both `tools/list` and dispatch to its capabilities; **the connected Runtime's `tools/list` is authoritative** for public availability and its current `inputSchema`. A source action, name constant, or CLI command alone does not make a tool callable over that Runtime's MCP endpoint. CLI availability and argument spelling are in `08_cli_tools_list.md`.
 
 The server uses JSON-RPC 2.0 over HTTP POST at `/jugg-mcp`, on the first free port in `12320..12329`. Optional `MCP-Protocol-Version` accepts `2025-06-18` and `2025-11-25`; `initialize` advertises `2025-06-18`. `version` and `list-projects` are global tools with no arguments; `settings` is global with `action`, `key?`, text `value?`, and boolean `confirm?`. Every project-scoped tool requires an absolute `projectDir` after host path normalization. IDEA requires an initialized project; a valid project-scoped Standalone call can initialize one on demand. An unknown argument is rejected when the schema disallows additional properties; inspect `tools/list` for exact defaults, nested shapes, and bounds.
 
@@ -38,6 +38,7 @@ The table follows `McpToolActionRegistry.defaultActions()` order. “Input beyon
 | `tap` | Both | `serial?`, `action?`, coordinates with `unit`, percentages, or selectors, `duration?` | Tap, long press, or swipe; see §5 for mode rules. |
 | `status` | Both | `serial?`, `refreshChanges?`, `fullInfo?` | Current deployment and pending-file snapshot; see §3. |
 | `settings` | Both | `action=list/get/set/reset`, `key?`, text `value?`, boolean `confirm?` | Global persisted settings; guarded edits require explicit confirmation. |
+| `run-config` | Both | `action=list/get/fields/select/create/set/delete`, `target?`, `name?`, `from?`, `select?`, `config?`, `unset?`, `resetRemote?`, `fromDefaultRemote?`, `saveAsDefault?` | Project-level run configurations (build, custom APK scripts, remote compile) across IDEA and Standalone; credentials redacted in output, mutations rejected while compiling. |
 | `version` | Both | None; global | `pluginVersion`, `runtimeType`, `runtimeVersion`, and host capability list. |
 | `wait-logs` | Both | `serial?`, `marker`, `tags?`, `timeoutMs?` | Wait for marker/crash/timeout and return a bounded log window. |
 

@@ -51,7 +51,7 @@ IDEA routes a project tool only to an already initialized `JuggInitializer` mana
 
 ## 5. Host Capabilities and Project State
 
-Standalone and IDEA both expose all 21 registered public actions listed in [08_mcp_tools_list.md](08_mcp_tools_list.md), including `instrument` and `remote-command` (only Debug attach requires IDEA). Use the connected Host's `tools/list` or `version` to check availability.
+Standalone and IDEA both expose all 22 registered public actions listed in [08_mcp_tools_list.md](08_mcp_tools_list.md), including `instrument`, `run-config`, and `remote-command` (only Debug attach requires IDEA). Use the connected Host's `tools/list` or `version` to check availability.
 
 Standalone carries `clean-reinstall` from the MCP job through the project runner to the selected devices. A full build clears installed app data before APK installation. An incremental run clears data before reinstall recovery and replays the existing incremental outputs. Embedded deployment clears data before installing the rewritten APK. A first install has no app data to clear.
 

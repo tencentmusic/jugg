@@ -37,6 +37,7 @@ jugg help <subcommand>
 | 子命令 | 用途 |
 |---|---|
 | `settings` | 列出、读取、设置或重置全局设置。 |
+| `run-config` | 列出、查看、切换、新增、修改或删除项目级运行配置（含远程编译设置）。 |
 | `version` | 显示 CLI 版本和插件版本。 |
 | `compile` | 仅执行 Jugg 编译，不部署。 |
 | `deploy` | 编译并部署。 |
@@ -72,6 +73,26 @@ jugg settings reset isEnableBackupClasspath --confirm true
 list 包含 key、value 和 description。get 包含 key/value；set/reset 包含 key、previousValue、value 和 changed。需确认的修改返回 `CONFIRMATION_REQUIRED`，提示与 Android Studio 相同。阅读后，显式传入 `--confirm true` 重试；缺失或为 false 时不保存。JSON 模式下失败退出码非零。模板密码和环境变量值在输出中脱敏，脱敏占位符不能保存。
 
 修改 Backup classpath 会在各项目下一次操作前使旧基线失效。显式修改设备兼容设置会安排重新安装。配置含义与存储位置见[配置参考](./configuration.md)。
+
+## 项目运行配置
+
+```bash
+jugg run-config
+jugg run-config list
+jugg run-config get [--target <name|uuid>]
+jugg run-config fields
+jugg run-config select <name|uuid>
+jugg run-config create "app remote" --from "app debug" --select --set isRemoteCompile=true --set remoteSshIp=10.0.0.1 --set remoteSshPort=22 --set remoteSshUser=dev
+jugg run-config set isRemoteCompile false
+jugg run-config set --set isRemoteCompile=true --set remoteSshIp=10.0.0.1 --set remoteSshPort=22 --set remoteSshUser=dev --password-env JUGG_REMOTE_PWD
+jugg run-config set --unset remoteSyncExcludePatterns
+jugg run-config set --reset-remote
+jugg run-config delete "app remote"
+```
+
+`jugg run-config` 无参数时等价于 `list`，用于在 Android Studio 与 standalone 运行时中管理项目级运行配置（构建命令、输出 APK 规则、androidTest 开关、自定义 APK 安装/签名脚本以及远程编译配置）。执行 `jugg run-config fields` 可查看全部 camelCase 字段名、类型、默认值与敏感标记。修改无需 `--confirm true`；拒绝 `--serial` 和 `--if-compiling`；编译运行期间拒绝写入/切换/删除。`delete` 禁止删除最后 1 份配置，删除当前生效配置时会自动切换到剩余首个配置。
+
+为避免 SSH 密码落入 shell 历史或 Agent 对话上下文，CLI 会在 `set <key> <value>`、`--set` 和 `--json` 中拒绝明文 `remoteSshPassword`。建议留空以自动使用 `~/.ssh` 密钥，或通过 `--ssh-key <path>` 指定私钥路径；确需密码认证时，请在本地终端使用 `--password-env <ENV_VAR>`、`--password-stdin`、`--password-prompt`（仅 TTY）或 `--file <local-json>`（兼容 Android Studio 的 `Copy config` JSON 格式）。输出始终将 `remoteSshPassword` 和 `environmentVariables` 脱敏为 `<redacted>`，且拒绝将 `<redacted>` 写回。
 
 ## 多设备行为
 

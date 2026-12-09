@@ -40,11 +40,12 @@ Compilation tools may return `isFinal=false` and a `jobId`. In that case, contin
 
 ## Public tools
 
-Both Android Studio and Standalone support all 21 public tools in this table, including `instrument` and `remote-command` (only Debug attach requires Android Studio). Use `tools/list` to check the tools available in the runtime you are connected to.
+Both Android Studio and Standalone support all 22 public tools in this table, including `instrument`, `run-config`, and `remote-command` (only Debug attach requires Android Studio). Use `tools/list` to check the tools available in the runtime you are connected to.
 
 | Tool | Main parameters | Purpose |
 |---|---|---|
 | `settings` | `action`, `key?`, text `value?`, boolean `confirm?` | Global typed settings; guarded edits require explicit confirmation. |
+| `run-config` | `projectDir`, `action`, `target?`, `name?`, `from?`, `select?`, `config?`, `unset?`, `resetRemote?`, `fromDefaultRemote?`, `saveAsDefault?` | Lists, inspects, selects, creates, updates, or deletes project-level run configurations (including remote compile) with redacted credentials. |
 | `version` | None | Returns the Jugg plugin version. |
 | `list-projects` | None | Lists projects initialized in the current IDE. |
 | `restart` | `projectDir`, `waitAppReadyAfterSuccess` | Restarts the target app; when no launch or HOME Activity exists it only runs `am force-stop`. |

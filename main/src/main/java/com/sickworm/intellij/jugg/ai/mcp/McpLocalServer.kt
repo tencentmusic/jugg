@@ -39,6 +39,7 @@ object McpLocalServer {
     private const val HEADER_MCP_PROTOCOL_VERSION = "MCP-Protocol-Version"
 
     private val SUPPORTED_PROTOCOL_VERSIONS = setOf("2025-06-18", "2025-11-25")
+    private val LOG_SENSITIVE_KEYS = setOf("password", "token", "secret", "credential", "environmentvariables")
     private val IPV4_LOOPBACK: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
     private val IPV6_LOOPBACK: InetAddress = InetAddress.getByAddress(
         byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
@@ -358,14 +359,7 @@ object McpLocalServer {
                 }
 
                 val jsonObject = jsonElement.asJsonObject
-                val paramsForLog = jsonObject["params"]?.takeIf { it.isJsonObject }?.asJsonObject
-                if (paramsForLog?.get("name")?.asString == "settings") {
-                    val logged = jsonObject.deepCopy()
-                    logged.getAsJsonObject("params")["arguments"]?.takeIf { it.isJsonObject }?.asJsonObject?.remove("value")
-                    logger.debug("[MCP][IN ] $logged")
-                } else {
-                    logger.debug("[MCP][IN ] $requestBody")
-                }
+                logger.debug("[MCP][IN ] ${redactRequestForLog(jsonObject, requestBody)}")
 
 
                 if (!jsonObject.has("method")) {
@@ -539,6 +533,40 @@ object McpLocalServer {
             }
             val port = portStr.toIntOrNull() ?: return false
             return port in 1..65535
+        }
+    }
+
+    internal fun redactRequestForLog(jsonObject: JsonObject, rawBody: String): String {
+        val paramsForLog = jsonObject["params"]?.takeIf { it.isJsonObject }?.asJsonObject
+        val toolName = paramsForLog?.get("name")?.takeIf { it.isJsonPrimitive }?.asString
+        return when (toolName) {
+            McpToolActionRegistry.ToolNames.SETTINGS -> {
+                val logged = jsonObject.deepCopy()
+                logged.getAsJsonObject("params")["arguments"]
+                    ?.takeIf { it.isJsonObject }
+                    ?.asJsonObject
+                    ?.remove("value")
+                logged.toString()
+            }
+            McpToolActionRegistry.ToolNames.RUN_CONFIG -> {
+                val logged = jsonObject.deepCopy()
+                val configObj = logged.getAsJsonObject("params")["arguments"]
+                    ?.takeIf { it.isJsonObject }
+                    ?.asJsonObject
+                    ?.get("config")
+                    ?.takeIf { it.isJsonObject }
+                    ?.asJsonObject
+                if (configObj != null) {
+                    for (key in configObj.keySet().toList()) {
+                        val normalized = key.lowercase(Locale.ROOT).replace("_", "").replace("-", "")
+                        if (LOG_SENSITIVE_KEYS.any(normalized::contains)) {
+                            configObj.addProperty(key, "[REDACTED]")
+                        }
+                    }
+                }
+                logged.toString()
+            }
+            else -> rawBody
         }
     }
 }

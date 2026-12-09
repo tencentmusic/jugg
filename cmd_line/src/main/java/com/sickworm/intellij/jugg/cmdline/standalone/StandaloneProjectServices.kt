@@ -200,6 +200,10 @@ internal class StandaloneProjectServices(
         StandaloneProjectInitializer(pathManager, compileEnvironmentSource, logger).initialize()
     }
 
+    internal fun currentProjectInfoOrNull() = runCatching {
+        compileContextManager.getProjectInfo()
+    }.getOrNull()
+
     fun <T> runProjectWriteLocked(jobName: String, action: () -> T): T {
         activity.beginProjectWrite()
         return try {

@@ -50,6 +50,28 @@ Settings are persisted globally in `~/.jugg/settings.json` and shared by IDEA/st
 
 Guarded edits return `CONFIRMATION_REQUIRED` and the full IDE prompt until explicit `--confirm true` is supplied. Confirm only after reviewing that prompt. CLI never opens a remote dialog. Backup classpath changes invalidate each project's old baseline before its next operation; explicit device compatibility changes schedule reinstall. JSON errors still print structured output and exit nonzero.
 
+### Project run configurations (`jugg run-config`)
+
+```bash
+jugg run-config
+jugg run-config list
+jugg run-config get [--target <name|uuid>]
+jugg run-config fields
+jugg run-config select <name|uuid>
+jugg run-config create <name> [--from <name|uuid>] [--select] [--set key=value]... [--json <json>] [--file <path|->] [--save-as-default]
+jugg run-config set <key> <value> [--target <name|uuid>] [--save-as-default]
+jugg run-config set [--target <name|uuid>] [--set key=value]... [--unset <key>]... [--json <json>] [--file <path|->] [--reset-remote] [--from-default-remote] [--save-as-default]
+jugg run-config delete <name|uuid>
+```
+
+`jugg run-config` defaults to `list`. It manages project-level run configurations (build command, output APK pattern, androidTest toggle, custom APK install/sign scripts, and all remote compilation settings) across both IDEA and standalone runtimes. Use `jugg run-config fields` to discover exact camelCase keys, types, defaults, and sensitive markers; typed parsing and validation happen in Kotlin. No `--confirm true` is required; `--serial` and `--if-compiling` are rejected. Mutations are blocked while compilation is active. Enabling `isRemoteCompile=true` validates required SSH/sync/IFT fields (defaulting `syncMode` to `rsync_simple` when enabling for the first time without an explicit mode); staging remote fields while `isRemoteCompile=false` is allowed. `delete` refuses to delete the last remaining configuration and switches current to the first remaining configuration when deleting the active one.
+
+**Remote SSH credential safety (mandatory for agents):**
+- **Never** ask the user to paste a plaintext SSH password into chat, and **never** pass a plaintext `remoteSshPassword` in CLI arguments (the CLI rejects plaintext `remoteSshPassword` in `set <key> <value>`, `--set`, and `--json`).
+- Prefer passwordless SSH keys: leave `remoteSshPassword` empty (auto-scans `~/.ssh`), or set a key path with `--ssh-key <path>`.
+- When password authentication is required, configure all non-sensitive fields first, then instruct the user to run the credential command locally in their own terminal using `--password-prompt` (interactive TTY) or `--password-env <ENV_VAR>` (after exporting the variable locally). `--password-stdin` and `--file <local-json>` (including IDEA's `Copy config` JSON format) are also supported for local scripts.
+- Output always redacts `remoteSshPassword` and `environmentVariables` to `<redacted>` and rejects writing `<redacted>` back.
+
 Option flags accept both kebab-case (`--resource-id`) and camelCase (`--resourceId`).
 
 Print local help without connecting to MCP:

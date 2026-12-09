@@ -37,6 +37,7 @@ Camel-case global options such as `--projectDir` and `--ifCompiling` are normali
 | Subcommand | Purpose |
 |---|---|
 | `settings` | Lists, reads, sets, or resets global settings. |
+| `run-config` | Lists, inspects, selects, creates, updates, or deletes project run configurations (including remote compile). |
 | `version` | Displays the CLI version and plugin version. |
 | `compile` | Runs Jugg compilation without deployment. |
 | `deploy` | Compiles and deploys. |
@@ -72,6 +73,26 @@ Settings are global and persist in `~/.jugg/settings.json`, shared by Android St
 List includes key, value, and description. Get includes key/value; set/reset include key, previousValue, value, and changed. Guarded changes return `CONFIRMATION_REQUIRED` with the same prompt as Android Studio. Review it, then retry with explicit `--confirm true`; missing or false confirmation saves nothing. JSON failures exit nonzero. Template passwords and environment values are redacted in output, and redacted placeholders cannot be saved.
 
 Changing Backup classpath invalidates each project's old baseline before its next operation. Explicit device compatibility changes schedule reinstall. See [Configuration](./configuration.md) for storage and settings meanings.
+
+## Project run configurations
+
+```bash
+jugg run-config
+jugg run-config list
+jugg run-config get [--target <name|uuid>]
+jugg run-config fields
+jugg run-config select <name|uuid>
+jugg run-config create "app remote" --from "app debug" --select --set isRemoteCompile=true --set remoteSshIp=10.0.0.1 --set remoteSshPort=22 --set remoteSshUser=dev
+jugg run-config set isRemoteCompile false
+jugg run-config set --set isRemoteCompile=true --set remoteSshIp=10.0.0.1 --set remoteSshPort=22 --set remoteSshUser=dev --password-env JUGG_REMOTE_PWD
+jugg run-config set --unset remoteSyncExcludePatterns
+jugg run-config set --reset-remote
+jugg run-config delete "app remote"
+```
+
+`jugg run-config` defaults to `list`. It manages project-level run configurations (build command, output APK pattern, androidTest toggle, custom APK install/sign scripts, and remote compilation settings) on both Android Studio and standalone runtimes. Use `jugg run-config fields` to inspect exact camelCase keys, types, defaults, and sensitive markers. No `--confirm true` is required; `--serial` and `--if-compiling` are rejected. Mutations are rejected while compilation is running. `delete` refuses to remove the last remaining configuration and switches current to the first remaining configuration when deleting the active one.
+
+To keep SSH credentials out of shell history and agent transcripts, the CLI rejects plaintext `remoteSshPassword` in `set <key> <value>`, `--set`, and `--json`. Leave `remoteSshPassword` empty to use `~/.ssh` keys, pass a key path via `--ssh-key <path>`, or provide a password locally via `--password-env <ENV_VAR>`, `--password-stdin`, `--password-prompt` (TTY only), or `--file <local-json>` (which also accepts Android Studio's `Copy config` JSON format). Output redacts `remoteSshPassword` and `environmentVariables` to `<redacted>` and rejects writing `<redacted>` back.
 
 ## Multiple-device behavior
 

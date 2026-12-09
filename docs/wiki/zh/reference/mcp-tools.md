@@ -40,11 +40,12 @@ tags:
 
 ## 公开工具
 
-Android Studio 和 Standalone 均支持下表中的全部 21 个公开工具，包括 `instrument` 和 `remote-command`（仅 Debug attach 需要 Android Studio）。使用 `tools/list` 查看当前连接的运行时提供哪些工具。
+Android Studio 和 Standalone 均支持下表中的全部 22 个公开工具，包括 `instrument`、`run-config` 和 `remote-command`（仅 Debug attach 需要 Android Studio）。使用 `tools/list` 查看当前连接的运行时提供哪些工具。
 
 | Tool | 主要参数 | 用途 |
 |---|---|---|
 | `settings` | `action`、`key?`、文本 `value?`、布尔 `confirm?` | 全局类型化设置；受保护修改必须显式确认。 |
+| `run-config` | `projectDir`、`action`、`target?`、`name?`、`from?`、`select?`、`config?`、`unset?`、`resetRemote?`、`fromDefaultRemote?`、`saveAsDefault?` | 列出、查看、切换、新增、修改或删除项目级运行配置（含远程编译设置），并对凭证脱敏。 |
 | `version` | 无 | 返回 Jugg 插件版本。 |
 | `list-projects` | 无 | 列出当前 IDE 已初始化项目。 |
 | `restart` | `projectDir`、`waitAppReadyAfterSuccess` | 重启目标 App；没有 launch/HOME Activity 时只执行 `am force-stop`。 |

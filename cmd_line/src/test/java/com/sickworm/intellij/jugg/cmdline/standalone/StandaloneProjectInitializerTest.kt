@@ -2,6 +2,11 @@ package com.sickworm.intellij.jugg.cmdline.standalone
 
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.cmdline.SettingsFileRule
+import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpc
+import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcRequest
+import com.sickworm.intellij.jugg.ai.mcp.McpToolCallResult
+import com.sickworm.intellij.jugg.ide.bean.JuggSettings
+import com.sickworm.intellij.jugg.ide.bean.SyncMode
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
@@ -9,6 +14,8 @@ import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
 import com.sickworm.intellij.jugg.project.info.Variant
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
+import com.sickworm.intellij.jugg.server.protocols.RunConfigurationTemplate
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -60,6 +67,125 @@ class StandaloneProjectInitializerTest {
         assertEquals("freeDebug", configuration?.variant)
         assertEquals("./gradlew :app:assembleFreeDebug", configuration?.compileCommand)
         assertEquals("app/build/outputs/apk/free/debug/*.apk", configuration?.outputApkName)
+    }
+
+    @Test
+    fun `initialize inherits global defaultCompileSettings remote template`() {
+        val projectDir = temporaryFolder.newFolder("default-remote-init")
+        val pathManager = JuggPathManager(projectDir)
+        JuggSettings.defaultCompileSettings = RunConfigurationTemplate.default.copy(
+            isRemoteCompile = true,
+            syncMode = SyncMode.RSYNC_SIMPLE.modeName,
+            remoteSshIp = "10.10.10.10",
+            remoteSshPort = 2222,
+            remoteSshUser = "builder",
+            remoteSshPassword = "secret",
+        )
+        val fixtureJson = writeFlavoredProjectInfoFixture(projectDir, variant = "debug")
+        pathManager.gradleProjectInfoFile.parentFile.mkdirs()
+        fixtureJson.copyTo(pathManager.gradleProjectInfoFile, overwrite = true)
+
+        val result = StandaloneProjectInitializer(
+            pathManager,
+            StandaloneCompileEnvironmentSource(projectDir),
+            logger,
+        ).initialize()
+
+        assertTrue(result.isSuccess)
+        val configuration = CliRunConfigurationStore(pathManager).loadCurrent()!!
+        assertTrue(configuration.isRemoteCompile)
+        assertEquals("10.10.10.10", configuration.remoteSshIp)
+        assertEquals(2222, configuration.remoteSshPort)
+        assertEquals("builder", configuration.remoteSshUser)
+        assertEquals("secret", configuration.remoteSshPassword)
+    }
+
+    @Test
+    fun `standalone run-config MCP updates executionType and supports create select delete`() {
+        val projectDir = temporaryFolder.newFolder("standalone-run-config-mcp").canonicalFile
+        val pathManager = JuggPathManager(projectDir)
+        val fixtureJson = writeFlavoredProjectInfoFixture(projectDir, variant = "debug")
+        pathManager.gradleProjectInfoFile.parentFile.mkdirs()
+        fixtureJson.copyTo(pathManager.gradleProjectInfoFile, overwrite = true)
+
+        val registry = StandaloneProjectRegistry(RuntimeInfo("standalone", "test", "java-11", "test"))
+        try {
+            val listResp = callMcp(registry, "run-config", mapOf("projectDir" to projectDir.path, "action" to "list"))
+            assertEquals("OK", listResp["status"])
+            @Suppress("UNCHECKED_CAST")
+            val listData = listResp["data"] as Map<String, Any?>
+            val initialId = listData["currentId"] as String
+
+            val setResp = callMcp(
+                registry,
+                "run-config",
+                mapOf(
+                    "projectDir" to projectDir.path,
+                    "action" to "set",
+                    "config" to mapOf(
+                        "isRemoteCompile" to true,
+                        "remoteSshIp" to "10.2.3.4",
+                        "remoteSshPort" to 22,
+                        "remoteSshUser" to "dev",
+                        "remoteSshPassword" to "pw123",
+                    ),
+                ),
+            )
+            assertEquals("OK", setResp["status"])
+            @Suppress("UNCHECKED_CAST")
+            val setConfig = (setResp["data"] as Map<String, Any?>)["config"] as Map<String, Any?>
+            assertEquals("<redacted>", setConfig["remoteSshPassword"])
+
+            val statusResp = callMcp(registry, "status", mapOf("projectDir" to projectDir.path))
+            assertEquals("OK", statusResp["status"])
+            @Suppress("UNCHECKED_CAST")
+            val statusData = statusResp["data"] as Map<String, Any?>
+            assertEquals("remote", statusData["executionType"])
+
+            val createResp = callMcp(
+                registry,
+                "run-config",
+                mapOf(
+                    "projectDir" to projectDir.path,
+                    "action" to "create",
+                    "name" to "app local",
+                    "from" to initialId,
+                    "select" to true,
+                    "config" to mapOf("isRemoteCompile" to false),
+                ),
+            )
+            assertEquals("OK", createResp["status"])
+            val statusAfterSelect = callMcp(registry, "status", mapOf("projectDir" to projectDir.path))
+            @Suppress("UNCHECKED_CAST")
+            assertEquals("local", (statusAfterSelect["data"] as Map<String, Any?>)["executionType"])
+
+            val deleteResp = callMcp(
+                registry,
+                "run-config",
+                mapOf("projectDir" to projectDir.path, "action" to "delete", "target" to "app local"),
+            )
+            assertEquals("OK", deleteResp["status"])
+            @Suppress("UNCHECKED_CAST")
+            assertEquals(initialId, (deleteResp["data"] as Map<String, Any?>)["newCurrentId"])
+        } finally {
+            registry.close()
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun callMcp(
+        registry: StandaloneProjectRegistry,
+        toolName: String,
+        arguments: Map<String, Any?>,
+    ): Map<String, Any?> {
+        val response = registry.invokeMcp(
+            McpJsonRpcRequest(
+                method = McpJsonRpc.Method.ToolsCall,
+                id = 1,
+                params = mapOf("name" to toolName, "arguments" to arguments),
+            ),
+        )
+        return (response.result as McpToolCallResult).structuredContent
     }
 
     @Test

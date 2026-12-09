@@ -7,6 +7,7 @@ import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
+import com.sickworm.intellij.jugg.project.runtime.IRunConfigManager
 
 /**
  * IMcpRuntime exposes project/runtime services required by MCP tool actions.
@@ -27,6 +28,9 @@ interface IMcpRuntime {
      * can proceed.
      */
     val incrementalCompileFallbackChecker: IIncrementalCompileFallbackChecker?
+
+    /** Project-scoped run configuration manager for CLI/MCP CRUD and selection operations. */
+    val runConfigManager: IRunConfigManager? get() = null
 
     /**
      * Refreshes file-change state before status snapshots are read.

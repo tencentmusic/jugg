@@ -9,6 +9,7 @@ import com.sickworm.intellij.jugg.ide.bean.SyncMode
 import com.sickworm.intellij.jugg.ide.bean.parseRemoteSyncExcludePatterns
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
+import com.sickworm.intellij.jugg.server.protocols.RunConfigurationTemplate
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -372,6 +373,13 @@ class CliRunConfigurationStore(
     }
 
     @Synchronized
+    fun delete(id: String): Boolean {
+        UUID.fromString(id)
+        val file = File(pathManager.runConfigurationsDir, "$id.json")
+        return file.isFile && file.delete()
+    }
+
+    @Synchronized
     fun select(configId: String) {
         writeAtomically(pathManager.currentRunConfigurationFile, serializer.serializePointer(configId))
     }
@@ -447,5 +455,53 @@ fun CliRunConfiguration.toCompileOptions(pathManager: JuggPathManager): JuggGrad
         customApkInstallScript = customApkInstallScript,
         enableCustomApkSignScript = enableCustomApkSignScript,
         customApkSignScript = customApkSignScript,
+    )
+}
+
+/** Applies remote compilation fields from a shared [RunConfigurationTemplate] without altering build identity. */
+fun CliRunConfiguration.withRemoteTemplate(template: RunConfigurationTemplate): CliRunConfiguration {
+    return copy(
+        isRemoteCompile = template.isRemoteCompile,
+        isSyncAllProjects = template.isSyncAllProjects,
+        remoteSshUser = template.remoteSshUser.orEmpty(),
+        remoteSshPassword = template.remoteSshPassword.orEmpty(),
+        remoteSshIp = template.remoteSshIp.orEmpty(),
+        remoteSshPort = template.remoteSshPort,
+        localToRemoteIftConfigName = template.localToRemoteIftConfigName.orEmpty(),
+        localToRemoteSyncPath = template.localToRemoteSyncPath.orEmpty(),
+        remoteSyncPath = template.remoteSyncPath.orEmpty(),
+        remoteToLocalIftConfigName = template.remoteToLocalIftConfigName.orEmpty(),
+        remoteToLocalSyncPath = template.remoteToLocalSyncPath.orEmpty(),
+        httpProxyIp = template.httpProxyIp.orEmpty(),
+        httpProxyPort = template.httpProxyPort,
+        syncMode = template.syncMode?.takeIf { it.isNotEmpty() } ?: SyncMode.RSYNC_SIMPLE.modeName,
+        environmentVariables = template.environmentVariables.orEmpty(),
+        remoteSyncExcludePatterns = template.remoteSyncExcludePatterns.orEmpty()
+            .takeIf { template.isRemoteSyncExcludePatternsCustomized }
+            .orEmpty(),
+        isRemoteSyncExcludePatternsCustomized = template.isRemoteSyncExcludePatternsCustomized,
+    )
+}
+
+/** Extracts remote compilation fields into a shared [RunConfigurationTemplate]. */
+fun CliRunConfiguration.toRemoteTemplate(): RunConfigurationTemplate {
+    return RunConfigurationTemplate.default.copy(
+        isRemoteCompile = isRemoteCompile,
+        isSyncAllProjects = isSyncAllProjects,
+        remoteSshUser = remoteSshUser,
+        remoteSshIp = remoteSshIp,
+        remoteSshPassword = remoteSshPassword,
+        remoteSshPort = remoteSshPort,
+        localToRemoteIftConfigName = localToRemoteIftConfigName,
+        localToRemoteSyncPath = localToRemoteSyncPath,
+        remoteSyncPath = remoteSyncPath,
+        remoteToLocalIftConfigName = remoteToLocalIftConfigName,
+        remoteToLocalSyncPath = remoteToLocalSyncPath,
+        httpProxyIp = httpProxyIp,
+        httpProxyPort = httpProxyPort,
+        syncMode = syncMode.ifEmpty { SyncMode.RSYNC_SIMPLE.modeName },
+        environmentVariables = environmentVariables,
+        remoteSyncExcludePatterns = remoteSyncExcludePatterns.takeIf { isRemoteSyncExcludePatternsCustomized },
+        isRemoteSyncExcludePatternsCustomized = isRemoteSyncExcludePatternsCustomized,
     )
 }

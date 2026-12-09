@@ -12,6 +12,7 @@ import com.sickworm.intellij.jugg.ai.mcp.actions.ListProjectsMcpToolAction
 import com.sickworm.intellij.jugg.ai.mcp.actions.McpToolActionRegistry
 import com.sickworm.intellij.jugg.project.change.GitFileChangesDetector
 import java.io.File
+import com.sickworm.intellij.jugg.project.runtime.IRunConfigManager
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
@@ -28,6 +29,7 @@ class IdeaMcpRuntime(
     private val gitFileChangesDetector: GitFileChangesDetector,
     private val taskRunnerManager: TaskRunnerManager,
     private val recoverAfterRuntimeOwnerChange: () -> Boolean,
+    override val runConfigManager: IRunConfigManager? = null,
 ) : IMcpRuntime {
 
     override val compileLatestLogPath: String = File(JuggPathManager(File(projectDir)).logDir, "compile_latest.log").absolutePath

@@ -164,7 +164,7 @@ class StandaloneRuntimeTest {
         assertEquals("standalone", version.data()["runtimeType"])
         assertEquals("4.0", version.data()["runtimeVersion"])
         val expectedCapabilities = listOf(
-            "version", "settings", "list-projects", "compile", "deploy", "instrument", "gradle-build",
+            "version", "settings", "run-config", "list-projects", "compile", "deploy", "instrument", "gradle-build",
             "get-compile-status", "remote-command", "status",
             "restart", "report-prepare", "report-upload", "devices", "tap", "layout-dump", "view-locate",
             "view-inspect", "activity-stack", "wait-logs", "clean-reinstall",

@@ -1,7 +1,7 @@
 ---
 name: jugg-android-dev-loop
-version: 1.0.56
-date: 2026-12-08
+version: 1.0.57
+date: 2026-12-09
 description: >-
   Use when editing source files (Java/Kotlin/XML/layout/AndroidManifest/Gradle)
   in an Android project, building/deploying/verifying an Android app, or
@@ -41,7 +41,7 @@ Collect mandatory variables before any action. For install-only requests, skip J
 | `hasAutoRunEntry` | `true` only when the user has **explicitly declared** the entry's fully-qualified method (e.g. `com.myapp.Test.run`) in the prompt or current context. See **§ Auto-Run Entry**. | Default `false`. Never infer from code search. |
 | `enabledAndroidTest` | Project status context. Reuse existing credible context first, e.g. a hook block's `Jugg status` plain key-value output. If absent, run `python3 {SKILL_DIR}/scripts/jugg.py --console=json status` and read `data.enabledAndroidTest`. | Default unknown. Do not assume. |
 
-The CLI resolves the Runtime that owns `projectDir` across IDEA and standalone MCP ports. Automatic selection prefers an IDEA Runtime that owns the project; only when no matching IDEA Runtime exists does it select an owning standalone Runtime or reuse a running standalone daemon. Use `--runtime idea|standalone` to override automatic selection. A command keeps its selected Runtime for its full lifetime, including compile status polling, and does not migrate when ownership changes. If no Runtime owns the project, the CLI automatically registers it in the reused standalone daemon on the first valid request; only the absence of any standalone daemon starts a new process, with launch attempts serialized globally. Standalone build commands create the current build profile on demand before compiling. Global `--serial` overrides IDEA selection or standalone `ANDROID_SERIAL` for one device-related request. Without it, compile/status/device listing do not require one device, deploy/test commands target all selected devices, restart restarts all selected devices, and single-device operations return `MULTIPLE_DEVICE`. Reports accept but ignore `--serial` and collect all target-device logs. Standalone supports all 21 public MCP tools and CLI commands, including build, deploy, clean reinstall, `instrument`, `remote-command`, UI interaction and inspection, Activity stack, and log waiting. Check the connected Runtime's capabilities through `jugg version`. Only Debug attach requires IDEA. The local `stop` command stops all standalone projects without connecting to or starting a Runtime.
+The CLI resolves the Runtime that owns `projectDir` across IDEA and standalone MCP ports. Automatic selection prefers an IDEA Runtime that owns the project; only when no matching IDEA Runtime exists does it select an owning standalone Runtime or reuse a running standalone daemon. Use `--runtime idea|standalone` to override automatic selection. A command keeps its selected Runtime for its full lifetime, including compile status polling, and does not migrate when ownership changes. If no Runtime owns the project, the CLI automatically registers it in the reused standalone daemon on the first valid request; only the absence of any standalone daemon starts a new process, with launch attempts serialized globally. Standalone build commands create the current build profile on demand before compiling. Global `--serial` overrides IDEA selection or standalone `ANDROID_SERIAL` for one device-related request. Without it, compile/status/device listing do not require one device, deploy/test commands target all selected devices, restart restarts all selected devices, and single-device operations return `MULTIPLE_DEVICE`. Reports accept but ignore `--serial` and collect all target-device logs. Standalone supports all 22 public MCP tools and CLI commands, including build, deploy, clean reinstall, `instrument`, `run-config`, `remote-command`, UI interaction and inspection, Activity stack, and log waiting. Check the connected Runtime's capabilities through `jugg version`. Only Debug attach requires IDEA. The local `stop` command stops all standalone projects without connecting to or starting a Runtime.
 
 ---
 
@@ -133,6 +133,7 @@ python3 {SKILL_DIR}/scripts/jugg.py status --refresh-changes false  # skip chang
 python3 {SKILL_DIR}/scripts/jugg.py status --full-info true  # return full status information and all file paths
 python3 {SKILL_DIR}/scripts/jugg.py version              # show CLI, plugin/runtime version, and host capabilities
 python3 {SKILL_DIR}/scripts/jugg.py settings [list|get|set|reset]  # inspect or update global ~/.jugg/settings.json
+python3 {SKILL_DIR}/scripts/jugg.py run-config [list|get|fields|select|create|set|delete]  # manage project run configs & remote compile (never ask for plaintext SSH passwords in chat)
 python3 {SKILL_DIR}/scripts/jugg.py activity-stack       # show current Activity stack
 python3 {SKILL_DIR}/scripts/jugg.py devices              # list connected devices
 python3 {SKILL_DIR}/scripts/jugg.py report               # prepare and show the exact diagnostics archive, then upload only after explicit confirmation

@@ -36,6 +36,7 @@ class McpToolActionRegistry(
         const val GET_STATUS = "status"
         const val VERSION = "version"
         const val SETTINGS = "settings"
+        const val RUN_CONFIG = "run-config"
         const val WAIT_LOGS = "wait-logs"
     }
 
@@ -88,6 +89,7 @@ class McpToolActionRegistry(
                 GetStatusMcpToolAction(),
                 VersionMcpToolAction(),
                 SettingsMcpToolAction(),
+                RunConfigMcpToolAction(),
                 WaitLogsMcpToolAction(),
             )
         }

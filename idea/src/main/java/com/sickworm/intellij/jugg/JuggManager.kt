@@ -83,6 +83,7 @@ import com.sickworm.intellij.jugg.project.info.ProjectInfoReader
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
 import com.sickworm.intellij.jugg.project.runtime.IdeaCliRunConfigurationManager
+import com.sickworm.intellij.jugg.project.runtime.IdeaRunConfigManager
 import com.sickworm.intellij.jugg.project.runtime.ProjectCustomConfigManager
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
@@ -189,11 +190,6 @@ class JuggManager @TestOnly constructor(
     private val forceGradleCompileHelper: ForceGradleCompileHelper = IdeaForceGradleCompileHelper(project, juggConfigurationRunner,
         deployFileManager, taskRunnerManager,
         compileContextManager, logger, controlPanelController, pathManager, deployHistoryManager)
-    private val mcpInvoker: McpToolInvoker = McpToolInvoker(pathManager.projectDir.absolutePath,
-        IdeaMcpRuntime(logger.getInstance("McpRuntime"), pathManager.projectDir.absolutePath, deployTargetManager, deployStateManager, forceGradleCompileHelper, juggConfigurationRunner, deployFileManager, juggCompilerHelper, gitFileChangesDetector, taskRunnerManager, ::recoverAfterRuntimeOwnerChange),
-        eventModel = controlPanelController.model,
-    )
-    private val copyGeneratedSourceHelper = CopyGeneratedSourceHelper(taskRunnerManager, logger)
     private val cliRunConfigurationStore = CliRunConfigurationStore(pathManager)
     private val ideaCliRunConfigurationManager = IdeaCliRunConfigurationManager(
         runManager,
@@ -201,6 +197,18 @@ class JuggManager @TestOnly constructor(
         cliRunConfigurationStore,
         logger.getInstance("IdeaCliRunConfigurationManager"),
     )
+    private val ideaRunConfigManager = IdeaRunConfigManager(
+        runManager,
+        compileContextManager,
+        deployHistoryManager,
+        cliRunConfigurationStore,
+        logger.getInstance("IdeaRunConfigManager"),
+    )
+    private val mcpInvoker: McpToolInvoker = McpToolInvoker(pathManager.projectDir.absolutePath,
+        IdeaMcpRuntime(logger.getInstance("McpRuntime"), pathManager.projectDir.absolutePath, deployTargetManager, deployStateManager, forceGradleCompileHelper, juggConfigurationRunner, deployFileManager, juggCompilerHelper, gitFileChangesDetector, taskRunnerManager, ::recoverAfterRuntimeOwnerChange, ideaRunConfigManager),
+        eventModel = controlPanelController.model,
+    )
+    private val copyGeneratedSourceHelper = CopyGeneratedSourceHelper(taskRunnerManager, logger)
     constructor(
         project2: Project,
         pathManager: JuggPathManager,

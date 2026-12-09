@@ -164,6 +164,7 @@ class StandaloneProjectRegistry(
         val standaloneCapabilities = listOf(
             McpToolActionRegistry.ToolNames.VERSION,
             McpToolActionRegistry.ToolNames.SETTINGS,
+            McpToolActionRegistry.ToolNames.RUN_CONFIG,
             McpToolActionRegistry.ToolNames.LIST_PROJECTS,
             McpToolActionRegistry.ToolNames.COMPILE,
             McpToolActionRegistry.ToolNames.DEPLOY,

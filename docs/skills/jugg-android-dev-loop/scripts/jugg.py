@@ -70,6 +70,7 @@ COMMANDS = {
     "wait-logs":       ("cmd_wait_logs",       "cmd_wait_logs"),
     "activity-stack":  ("cmd_activity_stack",  "cmd_activity_stack"),
     "settings":        ("cmd_settings",        "cmd_settings"),
+    "run-config":      ("cmd_run_config",      "cmd_run_config"),
     "install-skills":  ("cmd_install_skills",  "cmd_install_skills"),
     "version":         ("cmd_version",         "cmd_version"),
     "stop":            ("cmd_stop",            "cmd_stop"),
@@ -112,6 +113,7 @@ COMMAND_GROUPS = (
         "Setup & Utilities",
         (
             "settings",
+            "run-config",
             "install-skills",
             "version",
             "stop",
@@ -287,7 +289,7 @@ def main() -> None:
         print(format_command_help(COMMAND_HELP[subcmd]), file=sys.stderr, end="")
         sys.exit(0)
 
-    if subcmd in ("settings", "install-skills") and has_project_only_flag:
+    if subcmd in ("settings", "run-config", "install-skills") and has_project_only_flag:
         print(f"jugg: {subcmd} does not accept --serial or --if-compiling", file=sys.stderr)
         sys.exit(2)
 

@@ -7,11 +7,13 @@ import com.sickworm.intellij.jugg.gradle.compile.CmdExecutor
 import com.sickworm.intellij.jugg.gradle.compile.CompileProjectCommand
 import com.sickworm.intellij.jugg.gradle.compile.GradleScriptWriter
 import com.sickworm.intellij.jugg.gradle.compile.GradleWrapperRepairer
+import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.project.info.GradleProjectModelSource
 import com.sickworm.intellij.jugg.project.info.ProjectModelLoadReason
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationGenerator
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.withRemoteTemplate
 
 /** Creates the first standalone profile and bootstraps Gradle project information when absent. */
 class StandaloneProjectInitializer(
@@ -37,6 +39,7 @@ class StandaloneProjectInitializer(
             )
         return runCatching {
             val configuration = CliRunConfigurationGenerator.generate(projectInfo)
+                .withRemoteTemplate(JuggSettings.defaultCompileSettings)
             store.save(configuration)
             store.select(configuration.id)
             configuration.toResult("Standalone project initialized successfully.")

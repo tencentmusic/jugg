@@ -1033,6 +1033,127 @@ class IdeaCliRunConfigurationFlowTest {
         assertTrue(fixture.store.loadAll().isEmpty())
     }
 
+    @Test
+    fun `idea run config manager supports list update create select and delete with store sync`() {
+        val fixture = fixture("idea_run_config_crud", includePaid = false)
+        val existingOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val existing = juggSettings("app debug", existingOptions)
+        val configurations = mutableListOf(existing)
+        var selected: RunnerAndConfigurationSettings? = existing
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenAnswer { configurations.toList() }
+        whenever(fixture.runManager.selectedConfiguration).thenAnswer { selected }
+        org.mockito.kotlin.doAnswer { invocation ->
+            selected = invocation.getArgument(0)
+            Unit
+        }.whenever(fixture.runManager).selectedConfiguration = any()
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenAnswer { invocation ->
+            juggSettings(invocation.getArgument(0), JuggRunConfigurationOptions())
+        }
+        whenever(fixture.runManager.addConfiguration(any())).thenAnswer { invocation ->
+            configurations += invocation.getArgument<RunnerAndConfigurationSettings>(0)
+            Unit
+        }
+        whenever(fixture.runManager.removeConfiguration(any())).thenAnswer { invocation ->
+            val removed = invocation.getArgument<RunnerAndConfigurationSettings>(0)
+            configurations.removeIf { it === removed }
+            Unit
+        }
+
+        val compileContextManager = mock<CompileContextManager>()
+        whenever(compileContextManager.getProjectInfo())
+            .thenReturn(projectInfo(fixture.pathManager.projectDir, "debug", includePaid = false))
+        val deployHistoryManager = mock<com.sickworm.intellij.jugg.deploy.IDeployHistoryManager>()
+        val runConfigManager = IdeaRunConfigManager(
+            fixture.runManager,
+            compileContextManager,
+            deployHistoryManager,
+            fixture.store,
+            mock(),
+        )
+
+        val (updated, changed) = runConfigManager.update(null) { base ->
+            RunConfigEditor.applyMutation(
+                base = base,
+                projectDir = fixture.pathManager.projectDir.absolutePath,
+                rawConfig = mapOf(
+                    "isRemoteCompile" to true,
+                    "remoteSshIp" to "10.0.0.10",
+                    "remoteSshPort" to 22,
+                    "remoteSshUser" to "dev",
+                ),
+            )
+        }
+        assertTrue(changed)
+        assertTrue(existingOptions.isRemoteCompile)
+        assertEquals("10.0.0.10", existingOptions.remoteSshIp)
+        assertEquals(SyncMode.RSYNC_SIMPLE.modeName, existingOptions.syncMode)
+        assertEquals("10.0.0.10", fixture.store.loadCurrent()?.remoteSshIp)
+
+        val created = runConfigManager.create(
+            name = "app release",
+            fromTarget = "app debug",
+            select = true,
+        ) { base ->
+            RunConfigEditor.applyMutation(
+                base = base,
+                projectDir = fixture.pathManager.projectDir.absolutePath,
+                rawConfig = mapOf(
+                    "compileCommand" to "./gradlew :app:assembleRelease",
+                    "outputApkName" to "app/build/outputs/apk/release/*.apk",
+                ),
+            )
+        }
+        assertTrue(created.isCurrent)
+        assertEquals("app release", selected?.name)
+        assertEquals(created.configuration.id, fixture.store.loadCurrent()?.id)
+        assertEquals(2, runConfigManager.list().size)
+
+        val deleted = runConfigManager.delete("app release")
+        assertEquals(created.configuration.id, deleted.deletedId)
+        assertEquals(updated.configuration.id, deleted.newCurrentId)
+        assertEquals("app debug", selected?.name)
+        assertNull(fixture.store.load(created.configuration.id))
+        assertEquals(updated.configuration.id, fixture.store.loadCurrent()?.id)
+    }
+
+    @Test
+    fun `idea run config manager handles uninitialized project model and null syncMode update`() {
+        val fixture = fixture("idea_null_sync_mode", includePaid = false)
+        val existingOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk").apply {
+            syncMode = null
+        }
+        val existing = juggSettings("app debug", existingOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(existing))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(existing)
+
+        val compileContextManager = mock<CompileContextManager>()
+        whenever(compileContextManager.getProjectInfo()).thenThrow(NullPointerException("not loaded"))
+        val deployHistoryManager = mock<com.sickworm.intellij.jugg.deploy.IDeployHistoryManager>()
+        val runConfigManager = IdeaRunConfigManager(
+            fixture.runManager,
+            compileContextManager,
+            deployHistoryManager,
+            fixture.store,
+            mock(),
+        )
+
+        // Reflects runtime fallback SyncMode.IFT accurately before mutation
+        assertEquals(SyncMode.IFT.modeName, runConfigManager.get(null).configuration.syncMode)
+
+        // Setting syncMode=rsync_simple persists into IDEA options even when options.syncMode was null
+        val (_, changed) = runConfigManager.update(null) { base ->
+            RunConfigEditor.applyMutation(
+                base = base,
+                projectDir = fixture.pathManager.projectDir.absolutePath,
+                rawConfig = mapOf("syncMode" to SyncMode.RSYNC_SIMPLE.modeName),
+            )
+        }
+        assertTrue(changed)
+        assertEquals(SyncMode.RSYNC_SIMPLE.modeName, existingOptions.syncMode)
+    }
+
     private fun remoteTemplate(): RunConfigurationTemplate {
         return RunConfigurationTemplate.default.copy(
             isRemoteCompile = true,

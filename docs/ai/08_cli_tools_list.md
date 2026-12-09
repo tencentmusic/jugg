@@ -16,11 +16,12 @@ The public CLI is an MCP client, except `stop` and `install-skills`, which invok
 
 ## 2. Public command index
 
-`jugg.py::COMMANDS` currently exposes 20 commands. The option column lists CLI-specific flags; global options below apply separately. Kebab-case flags also accept their camelCase MCP spelling where the parser defines that spelling. An omitted flag is omitted from the MCP request.
+`jugg.py::COMMANDS` currently exposes 21 commands. The option column lists CLI-specific flags; global options below apply separately. Kebab-case flags also accept their camelCase MCP spelling where the parser defines that spelling. An omitted flag is omitted from the MCP request.
 
 | CLI command | MCP tool | Command options and mapping |
 | --- | --- | --- |
 | `settings` | `settings` | Empty action means list; `list`, `get KEY`, `set KEY VALUE`, `reset KEY`; set/reset accept explicit `--confirm true/false`. Exact camelCase keys; typed parsing stays in Kotlin. |
+| `run-config` | `run-config` | Empty action means list; `list`, `get [--target]`, `fields`, `select TARGET`, `create NAME [--from] [--select] ...`, `set KEY VALUE \| set [--target] [--set k=v]... [--unset k]... [--json] [--file] [--reset-remote] [--from-default-remote] [--save-as-default]`, `delete TARGET`. Rejects `--serial`, `--if-compiling`, and plaintext `remoteSshPassword` in CLI args (use `--ssh-key`, `--password-env`, `--password-stdin`, `--password-prompt`, `--file`, or `--unset`). |
 | `version` | `version` | No command options or MCP `projectDir`; reports `CLI_VERSION` plus Runtime/plugin version; JSON wraps them as `{cliVersion, plugin: structuredContent}`. |
 | `install-skills` | Local launcher | `--agents auto\|all\|<list>` (default `auto`), `--hooks`/`--no-hooks` (default `--hooks`), `--disable-hook-block`, `--dry-run`, `--list`; installs `jugg-android-dev-loop` skill and hooks via `JuggSkillsSetupService` without starting the daemon. `--serial`, `--if-compiling`, and `--runtime idea` fail. |
 | `stop` | Local launcher | No command options; stops all standalone processes under this Jugg root without deleting project history or logs. `--project-dir` does not narrow the scope; `--runtime idea` fails. |
@@ -69,7 +70,7 @@ Global `--serial` is injected only into device-target MCP calls: `deploy`, `grad
 
 ### 3.5 Host capabilities
 
-Standalone supports all 21 public MCP tools and CLI commands for build, deployment, `instrument`, `remote-command`, app restart, device status, diagnostics, UI inspection and interaction, Activity stack, and log waiting. Only Debug attach requires IDEA Runtime. Standalone full builds and `remote-command` use the selected remote SSH/iFT profile, though local project-info Gradle work can still precede remote compilation. No authentication dialog is available in standalone: missing credentials or unauthenticated iFT produce terminal failure. `remote-command` rejects local projects before confirmation, returns `CONFIRMATION_REQUIRED` unless explicit user authorization supplies `--confirm true`, redacts configured SSH passwords from captured output, and never exposes SSH credentials. Without serial, standalone deploy/restart targets all online devices; a full build without a device can compile but fail at deployment.
+Standalone supports all 22 public MCP tools and CLI commands for build, deployment, `instrument`, `run-config`, `remote-command`, app restart, device status, diagnostics, UI inspection and interaction, Activity stack, and log waiting. Only Debug attach requires IDEA Runtime. Standalone full builds and `remote-command` use the selected remote SSH/iFT profile, though local project-info Gradle work can still precede remote compilation. No authentication dialog is available in standalone: missing credentials or unauthenticated iFT produce terminal failure. `remote-command` rejects local projects before confirmation, returns `CONFIRMATION_REQUIRED` unless explicit user authorization supplies `--confirm true`, redacts configured SSH passwords from captured output, and never exposes SSH credentials. Without serial, standalone deploy/restart targets all online devices; a full build without a device can compile but fail at deployment.
 
 ### 3.6 Long-running calls and output
 

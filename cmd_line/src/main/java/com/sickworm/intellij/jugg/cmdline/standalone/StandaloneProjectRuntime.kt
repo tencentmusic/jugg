@@ -12,6 +12,7 @@ import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
+import com.sickworm.intellij.jugg.project.runtime.IRunConfigManager
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import com.sickworm.intellij.jugg.project.runtime.RuntimeOwnerChangeEvent
 import java.io.File
@@ -42,6 +43,7 @@ class StandaloneProjectRuntime internal constructor(
     override val forceGradleCompileHelper: ForceGradleCompileHelper = gradleCompileHelper
     override val juggConfigurationRunner: IJuggConfigurationRunner = configurationRunner
     override val incrementalCompileFallbackChecker: IIncrementalCompileFallbackChecker = services.compilerHelper
+    override val runConfigManager: IRunConfigManager = StandaloneRunConfigManager(services) { configurationRunner.isCompiling }
     val ownerChange: RuntimeOwnerChangeEvent? = services.ownerChange
 
     fun invokeMcp(request: McpJsonRpcRequest): McpJsonRpcResponse = invoker.invokeMcp(request)
