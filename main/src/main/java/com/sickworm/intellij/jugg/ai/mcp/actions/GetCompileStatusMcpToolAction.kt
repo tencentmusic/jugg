@@ -83,7 +83,11 @@ class GetCompileStatusMcpToolAction : McpToolAction {
             artifacts = emptyList(),
             errorCode = McpErrorCode.INVALID_PARAMS,
         )
-        val state = CompileJobManager.getStatus(jobId, waitTimeoutMs.toLong())
+        val state = CompileJobManager.getStatus(
+            jobId = jobId,
+            waitTimeoutMillis = waitTimeoutMs.toLong(),
+            indicatorProvider = { runtime.juggConfigurationRunner.currentIndicatorText },
+        )
         val data = mutableMapOf<String, Any?>(
             "jobId" to state.jobId,
             "status" to state.status,

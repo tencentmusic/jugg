@@ -809,3 +809,111 @@ class TestCompileAndCli(E2eTestCase):
             _cleanup_proc(bg_proc, timeout_s=30.0)
             if self.worker.list_active_lease_pids():
                 self._wait_for_compiling_state(expected=False, timeout_s=60.0)
+
+    def test_08_rich_progress_updates_promptly_without_double_ellipsis(self) -> None:
+        """Verify gradle-build streams real Gradle progress well under 30s without double ellipsis."""
+        cmd, env = self.client._build_command_and_env(
+            "gradle-build",
+            (),
+            console="rich" if sys.platform != "win32" else "plain",
+            serial=NO_DEVICE_SERIAL,
+            if_compiling="interrupt",
+            env_overrides={"PYTHONUNBUFFERED": "1"},
+        )
+        proc: Optional[subprocess.Popen] = None
+        master_fd: Optional[int] = None
+        slave_fd: Optional[int] = None
+        started_at = time.monotonic()
+        first_server_indicator_s: Optional[float] = None
+        chunks: list[str] = []
+        server_markers = ("Start gradle compiling...", "Configured ", "Executed :")
+        gradle_detail_markers = ("Configured ", "Executed :")
+
+        try:
+            if sys.platform != "win32":
+                import pty
+
+                master_fd, slave_fd = pty.openpty()
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(self.workspace.project_dir),
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=slave_fd,
+                )
+                os.close(slave_fd)
+                slave_fd = None
+
+                deadline = started_at + 240.0
+                while time.monotonic() < deadline:
+                    ready, _, _ = select.select([master_fd], [], [], 0.2)
+                    if ready:
+                        try:
+                            data = os.read(master_fd, 4096)
+                        except OSError:
+                            break
+                        if not data:
+                            break
+                        text = data.decode("utf-8", errors="replace")
+                        chunks.append(text)
+                        if first_server_indicator_s is None:
+                            joined = "".join(chunks)
+                            if any(marker in joined for marker in server_markers):
+                                first_server_indicator_s = time.monotonic() - started_at
+                    elif proc.poll() is not None:
+                        break
+                proc.communicate(timeout=30.0)
+            else:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(self.workspace.project_dir),
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                assert proc.stderr is not None
+                for line in proc.stderr:
+                    chunks.append(line)
+                    if first_server_indicator_s is None and any(marker in line for marker in server_markers):
+                        first_server_indicator_s = time.monotonic() - started_at
+                proc.communicate(timeout=30.0)
+            proc = None
+        finally:
+            if slave_fd is not None:
+                try:
+                    os.close(slave_fd)
+                except OSError:
+                    pass
+            if master_fd is not None:
+                try:
+                    os.close(master_fd)
+                except OSError:
+                    pass
+            _cleanup_proc(proc, timeout_s=30.0)
+            self._wait_for_compiling_state(expected=False, timeout_s=60.0)
+
+        captured_stderr = "".join(chunks)
+        self.assertIsNotNone(
+            first_server_indicator_s,
+            f"Expected server progress indicator during gradle-build; captured stderr:\n{captured_stderr[-2000:]}",
+        )
+        assert first_server_indicator_s is not None
+        self.assertLess(
+            first_server_indicator_s,
+            10.0,
+            f"Server progress took too long ({first_server_indicator_s:.2f}s); captured:\n{captured_stderr[-2000:]}",
+        )
+        self.assertNotIn(
+            "......",
+            captured_stderr,
+            f"Found duplicate ellipsis in spinner output:\n{captured_stderr[-2000:]}",
+        )
+        if sys.platform != "win32":
+            self.assertTrue(
+                any(marker in captured_stderr for marker in gradle_detail_markers),
+                f"Expected live Gradle phase/task progress beyond 'Start gradle compiling...'; "
+                f"captured:\n{captured_stderr[-2000:]}",
+            )

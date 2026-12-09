@@ -31,12 +31,14 @@ class StandaloneCompileUiHandler(
 ) : CompileUiHandler {
     private val canceled = AtomicBoolean()
     private var cancelListener: (() -> Unit)? = null
-    @Volatile var indicatorText: String = ""
-        private set
+    @Volatile private var fallbackIndicatorText: String = ""
+
+    val indicatorText: String
+        get() = progressIndicator.text?.takeIf { it.isNotEmpty() } ?: fallbackIndicatorText
 
     override val isCanceled: Boolean get() = canceled.get()
     override var processHandler: IProcessHandler = StandaloneProcessHandler(canceled)
-    override var progressIndicator: ProgressIndicator = DumbProgressIndicator()
+    override var progressIndicator: ProgressIndicator = StandaloneProgressIndicator()
     override var testEventSinkFactory: ((String, Boolean) -> ((InstrumentationEvent) -> Unit)?)? = null
 
     override fun createCompileStatusHolder(): CompileStatusHolder =
@@ -47,7 +49,7 @@ class StandaloneCompileUiHandler(
     override fun confirmBuildChanges(changedBuildFiles: List<Pair<File, File?>>) = BuildChangesConfirmResult.FALLBACK
     override fun confirmDependencyChanges(runResult: DependencyDiffResultSet?) = ConfirmResult.POSITIVE
     override fun confirmEmbeddedToApk() = ConfirmResult.POSITIVE
-    override fun updateIndicatorText(text: String) { indicatorText = text; progressIndicator.text = text }
+    override fun updateIndicatorText(text: String) { fallbackIndicatorText = text; progressIndicator.text = text }
     override fun listenCancelAction(listener: (() -> Unit)?) { cancelListener = listener; processHandler.cancelAction = listener }
     override fun notifyByBalloon(text: String) = logger.info(text)
     override fun ensureRunWindowCreated() = Unit
@@ -59,6 +61,23 @@ class StandaloneCompileUiHandler(
     }
     override fun cancel() {
         if (canceled.compareAndSet(false, true)) cancelListener?.invoke()
+    }
+
+    private class StandaloneProgressIndicator : DumbProgressIndicator() {
+        @Volatile private var currentText: String? = null
+        @Volatile private var currentText2: String? = null
+
+        override fun setText(text: String?) {
+            currentText = text
+        }
+
+        override fun getText(): String? = currentText
+
+        override fun setText2(text: String?) {
+            currentText2 = text
+        }
+
+        override fun getText2(): String? = currentText2
     }
 
     private class StandaloneProcessHandler(private val canceled: AtomicBoolean) : IProcessHandler {

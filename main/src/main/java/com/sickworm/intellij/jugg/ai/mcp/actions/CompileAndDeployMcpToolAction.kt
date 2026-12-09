@@ -222,6 +222,9 @@ class CompileAndDeployMcpToolAction : McpToolAction {
             )
             trigger.isCompileSuccess?.let { data["isCompileSuccess"] = it }
             trigger.isDeploySuccess?.let { data["isDeploySuccess"] = it }
+            if (!trigger.isFinal && trigger.indicatorText.isNotBlank()) {
+                data["indicator"] = mapOf("text" to trigger.indicatorText)
+            }
             if (trigger.targetDevices.isNotEmpty()) {
                 data["targetDevices"] = trigger.targetDevices.toPublicTargetDevices()
             }

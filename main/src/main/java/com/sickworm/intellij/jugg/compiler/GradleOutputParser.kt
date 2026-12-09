@@ -36,7 +36,8 @@ class GradleOutputParser(
             processHandler.notifyTextAvailable("\n", processHandler.stdoutType)
         }
 
-        if (parsedOutput.startsWith("[Jugg] SyncFileCommand exec start")) {
+        if (parsedOutput.startsWith("[Jugg] SyncFileCommand exec start") ||
+            parsedOutput.startsWith("[Jugg] RsyncSyncFileCommand exec start")) {
             updateIndicatorWithTime("Syncing files to remote...")
         } else if (parsedOutput.startsWith("[Jugg] CompileProjectCommand exec start")) {
             updateIndicatorWithTime("Compiling project...")

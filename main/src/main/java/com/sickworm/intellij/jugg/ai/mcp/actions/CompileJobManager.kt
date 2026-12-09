@@ -20,12 +20,33 @@ import java.util.concurrent.atomic.AtomicReference
 object CompileJobManager {
     private const val DEFAULT_SOFT_TIMEOUT_MILLIS = 25_000L
     private const val STATUS_WAIT_POLL_INTERVAL_MILLIS = 50L
+    private const val INDICATOR_CHANGE_MIN_WAIT_MILLIS = 500L
     const val POLL_INTERVAL_SUGGESTED_MILLIS = 15_000L
     private const val RUNNING_MESSAGE_TEMPLATE =
         "The task is still running. Please monitor progress via get-compile-status. Job ID is %s."
 
     @Volatile
     internal var softTimeoutMillisOverrideForTest: Long? = null
+
+    private val requestSoftTimeoutMillis = ThreadLocal<Long?>()
+
+    fun <T> withRequestSoftTimeout(timeoutMillis: Long?, block: () -> T): T {
+        val clamped = timeoutMillis?.coerceIn(0L, DEFAULT_SOFT_TIMEOUT_MILLIS)
+        val previous = requestSoftTimeoutMillis.get()
+        if (clamped == null) {
+            return block()
+        }
+        requestSoftTimeoutMillis.set(clamped)
+        return try {
+            block()
+        } finally {
+            if (previous == null) {
+                requestSoftTimeoutMillis.remove()
+            } else {
+                requestSoftTimeoutMillis.set(previous)
+            }
+        }
+    }
 
     private val worker = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "jugg-mcp-compile-job").apply {
@@ -43,6 +64,7 @@ object CompileJobManager {
         return trigger(
             executionType = runtime.forceGradleCompileHelper.resolveExecutionType(),
             logPath = runtime.compileLatestLogPath,
+            indicatorProvider = { runtime.juggConfigurationRunner.currentIndicatorText },
             runTask = {
                 val result: GradleCompileExecutionResult = runtime.forceGradleCompileHelper.executeGradleCompileBlockingForDevice(
                     autoConfirm = true,
@@ -80,6 +102,7 @@ object CompileJobManager {
         return trigger(
             executionType = runtime.forceGradleCompileHelper.resolveExecutionType(),
             logPath = runtime.compileLatestLogPath,
+            indicatorProvider = { runtime.juggConfigurationRunner.currentIndicatorText },
             runTask = {
                 val runner = runtime.juggConfigurationRunner
                 val runResponse = if (isCleanReinstall) {
@@ -147,12 +170,17 @@ object CompileJobManager {
         )
     }
 
-    fun getStatus(jobId: String, waitTimeoutMillis: Long = 0L): CompileJobStatus {
+    fun getStatus(
+        jobId: String,
+        waitTimeoutMillis: Long = 0L,
+        indicatorProvider: (() -> String)? = null,
+    ): CompileJobStatus {
         var state = jobs[jobId] ?: return unknownStatus(jobId)
         if (waitTimeoutMillis <= 0L || state.status != "running") {
             return state
         }
 
+        val initialIndicator = indicatorProvider?.invoke().orEmpty()
         val start = System.currentTimeMillis()
         while (state.status == "running") {
             val elapsed = System.currentTimeMillis() - start
@@ -167,6 +195,16 @@ object CompileJobManager {
                 break
             }
             state = jobs[jobId] ?: return unknownStatus(jobId)
+            if (state.status == "running" && indicatorProvider != null) {
+                val currentIndicator = indicatorProvider.invoke()
+                if (currentIndicator.isNotBlank() && currentIndicator != initialIndicator) {
+                    val waited = System.currentTimeMillis() - start
+                    // Wake immediately on the first indicator; rate-limit subsequent changes to avoid poll storms.
+                    if (initialIndicator.isBlank() || waited >= INDICATOR_CHANGE_MIN_WAIT_MILLIS) {
+                        break
+                    }
+                }
+            }
         }
         return state
     }
@@ -179,6 +217,7 @@ object CompileJobManager {
     private fun trigger(
         executionType: String,
         logPath: String,
+        indicatorProvider: (() -> String)? = null,
         runTask: () -> CompileJobExecutionResult,
     ): CompileJobTriggerResult {
         val jobId = UUID.randomUUID().toString()
@@ -241,6 +280,7 @@ object CompileJobManager {
                 status = "running",
                 message = RUNNING_MESSAGE_TEMPLATE.format(jobId),
                 finalResult = null,
+                indicatorText = indicatorProvider?.invoke().orEmpty(),
             )
         } catch (t: Throwable) {
             val message = t.cause?.message ?: t.message ?: "unknown error"
@@ -299,10 +339,14 @@ object CompileJobManager {
 
     private fun resolveSoftTimeoutMillis(): Long {
         val override = softTimeoutMillisOverrideForTest
-        if (override == null || override <= 0L) {
-            return DEFAULT_SOFT_TIMEOUT_MILLIS
+        if (override != null && override > 0L) {
+            return override
         }
-        return override
+        val requestTimeout = requestSoftTimeoutMillis.get()
+        if (requestTimeout != null && requestTimeout >= 0L) {
+            return requestTimeout
+        }
+        return DEFAULT_SOFT_TIMEOUT_MILLIS
     }
 
     private fun normalizeStatus(raw: String): String {
@@ -381,6 +425,7 @@ data class CompileJobTriggerResult(
     val isCompileSuccess: Boolean? = null,
     val isDeploySuccess: Boolean? = null,
     val targetDevices: List<TargetDeviceInfo> = emptyList(),
+    val indicatorText: String = "",
 )
 
 data class CompileJobExecutionResult(
@@ -403,4 +448,5 @@ data class CompileJobStatus(
     val isCompileSuccess: Boolean? = null,
     val isDeploySuccess: Boolean? = null,
     val targetDevices: List<TargetDeviceInfo> = emptyList(),
+    val indicatorText: String = "",
 )

@@ -13,6 +13,7 @@ import com.sickworm.intellij.jugg.deploy.run.DeployOptions
 import com.sickworm.intellij.jugg.deploy.run.DeployTaskResult
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployData
 import com.sickworm.intellij.jugg.deploy.run.JuggDeployerHelper
+import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.logger.JuggLogger
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
@@ -155,6 +156,120 @@ class StandaloneRunReportingTest {
         assertTrue(result.isSuccess, result.errorMessage)
         assertEquals("./scripts/install_system_apk.sh", fixture.deployRequests.single().customApkInstallScript)
         assertEquals("./scripts/sign_apk.sh", fixture.deployRequests.single().customApkSignScript)
+    }
+
+    @Test fun `standalone progress indicator propagates gradle output and compile status text`() {
+        val fixture = Fixture()
+        val options = fixture.store.loadCurrent()!!.toCompileOptions(fixture.paths)
+        val handler = StandaloneCompileUiHandler(
+            options = options,
+            isSkipDeploy = false,
+            isAlwaysRestartApp = true,
+            isRpcMode = true,
+            targetDeviceSerial = null,
+            isForceGradleCompile = false,
+            logger = Mockito.mock(Logger::class.java),
+        )
+
+        handler.updateIndicatorText("Start gradle compiling...")
+        assertEquals("Start gradle compiling...", handler.indicatorText)
+
+        val parser = handler.createOutputParser()
+        parser.onOutput("[Jugg] RsyncSyncFileCommand exec start", isNeedPrint = false)
+        assertEquals("Syncing files to remote...", handler.indicatorText)
+
+        parser.onOutput("[Jugg] CompileProjectCommand exec start", isNeedPrint = false)
+        assertEquals("Compiling project...", handler.indicatorText)
+
+        parser.onOutput("> Task :app:compileDebugKotlin", isNeedPrint = false)
+        assertEquals("Executed :app:compileDebugKotlin...", handler.indicatorText)
+
+        val statusHolder = handler.createCompileStatusHolder()
+        val f1 = CompileFile(CompileFile.Type.Kotlin, File("A.kt"), File("src"), ModuleInfo.virtualModule)
+        val f2 = CompileFile(CompileFile.Type.Kotlin, File("B.kt"), File("src"), ModuleInfo.virtualModule)
+        statusHolder.setCompileFiles(listOf(f1, f2))
+        assertEquals("Compiling files (1/2)...", handler.indicatorText)
+        statusHolder.onFilesCompiled(listOf(f1))
+        assertEquals("Compiling files (2/2)...", handler.indicatorText)
+    }
+
+    @Test fun `mcp meta softTimeoutMs returns running promptly with indicator and get-compile-status wakes on change`() {
+        val indicator = java.util.concurrent.atomic.AtomicReference("Start gradle compiling...")
+        val fixture = Fixture()
+        val releaseCompile = java.util.concurrent.CountDownLatch(1)
+        fixture.compileHandlers.add {
+            releaseCompile.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            fixture.compileResult
+        }
+        val runner = object : com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner by fixture.runner {
+            override val currentIndicatorText: String get() = indicator.get()
+        }
+        val runtime = Mockito.mock(IMcpRuntime::class.java)
+        Mockito.`when`(runtime.projectDir).thenReturn(fixture.project.path)
+        Mockito.`when`(runtime.compileLatestLogPath).thenReturn(fixture.project.resolve("compile.log").path)
+        Mockito.`when`(runtime.juggConfigurationRunner).thenReturn(runner)
+        Mockito.`when`(runtime.forceGradleCompileHelper).thenReturn(fixture.gradleHelper)
+
+        val invoker = com.sickworm.intellij.jugg.ai.mcp.McpToolInvoker(fixture.project.path, runtime)
+        try {
+            val triggerStart = System.currentTimeMillis()
+            val triggerResp = invoker.invokeMcp(
+                com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcRequest(
+                    id = 1,
+                    method = com.sickworm.intellij.jugg.ai.mcp.McpJsonRpc.Method.ToolsCall,
+                    params = mapOf(
+                        "name" to "compile",
+                        "arguments" to mapOf("projectDir" to fixture.project.path),
+                        "_meta" to mapOf("softTimeoutMs" to 80),
+                    ),
+                )
+            )
+            val triggerElapsed = System.currentTimeMillis() - triggerStart
+            assertTrue(triggerElapsed < 1_000L, "expected _meta.softTimeoutMs to avoid 25s wait, elapsed=$triggerElapsed")
+
+            val triggerStructured = (triggerResp.result as com.sickworm.intellij.jugg.ai.mcp.McpToolCallResult).structuredContent
+            @Suppress("UNCHECKED_CAST")
+            val triggerData = triggerStructured["data"] as Map<String, Any?>
+            assertEquals(false, triggerData["isFinal"])
+            assertEquals("running", triggerData["status"])
+            @Suppress("UNCHECKED_CAST")
+            assertEquals("Start gradle compiling...", (triggerData["indicator"] as? Map<String, Any?>)?.get("text"))
+            val jobId = triggerData["jobId"] as String
+
+            val updater = Thread {
+                Thread.sleep(120L)
+                indicator.set("Configured :app...")
+            }
+            updater.start()
+
+            val pollStart = System.currentTimeMillis()
+            val pollResp = invoker.invokeMcp(
+                com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcRequest(
+                    id = 2,
+                    method = com.sickworm.intellij.jugg.ai.mcp.McpJsonRpc.Method.ToolsCall,
+                    params = mapOf(
+                        "name" to "get-compile-status",
+                        "arguments" to mapOf(
+                            "projectDir" to fixture.project.path,
+                            "jobId" to jobId,
+                            "waitTimeoutMs" to 4_000,
+                        ),
+                    ),
+                )
+            )
+            val pollElapsed = System.currentTimeMillis() - pollStart
+            updater.join()
+
+            val pollStructured = (pollResp.result as com.sickworm.intellij.jugg.ai.mcp.McpToolCallResult).structuredContent
+            @Suppress("UNCHECKED_CAST")
+            val pollData = pollStructured["data"] as Map<String, Any?>
+            assertEquals("running", pollData["status"])
+            @Suppress("UNCHECKED_CAST")
+            assertEquals("Configured :app...", (pollData["indicator"] as? Map<String, Any?>)?.get("text"))
+            assertTrue(pollElapsed < 1_500L, "expected get-compile-status wakeup on indicator change, elapsed=$pollElapsed")
+        } finally {
+            releaseCompile.countDown()
+        }
     }
 
     @Test fun `standalone omits disabled custom apk scripts from deploy options`() {

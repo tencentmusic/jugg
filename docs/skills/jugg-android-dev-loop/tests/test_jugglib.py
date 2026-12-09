@@ -2295,6 +2295,47 @@ class TestPollCompileWaitTimeout(unittest.TestCase):
 
         self.assertEqual("", stderr.getvalue())
 
+    def test_poll_compile_applies_initial_running_indicator_immediately(self):
+        original_spinner_enabled = jugglib.spinner_enabled
+        jugglib.spinner_enabled = True
+        initial = _make_compile_response("running", "Compile started.")
+        initial["data"]["indicator"] = {"text": "Start gradle compiling..."}
+        final = _make_poll_response("success")
+        spinner_label = ["Deploying"]
+        observed_before_poll = []
+
+        def fake_raw_call(_port, _tool, _params):
+            observed_before_poll.append(spinner_label[0])
+            return {"result": {"structuredContent": final}}
+
+        try:
+            with patch.object(jugglib, "raw_call", side_effect=fake_raw_call):
+                jugglib.poll_compile(12320, "/proj", initial, progress_label=spinner_label)
+        finally:
+            jugglib.spinner_enabled = original_spinner_enabled
+
+        self.assertEqual(["Start gradle compiling..."], observed_before_poll)
+
+    def test_raw_call_sends_short_soft_timeout_meta_for_compile_triggers(self):
+        captured_bodies = []
+
+        def fake_http_post(_port, body, timeout=120):
+            captured_bodies.append(json.loads(body))
+            return {"result": {"structuredContent": {"status": "OK", "data": {}}}}
+
+        with patch.object(jugglib, "http_post", side_effect=fake_http_post):
+            jugglib.raw_call(12320, "deploy", {"projectDir": "/proj"})
+            jugglib.raw_call(12320, "status", {"projectDir": "/proj"})
+
+        self.assertEqual(2, len(captured_bodies))
+        deploy_params = captured_bodies[0]["params"]
+        status_params = captured_bodies[1]["params"]
+        self.assertEqual(
+            {"softTimeoutMs": jugglib.COMPILE_TRIGGER_SOFT_TIMEOUT_MS},
+            deploy_params.get("_meta"),
+        )
+        self.assertNotIn("_meta", status_params)
+
 
 class TestSpinnerRendering(unittest.TestCase):
     """Spinner rendering should clear stale characters when labels shrink."""
@@ -2321,7 +2362,35 @@ class TestSpinnerRendering(unittest.TestCase):
             jugglib.spinner_enabled = original_spinner_enabled
 
         self.assertGreaterEqual(len(writes), 2)
+        self.assertNotIn("......", writes[0])
+        self.assertNotIn("......", writes[1])
+        self.assertNotIn("min)...", writes[0])
         self.assertTrue(writes[1].endswith(" " * len("(run 3min)")))
+
+    def test_spinner_appends_ellipsis_only_when_missing(self):
+        original_spinner_enabled = jugglib.spinner_enabled
+        jugglib.spinner_enabled = True
+        stop_event = Mock()
+        stop_event.is_set.side_effect = [False, False, True]
+        label = ["Deploying"]
+        writes = []
+
+        def fake_sleep(_seconds):
+            label[0] = "Start gradle compiling..."
+
+        try:
+            with \
+                patch("sys.stderr.isatty", return_value=True), \
+                patch("sys.stderr.write", side_effect=lambda text: writes.append(text)), \
+                patch("sys.stderr.flush"), \
+                patch.object(jugglib.time, "sleep", side_effect=fake_sleep):
+                jugglib._run_spinner(stop_event, label)
+        finally:
+            jugglib.spinner_enabled = original_spinner_enabled
+
+        self.assertIn("Deploying...", writes[0])
+        self.assertIn("Start gradle compiling...", writes[1])
+        self.assertNotIn("Start gradle compiling......", writes[1])
 
 
 class TestTargetDevicesCliOutput(unittest.TestCase):

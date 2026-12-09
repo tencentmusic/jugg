@@ -40,6 +40,13 @@ class ForceGradleCompileMcpToolAction : McpToolAction {
                         "triggered" to McpJsonSchemaProperty(type = "boolean"),
                         "isCompileSuccess" to McpJsonSchemaProperty(type = "boolean", description = "Whether compilation succeeded. Absent when unknown."),
                         "isDeploySuccess" to McpJsonSchemaProperty(type = "boolean", description = "Whether deployment after the Gradle build succeeded."),
+                        "indicator" to McpJsonSchemaProperty(
+                            type = "object",
+                            properties = mapOf(
+                                "text" to McpJsonSchemaProperty(type = "string"),
+                            ),
+                            additionalProperties = false,
+                        ),
                         "targetDevices" to McpToolSchemas.targetDevicesProperty,
                         "detail" to McpJsonSchemaProperty(type = "string", description = "Preview of compile/deploy diagnostic output when available."),
                         "detailLength" to McpJsonSchemaProperty(type = "number", description = "Original diagnostic output length before preview truncation."),
@@ -85,6 +92,9 @@ class ForceGradleCompileMcpToolAction : McpToolAction {
             )
             trigger.isCompileSuccess?.let { data["isCompileSuccess"] = it }
             trigger.isDeploySuccess?.let { data["isDeploySuccess"] = it }
+            if (!trigger.isFinal && trigger.indicatorText.isNotBlank()) {
+                data["indicator"] = mapOf("text" to trigger.indicatorText)
+            }
             if (trigger.targetDevices.isNotEmpty()) {
                 data["targetDevices"] = trigger.targetDevices.toPublicTargetDevices()
             }

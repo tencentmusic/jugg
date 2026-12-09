@@ -33,9 +33,9 @@ class GradleProjectInfoLocalFetchManager(
 
     private val logger = loggerArg.getInstance("GradleProjectInfoLocalFetchManager")
 
-    private var isNeedUpdate: Boolean
+    var isNeedUpdate: Boolean
         get() = pathManager.markProjectInfoNeedUpdateFlagFile.exists() || !pathManager.gradleProjectInfoFile.exists()
-        set(value) {
+        private set(value) {
             val markFile = pathManager.markProjectInfoNeedUpdateFlagFile
             if (value) {
                 if (!markFile.exists()) {

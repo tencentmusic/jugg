@@ -1315,11 +1315,14 @@ def raw_call(port: int, tool: str, params: dict, timeout: Optional[int] = None) 
     request_params = dict(params)
     if device_serial_override and tool in DEVICE_TARGET_TOOLS:
         request_params.setdefault("serial", device_serial_override)
+    rpc_params: dict[str, Any] = {"name": tool, "arguments": request_params}
+    if tool in COMPILE_TRIGGER_TOOLS:
+        rpc_params["_meta"] = {"softTimeoutMs": COMPILE_TRIGGER_SOFT_TIMEOUT_MS}
     body = json.dumps({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": {"name": tool, "arguments": request_params},
+        "params": rpc_params,
     })
     project_dir = request_params.get("projectDir")
     if (
@@ -1578,6 +1581,15 @@ def print_kv(structured: dict) -> None:
 # ─── terminal spinner ───────────────────────────────────────────────────────
 
 _SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+_SPINNER_TRAILING_TIME_RE = re.compile(r"(?:\.\.\.|…)\(run \d+min\)$")
+COMPILE_TRIGGER_TOOLS = frozenset({
+    "compile",
+    "deploy",
+    "gradle-build",
+    "clean-reinstall",
+    "instrument",
+})
+COMPILE_TRIGGER_SOFT_TIMEOUT_MS = 1000
 COMPILE_STATUS_WAIT_TIMEOUT_MS = 5000
 COMPILE_IDLE_POLL_INTERVAL_SEC = 5.0
 COMPILE_IDLE_HEARTBEAT_INTERVAL_SEC = 30.0
@@ -1618,7 +1630,8 @@ def _run_spinner(stop_event: threading.Event, label: str | list[str]) -> None:
     while not stop_event.is_set():
         text = current_label()
         frame = _SPINNER_FRAMES[i % len(_SPINNER_FRAMES)]
-        line = f"{frame} {text}..."
+        suffix = "" if text.endswith(("...", "…")) or _SPINNER_TRAILING_TIME_RE.search(text) else "..."
+        line = f"{frame} {text}{suffix}"
         padding = " " * max(0, max_line_len - len(line))
         max_line_len = max(max_line_len, len(line))
         sys.stderr.write(f"\r{line}{padding}")
@@ -1685,6 +1698,14 @@ def poll_compile(
     # Save logPath from initial response — get-compile-status does not return it.
     initial_log_path = structured.get("data", {}).get("logPath", "")
     next_indicator_heartbeat_at: Optional[float] = None
+
+    if structured.get("data", {}).get("status") == "running":
+        initial_indicator = _extract_indicator_text(structured)
+        next_indicator_heartbeat_at = _handle_running_indicator(
+            initial_indicator,
+            next_indicator_heartbeat_at,
+            progress_label,
+        )
 
     while True:
         status = structured.get("data", {}).get("status", "")

@@ -276,7 +276,7 @@ class JuggCompilerHelper(
         deployHistoryManager.beforeFullCompiled(deployFileManager.getUndeployedFiles())
 
         if (effectiveOptions.isRemoteCompile) {
-            prepareRemoteProjectInfo(effectiveOptions)
+            prepareRemoteProjectInfo(effectiveOptions, uiHandler)
         }
 
         GradleScriptWriter(pathManager, logger).writeInitGradleFile()
@@ -299,9 +299,10 @@ class JuggCompilerHelper(
         return result
     }
 
-    private fun prepareRemoteProjectInfo(options: JuggGradleCompileOptions) {
+    private fun prepareRemoteProjectInfo(options: JuggGradleCompileOptions, uiHandler: CompileUiHandler) {
         val isCompileCommandChanged = isCompileCommandChanged(options)
         if (!gradleProjectInfoLocalFetchManager.isProjectInfoAvailable || isCompileCommandChanged) {
+            uiHandler.updateIndicatorText("Updating Gradle project info...")
             gradleProjectInfoLocalFetchManager.runUpdateIfNeeded(
                 isForce = true,
                 specificCompileCommand = options.compileCommand,
@@ -320,6 +321,9 @@ class JuggCompilerHelper(
         }
         val lastBuildModifiedTime = changedBuildFiles.maxOf { it.file.lastModified() }
         gradleProjectInfoLocalFetchManager.markIsNeedUpdate(true, lastBuildModifiedTime)
+        if (gradleProjectInfoLocalFetchManager.isNeedUpdate) {
+            uiHandler.updateIndicatorText("Updating Gradle project info...")
+        }
         gradleProjectInfoLocalFetchManager.runUpdateIfNeeded(
             isForce = false,
             specificCompileCommand = options.compileCommand,
