@@ -1,3 +1,27 @@
+- version: 4.0.7
+  date: 2026.12.09
+  isNeedReinstall: true
+  updates:
+    - "[feature][cli] Support direct overlay deploy, clean reinstall, androidTest instrumentation (instrument), UI inspection, log tools, and configured remote compile profiles in Standalone CLI"
+    - "[feature][cli] Replace ssh-info with remote-command in CLI to run remote commands with explicit confirmation and secret redaction"
+    - "[feature][cli] Support targeting devices by --serial, managing global settings (settings), and uploading redacted diagnostic reports (report) from CLI"
+    - "[feature][cli] Require explicit units (dp or px) for absolute coordinates in CLI tap commands"
+    - "[feature][agent] Support matching nested Android subprojects in workspace roots for AI agent hooks and improve file verification across clients"
+    - "[optimize][project] Improve file change watch sensitivity in Standalone mode to reduce change detection latency"
+    - "[optimize][cli] Automatically resolve the unique Android child project when running CLI commands from a parent workspace directory"
+    - "[optimize][project] Optimize IDEA and Standalone runtime switching to avoid unnecessary blocking or redundant recovery on project open and reads, with switch logs shown in the console"
+    - "[optimize][ide] Keep Restart app and Jugg quick actions enabled during active runs, and allow Ask AI diagnostics to collect evidence without blocking on build locks"
+    - "[bugfix][mcp] Fix local MCP server security issue by binding strictly to loopback addresses and validating Host and Origin headers"
+    - "[bugfix][project] Fix missing buildType and productFlavor source set collection for flavored variants"
+    - "[bugfix][project] Fix HEAD resolution failures in detached-HEAD Git worktrees"
+    - "[bugfix][compile] Fix incremental compilation failures when adding new KMP expect/actual pairs in the same batch"
+    - "[bugfix][compile] Fix build failures on minified Compose release variants due to missing CompositionGroup rules"
+    - "[bugfix][deploy] Fix signing config mismatch during library test APK resigning and prevent test APKs from overwriting main app deployed resources"
+    - "[bugfix][ide] Fix the Run tool window not opening automatically on the first run after reopening a project or running via MCP"
+    - "[bugfix][ide] Fix faint Jugg run configuration icon visibility in light themes"
+    - "[bugfix][mcp] Fix missing Compose controls and text content in layout-dump"
+    - "[bugfix][mcp] Fix wait-logs missing main-process crashes before or during log attachment and failing to match deploy timestamps when --serial is omitted"
+
 - version: 4.0.6
   date: 2026.11.17
   isNeedReinstall: true

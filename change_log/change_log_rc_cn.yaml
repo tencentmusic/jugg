@@ -1,3 +1,27 @@
+- version: 4.0.7
+  date: 2026.12.09
+  isNeedReinstall: true
+  updates:
+    - "[feature][cli] Standalone CLI 支持 Direct Overlay 热部署、全新重装（clean-reinstall）、androidTest 仪器测试（instrument）、UI 检查与日志工具，并支持复用远程构建配置"
+    - "[feature][cli] CLI 新增 remote-command 命令以替代 ssh-info，支持经显式确认后安全执行远程命令并自动脱敏敏感信息"
+    - "[feature][cli] CLI 支持通过 --serial 指定目标设备、管理全局设置（settings）及确认上报脱敏诊断日志（report）"
+    - "[feature][cli] CLI tap 绝对坐标点击要求显式指定单位（dp / px），避免不同分辨率下误点"
+    - "[feature][agent] AI Agent Hook 支持自动匹配工作区内的嵌套 Android 子工程，并提升多客户端文件路径校验准确性"
+    - "[optimize][project] 提升 Standalone 模式下的文件变更监听灵敏度，减少变更检测延迟"
+    - "[optimize][cli] 从父级工作区目录运行 CLI 时，自动定位唯一的 Android 子工程"
+    - "[optimize][project] 优化 IDEA 与 Standalone 跨运行时切换体验，避免打开工程或只读查询时触发不必要的阻塞与重复恢复，并在控制台输出切换日志"
+    - "[optimize][ide] 构建运行期间保持「Restart app」及 Jugg 快捷操作可用，同时避免 Ask AI 诊断收集被构建任务阻塞"
+    - "[bugfix][mcp] 修复本地 MCP 服务监听所有网卡且未校验来源的安全问题，改为仅监听本机回环地址并校验 Host 与 Origin"
+    - "[bugfix][project] 修复多变体工程（Flavor / BuildType）未正确收集对应变体源码目录的问题"
+    - "[bugfix][project] 修复处于 detached-HEAD 状态的 Git Worktree 工程中无法正确解析 HEAD 引用的问题"
+    - "[bugfix][compile] 修复 KMP 工程同批次新增 expect/actual 源码时增量编译失败的问题"
+    - "[bugfix][compile] 修复开启代码混淆的 Compose Release 工程因缺少 CompositionGroup 规则导致构建失败的问题"
+    - "[bugfix][deploy] 修复 androidTest 测试 APK 重签名配置不匹配，以及测试 APK 与主应用部署资源相互覆盖的问题"
+    - "[bugfix][ide] 修复重新打开工程或通过 MCP 首次触发构建时，Run 工具窗口未自动打开的问题"
+    - "[bugfix][ide] 修复浅色主题下 Jugg 运行配置图标颜色过淡不易辨识的问题"
+    - "[bugfix][mcp] 修复 layout-dump 遗漏部分 Compose 控件及文本内容的问题"
+    - "[bugfix][mcp] 修复 wait-logs 在进程早退或监听期间崩溃时漏检，以及未指定 --serial 时无法匹配部署时间基线的问题"
+
 - version: 4.0.6
   date: 2026.11.17
   isNeedReinstall: true
