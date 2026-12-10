@@ -225,6 +225,77 @@ class CmdLineIncrementalContractTest {
     }
 
     @Test
+    fun `CmdLineContextManager populates deployFileManager moduleInfos without triggering constRef scan when initializeApkData is true`() {
+        assumeTrue("ANDROID_HOME must be set on test machine", !System.getenv("ANDROID_HOME").isNullOrBlank())
+        val historyProjectDir = folder.newFolder("ci-init-origin")
+        val sourceProjectDir = folder.newFolder("ci-init-workspace")
+        val baseBuildJuggRootDir = folder.newFolder("ci-init-baseline")
+        val logger = StdLogger("CmdLineIncrementalContractTest")
+
+        val pathManager = JuggPathManager(sourceProjectDir, baseBuildJuggRootDir)
+        val historyJuggRoot = File(historyProjectDir, "build/jugg")
+        val apkFile = File(baseBuildJuggRootDir, "app-debug.apk").apply {
+            java.util.zip.ZipOutputStream(outputStream()).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("META-INF/MANIFEST.MF"))
+                zos.write("Manifest-Version: 1.0\n".toByteArray())
+                zos.closeEntry()
+            }
+        }
+
+        pathManager.historyProjectDirFile.apply {
+            parentFile.mkdirs()
+            writeText(historyProjectDir.path, Charsets.UTF_8)
+        }
+        val historyAppRoot = File(historyProjectDir, "app")
+        val sourceAppSrc = File(sourceProjectDir, "app/src/main/java").apply { mkdirs() }
+        File(sourceAppSrc, "com/example/AppMain.kt").apply {
+            parentFile.mkdirs()
+            writeText("package com.example\nclass AppMain")
+        }
+        val appModule = ModuleInfo.virtualModule.copy(
+            name = "app",
+            moduleType = ModuleInfo.Type.Application,
+            moduleRootDir = historyAppRoot,
+            projectRootDir = historyProjectDir,
+            buildVariant = "debug",
+            sourceDirs = listOf(File(historyAppRoot, "src/main/java")),
+            buildPathInfo = ModuleBuildPathInfo(
+                projectRootDir = File(historyJuggRoot, "classpath"),
+                moduleRootDir = File(historyJuggRoot, "classpath/app"),
+                buildVariant = "debug",
+                buildDirRelativePath = "",
+            ),
+            gradleModuleName = "app",
+        )
+        ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger).save(
+            JuggProjectInfo(mapOf("app" to appModule), agpR8Classpath = null),
+        )
+        CompileContextDb(pathManager.juggRootDir, pathManager.compileContextDbDir, logger).saveCompileContext(
+            fullBuildInfo = FullBuildInfo("./gradlew assembleDebug", BuildTarget.APP, 1L),
+            apkInfos = listOf(ApkInfo(apkFile, "com.example.app")),
+            modules = mapOf("app" to appModule),
+        )
+
+        val scope = CoroutineScope(Dispatchers.IO)
+        val manager = CmdLineContextManager(pathManager, scope, logger)
+        try {
+            manager.init(initializeApkData = true)
+            val sourceFilesDb = File(pathManager.databaseDir, "source_files.db")
+            assertTrue(
+                "CI init with initializeApkData=true must populate source_files.db via updateModuleInfos",
+                sourceFilesDb.exists(),
+            )
+            assertFalse(
+                "CI init must not start async constRef full scan before explicit registerConstRefSourceDirs",
+                File(pathManager.databaseDir, "const_ref.db").exists(),
+            )
+        } finally {
+            scope.cancel()
+            manager.disposer.dispose()
+        }
+    }
+
+    @Test
     fun `CmdLineContextManager fails when compile context DB or historyProjectDir is missing`() {
         assumeTrue("ANDROID_HOME must be set on test machine", !System.getenv("ANDROID_HOME").isNullOrBlank())
         val sourceDir = folder.newFolder("missing-db-src")

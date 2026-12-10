@@ -213,7 +213,12 @@ class DexMinifyCompiler(
         if (outputBytes != null) {
             outputFile.parentFile?.mkdirs()
             outputFile.writeBytes(outputBytes)
-            return CompileOutput(CompileOutput.Type.Dex, outputFile, outputDir)
+            return CompileOutput(
+                CompileOutput.Type.Dex,
+                outputFile,
+                outputDir,
+                relativeModule = compileFile.module,
+            )
         }
 
         return null
@@ -231,7 +236,12 @@ class DexMinifyCompiler(
         inputFile.copyTo(outputFile, overwrite = true)
         logger.debug("Copied (no mapping): ${inputFile.name}")
 
-        return CompileOutput(CompileOutput.Type.Dex, outputFile, outputDir)
+        return CompileOutput(
+            CompileOutput.Type.Dex,
+            outputFile,
+            outputDir,
+            relativeModule = compileFile.module,
+        )
     }
 
     /**

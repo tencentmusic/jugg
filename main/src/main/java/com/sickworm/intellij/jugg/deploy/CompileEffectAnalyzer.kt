@@ -54,6 +54,7 @@ class CompileEffectAnalyzer(
         isMinified: Boolean,
         isCompilingEffectedSourceFiles: Boolean,
         classObfuscator: ClassObfuscator?,
+        activeRootModules: List<ModuleInfo> = emptyList(),
     ): RecompileFiles {
         val deployItems = stagingFiles
             .filter { it.type == CompileOutput.Type.Dex }
@@ -107,9 +108,13 @@ class CompileEffectAnalyzer(
             }
             .toSet()
         val effectedSourceFiles = getEffectedSourceFiles(
-            obfuscatedClasses.sources,
-            moduleInfos,
-            compiledClassNames,
+            effectClassNodes = obfuscatedClasses.sources,
+            moduleInfos = moduleInfos,
+            compiledClassNames = compiledClassNames,
+            stagingFiles = stagingFiles,
+            compiledFiles = compiledFiles,
+            activeRootModules = activeRootModules,
+            classObfuscator = classObfuscator,
         )
         val topLevelFacadeEffectedSourcePaths = getTopLevelFacadeEffectedSourcePaths(
             compiledFiles = compiledFiles,
@@ -279,6 +284,10 @@ class CompileEffectAnalyzer(
         effectClassNodes: List<EffectedClassNode>,
         moduleInfos: Map<String, ModuleInfo>,
         compiledClassNames: Set<String>,
+        stagingFiles: List<CompileOutput>,
+        compiledFiles: List<ChangedFile>,
+        activeRootModules: List<ModuleInfo>,
+        classObfuscator: ClassObfuscator?,
     ): List<File> {
         val effectedSourceNodes = effectClassNodes.fillMissingSourceFile(moduleInfos)
         val effectedSourceFiles = effectedSourceNodes
@@ -288,10 +297,86 @@ class CompileEffectAnalyzer(
             return emptyList()
         }
 
-        val sourceFiles = sourceFileManager.getFiles(effectedSourceFiles)
-        val foundSourceFileNames = sourceFiles.map { it.name }.toSet()
-        val missingSourceNodes = effectedSourceNodes.filter {
-            it.sourceFileName !in foundSourceFileNames
+        val allCandidateFiles = sourceFileManager.getFiles(effectedSourceFiles)
+        val filesByName = allCandidateFiles.groupBy { it.name }
+        val sourceRootIndex = buildSourceRootIndex(moduleInfos)
+        val activeModuleNames = collectActiveModuleNames(activeRootModules, compiledFiles, moduleInfos)
+        val hasGradleMergedModules = moduleInfos.values.any { it.gradleModuleName != null }
+        val reverseDeps = buildReverseDependencyGraph(moduleInfos)
+        val triggerModuleByClassName = buildTriggerModuleByClassName(stagingFiles, classObfuscator)
+        val fallbackTriggerModules = compiledFiles
+            .map { it.module.name }
+            .filter { it in moduleInfos }
+            .toSet()
+        val upwardCache = mutableMapOf<Set<String>, Set<String>>()
+        val declaredPackageCache = mutableMapOf<String, String>()
+
+        val resolvedFiles = mutableListOf<File>()
+        val missingSourceNodes = mutableListOf<EffectedClassNode>()
+        val filteredOutOnlyNodes = mutableListOf<EffectedClassNode>()
+        val filteredOutPaths = linkedSetOf<String>()
+
+        effectedSourceNodes.forEach { node ->
+            val rawCandidates = filesByName[node.sourceFileName].orEmpty()
+            if (rawCandidates.isEmpty()) {
+                missingSourceNodes.add(node)
+                return@forEach
+            }
+
+            val ownedCandidates = rawCandidates.map { resolveCandidateSourceFile(it, sourceRootIndex) }
+            val nodeTriggerModules = resolveNodeTriggerModules(
+                effectedByClasses = node.effectedByClasses,
+                triggerModuleByClassName = triggerModuleByClassName,
+                moduleInfos = moduleInfos,
+                classObfuscator = classObfuscator,
+                fallbackTriggerModules = fallbackTriggerModules,
+            )
+            val upwardModules = if (nodeTriggerModules.isEmpty()) {
+                emptySet()
+            } else {
+                upwardCache.getOrPut(nodeTriggerModules) {
+                    collectUpwardModuleNames(nodeTriggerModules, reverseDeps)
+                }
+            }
+
+            // Narrow by module scope before package directory so an inactive module's
+            // package-matching file cannot shadow a Kotlin file in a non-standard directory.
+            val moduleScoped = narrowCandidatesByModuleScope(
+                candidates = ownedCandidates,
+                upwardModules = upwardModules,
+                activeModuleNames = activeModuleNames,
+                hasGradleMergedModules = hasGradleMergedModules,
+            )
+            val expectedPackageDir = extractPackageDir(node.className)
+            val narrowed = narrowCandidatesByPackage(
+                candidates = moduleScoped,
+                expectedPackageDir = expectedPackageDir,
+                declaredPackageCache = declaredPackageCache,
+            )
+
+            if (narrowed.size < ownedCandidates.size) {
+                val keptPaths = narrowed.map { it.file.stdAbsPath }.toSet()
+                ownedCandidates.forEach { candidate ->
+                    val path = candidate.file.stdAbsPath
+                    if (path !in keptPaths) {
+                        filteredOutPaths.add(path)
+                    }
+                }
+            }
+            if (narrowed.isEmpty()) {
+                filteredOutOnlyNodes.add(node)
+            } else {
+                resolvedFiles.addAll(narrowed.map { it.file })
+            }
+        }
+
+        if (filteredOutPaths.isNotEmpty()) {
+            logger.debug("getEffectedSourceFiles: narrowed out non-matching candidates: " +
+                    filteredOutPaths.toList())
+        }
+        if (filteredOutOnlyNodes.isNotEmpty()) {
+            val filteredFiles = filteredOutOnlyNodes.map { it.sourceFileName }.distinct()
+            logger.debug("getEffectedSourceFiles: all candidates filtered out by module scope: $filteredFiles")
         }
         if (missingSourceNodes.isNotEmpty()) {
             val missingFiles = missingSourceNodes.map { it.sourceFileName }.distinct()
@@ -306,7 +391,338 @@ class CompileEffectAnalyzer(
                 logger.debug("getEffectedSourceFiles: all missing source files are already compiled")
             }
         }
-        return sourceFiles
+        return resolvedFiles.distinctBy { it.stdAbsPath }
+    }
+
+    private fun buildSourceRootIndex(moduleInfos: Map<String, ModuleInfo>): List<Pair<String, List<ModuleInfo>>> {
+        val grouped = linkedMapOf<String, MutableList<ModuleInfo>>()
+        moduleInfos.values.forEach { module ->
+            module.sourceDirs.forEach { sourceDir ->
+                val rootPath = normalizeFilePath(sourceDir).trimEnd('/')
+                if (rootPath.isNotEmpty()) {
+                    grouped.getOrPut(rootPath) { mutableListOf() }.add(module)
+                }
+            }
+        }
+        return grouped.entries
+            .map { (rootPath, modules) -> rootPath to modules.distinctBy { it.name } }
+            .sortedByDescending { it.first.length }
+    }
+
+    private fun resolveCandidateSourceFile(
+        file: File,
+        sourceRootIndex: List<Pair<String, List<ModuleInfo>>>,
+    ): CandidateSourceFile {
+        val normalizedFilePath = normalizeFilePath(file)
+        val matched = sourceRootIndex.firstOrNull { (sourceDirPath, _) ->
+            normalizedFilePath.startsWith("$sourceDirPath/")
+        } ?: return CandidateSourceFile(file = file, modules = emptyList(), relativeParentDir = null)
+        val relativePath = normalizedFilePath.substring(matched.first.length + 1)
+        val lastSlash = relativePath.lastIndexOf('/')
+        val relativeParentDir = if (lastSlash >= 0) relativePath.substring(0, lastSlash) else ""
+        return CandidateSourceFile(
+            file = file,
+            modules = matched.second,
+            relativeParentDir = relativeParentDir,
+        )
+    }
+
+    private fun extractPackageDir(className: String): String? {
+        if (className.isEmpty()) {
+            return null
+        }
+        val internalName = if (className.startsWith("L") && className.endsWith(";")) {
+            className.substring(1, className.length - 1)
+        } else {
+            className
+        }.replace('.', '/')
+        if (internalName.isEmpty()) {
+            return null
+        }
+        val lastSlash = internalName.lastIndexOf('/')
+        return if (lastSlash >= 0) internalName.substring(0, lastSlash) else ""
+    }
+
+    /**
+     * Collects modules participating in the active build from APK roots, androidTest roots,
+     * and already-compiled modules via both compile and runtime project dependencies.
+     */
+    private fun collectActiveModuleNames(
+        activeRootModules: List<ModuleInfo>,
+        compiledFiles: List<ChangedFile>,
+        moduleInfos: Map<String, ModuleInfo>,
+    ): Set<String> {
+        if (activeRootModules.isEmpty() || moduleInfos.isEmpty()) {
+            return emptySet()
+        }
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<ModuleInfo>()
+        fun enqueue(module: ModuleInfo) {
+            val resolved = moduleInfos[module.name] ?: module
+            if (visited.add(resolved.name)) {
+                queue.add(resolved)
+            }
+        }
+        activeRootModules.forEach(::enqueue)
+        moduleInfos.values.filter { it.isAndroidTestModule }.forEach(::enqueue)
+        compiledFiles.map { it.module }.filter { it.name in moduleInfos }.forEach(::enqueue)
+
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            val depNames = current.moduleDependencies.map { it.moduleName } +
+                current.runtimeModuleDependencies.orEmpty().map { it.moduleName }
+            depNames.forEach { depName ->
+                val depModule = moduleInfos[depName] ?: return@forEach
+                if (visited.add(depName)) {
+                    queue.add(depModule)
+                }
+            }
+        }
+        return visited
+    }
+
+    private fun buildReverseDependencyGraph(moduleInfos: Map<String, ModuleInfo>): Map<String, Set<String>> {
+        val dependents = mutableMapOf<String, MutableSet<String>>()
+        moduleInfos.values.forEach { parent ->
+            val depNames = parent.moduleDependencies.map { it.moduleName } +
+                parent.runtimeModuleDependencies.orEmpty().map { it.moduleName }
+            depNames.forEach { depName ->
+                dependents.getOrPut(depName) { mutableSetOf() }.add(parent.name)
+            }
+        }
+        return dependents
+    }
+
+    private fun collectUpwardModuleNames(
+        triggerModuleNames: Set<String>,
+        reverseDeps: Map<String, Set<String>>,
+    ): Set<String> {
+        val visited = mutableSetOf<String>()
+        val queue = ArrayDeque<String>()
+        triggerModuleNames.forEach { name ->
+            if (visited.add(name)) {
+                queue.add(name)
+            }
+        }
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            reverseDeps[current].orEmpty().forEach { parentName ->
+                if (visited.add(parentName)) {
+                    queue.add(parentName)
+                }
+            }
+        }
+        return visited
+    }
+
+    private fun buildTriggerModuleByClassName(
+        stagingFiles: List<CompileOutput>,
+        classObfuscator: ClassObfuscator?,
+    ): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        stagingFiles.forEach { output ->
+            if (output.type != CompileOutput.Type.Dex) {
+                return@forEach
+            }
+            val moduleName = output.relativeModule?.name ?: return@forEach
+            val relativePath = output.relativeFile.path.replace('\\', '/')
+            if (!relativePath.endsWith(".dex")) {
+                return@forEach
+            }
+            val descriptor = "L${relativePath.removeSuffix(".dex")};"
+            result[descriptor] = moduleName
+            classObfuscator?.getOriginClassSigName(descriptor)?.let { originDescriptor ->
+                result.putIfAbsent(originDescriptor, moduleName)
+            }
+        }
+        return result
+    }
+
+    private fun resolveNodeTriggerModules(
+        effectedByClasses: List<String>,
+        triggerModuleByClassName: Map<String, String>,
+        moduleInfos: Map<String, ModuleInfo>,
+        classObfuscator: ClassObfuscator?,
+        fallbackTriggerModules: Set<String>,
+    ): Set<String> {
+        if (effectedByClasses.isEmpty()) {
+            return fallbackTriggerModules
+        }
+        val matched = mutableSetOf<String>()
+        var hasUnmappedTrigger = false
+        effectedByClasses.forEach { triggerClass ->
+            val moduleName = (triggerModuleByClassName[triggerClass]
+                ?: classObfuscator?.getOriginClassSigName(triggerClass)?.let { triggerModuleByClassName[it] })
+                ?.takeIf { it in moduleInfos }
+            if (moduleName != null) {
+                matched.add(moduleName)
+            } else {
+                hasUnmappedTrigger = true
+            }
+        }
+        return if (hasUnmappedTrigger) matched + fallbackTriggerModules else matched
+    }
+
+    private fun narrowCandidatesByModuleScope(
+        candidates: List<CandidateSourceFile>,
+        upwardModules: Set<String>,
+        activeModuleNames: Set<String>,
+        hasGradleMergedModules: Boolean,
+    ): List<CandidateSourceFile> {
+        if (activeModuleNames.isNotEmpty()) {
+            if (upwardModules.isNotEmpty()) {
+                val upwardActive = candidates.filter { candidate ->
+                    candidate.modules.any { it.name in upwardModules && it.name in activeModuleNames }
+                }
+                if (upwardActive.isNotEmpty()) {
+                    return upwardActive
+                }
+            }
+            val activeOnly = candidates.filter { candidate ->
+                candidate.modules.any { it.name in activeModuleNames }
+            }
+            if (activeOnly.isNotEmpty()) {
+                return activeOnly
+            }
+            if (hasGradleMergedModules) {
+                if (upwardModules.isNotEmpty()) {
+                    val upwardGradle = candidates.filter { candidate ->
+                        candidate.modules.any { it.gradleModuleName != null && it.name in upwardModules }
+                    }
+                    if (upwardGradle.isNotEmpty()) {
+                        return upwardGradle
+                    }
+                }
+                return candidates.filter { candidate ->
+                    candidate.modules.any { it.gradleModuleName != null }
+                }
+            }
+        }
+        if (upwardModules.isNotEmpty()) {
+            val upwardOnly = candidates.filter { candidate ->
+                candidate.modules.any { it.name in upwardModules }
+            }
+            if (upwardOnly.isNotEmpty()) {
+                return upwardOnly
+            }
+        }
+        return candidates
+    }
+
+    private fun normalizeFilePath(file: File): String {
+        return file.absoluteFile.normalize().path.replace('\\', '/')
+    }
+
+    /**
+     * Disambiguates multiple module-scoped candidates by declared package header first,
+     * falling back to directory-path matching when declaration metadata is absent.
+     */
+    private fun narrowCandidatesByPackage(
+        candidates: List<CandidateSourceFile>,
+        expectedPackageDir: String?,
+        declaredPackageCache: MutableMap<String, String>,
+    ): List<CandidateSourceFile> {
+        if (candidates.size <= 1 || expectedPackageDir == null) {
+            return candidates
+        }
+        fun declaredPackageDir(candidate: CandidateSourceFile): String? {
+            val key = candidate.file.stdAbsPath
+            val cached = declaredPackageCache.getOrPut(key) {
+                readDeclaredPackageDir(candidate.file) ?: UNKNOWN_DECLARED_PACKAGE
+            }
+            return cached.takeIf { it != UNKNOWN_DECLARED_PACKAGE }
+        }
+
+        val declaredExact = candidates.filter { declaredPackageDir(it) == expectedPackageDir }
+        if (declaredExact.isNotEmpty()) {
+            val unknownDirMatched = candidates.filter {
+                declaredPackageDir(it) == null && it.relativeParentDir == expectedPackageDir
+            }
+            return (declaredExact + unknownDirMatched).distinctBy { it.file.stdAbsPath }
+        }
+
+        val notExplicitlyMismatched = candidates.filter { candidate ->
+            val declared = declaredPackageDir(candidate)
+            declared == null || declared == expectedPackageDir
+        }
+        if (notExplicitlyMismatched.isEmpty()) {
+            return candidates
+        }
+        val dirMatched = notExplicitlyMismatched.filter { it.relativeParentDir == expectedPackageDir }
+        return if (dirMatched.isNotEmpty()) dirMatched else notExplicitlyMismatched
+    }
+
+    private fun readDeclaredPackageDir(file: File): String? {
+        if (!file.isFile) {
+            return null
+        }
+        return try {
+            file.bufferedReader(Charsets.UTF_8).use { reader ->
+                var inBlockComment = false
+                var nonEmptyLinesScanned = 0
+                while (nonEmptyLinesScanned < MAX_PACKAGE_HEADER_LINES) {
+                    val rawLine = reader.readLine() ?: break
+                    val stripped = stripCommentsFromLine(rawLine, inBlockComment)
+                    inBlockComment = stripped.second
+                    val line = stripped.first.removePrefix("\uFEFF").trim()
+                    if (line.isEmpty()) {
+                        continue
+                    }
+                    nonEmptyLinesScanned++
+                    PACKAGE_DECLARATION_REGEX.find(line)?.let { match ->
+                        return match.groupValues[1]
+                            .replace("`", "")
+                            .replace('.', '/')
+                    }
+                    if (TOP_LEVEL_DECLARATION_REGEX.containsMatchIn(line)) {
+                        return ""
+                    }
+                }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun stripCommentsFromLine(line: String, startInBlockComment: Boolean): Pair<String, Boolean> {
+        val sb = StringBuilder(line.length)
+        var inBlock = startInBlockComment
+        var i = 0
+        while (i < line.length) {
+            if (inBlock) {
+                if (i + 1 < line.length && line[i] == '*' && line[i + 1] == '/') {
+                    inBlock = false
+                    i += 2
+                } else {
+                    i++
+                }
+            } else if (i + 1 < line.length && line[i] == '/' && line[i + 1] == '*') {
+                inBlock = true
+                i += 2
+            } else if (i + 1 < line.length && line[i] == '/' && line[i + 1] == '/') {
+                break
+            } else {
+                sb.append(line[i])
+                i++
+            }
+        }
+        return sb.toString() to inBlock
+    }
+
+    private data class CandidateSourceFile(
+        val file: File,
+        val modules: List<ModuleInfo>,
+        val relativeParentDir: String?,
+    )
+
+    companion object {
+        private const val UNKNOWN_DECLARED_PACKAGE = "\u0000"
+        private const val MAX_PACKAGE_HEADER_LINES = 200
+        private val PACKAGE_DECLARATION_REGEX = Regex("""^package\s+([A-Za-z0-9_$.`]+)""")
+        private val TOP_LEVEL_DECLARATION_REGEX = Regex(
+            """^(import|class|interface|object|fun|val|var|enum|record|typealias|sealed|data|value|public|private|internal|protected|abstract|final|open|annotation|expect|actual|inline|suspend)\b""",
+        )
     }
 
     /**

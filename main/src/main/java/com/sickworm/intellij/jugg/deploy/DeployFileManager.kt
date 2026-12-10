@@ -313,7 +313,11 @@ class DeployFileManager(
     }
 
     @Synchronized
-    fun updateModuleInfos(moduleInfos: Map<String, ModuleInfo>, mappingFile: File?) {
+    fun updateModuleInfos(
+        moduleInfos: Map<String, ModuleInfo>,
+        mappingFile: File?,
+        initializeConstRefScan: Boolean = true,
+    ) {
         this.moduleInfos = moduleInfos
         stateTracker.remapUncompiledFiles { changedFile ->
             val isValidModule = moduleInfos[changedFile.module.name] != null ||
@@ -328,14 +332,19 @@ class DeployFileManager(
             it.sourceDirs
         }
         sourceFileManager.init(sourceDirs)
-        if (isConstRefTasksEnabled) {
+        if (initializeConstRefScan && isConstRefTasksEnabled) {
             constRefEngine.initializeFullScan(sourceDirs)
         }
         deployDataGenerator.mappingFile = mappingFile
     }
 
     @Synchronized
-    fun getRecompileFiles(isMinified: Boolean, isCompilingEffectedSourceFiles: Boolean, classObfuscator: ClassObfuscator?): RecompileFiles {
+    fun getRecompileFiles(
+        isMinified: Boolean,
+        isCompilingEffectedSourceFiles: Boolean,
+        classObfuscator: ClassObfuscator?,
+        activeRootModules: List<ModuleInfo> = emptyList(),
+    ): RecompileFiles {
         logger.debug("getRecompileFiles")
         return compileEffectAnalyzer.getRecompileFiles(
             stagingFiles = stateTracker.getStagingFiles(),
@@ -344,6 +353,7 @@ class DeployFileManager(
             isMinified = isMinified,
             isCompilingEffectedSourceFiles = isCompilingEffectedSourceFiles,
             classObfuscator = classObfuscator,
+            activeRootModules = activeRootModules,
         )
     }
 

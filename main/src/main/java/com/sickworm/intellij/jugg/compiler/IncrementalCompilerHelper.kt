@@ -104,7 +104,14 @@ class IncrementalCompilerHelper(
                 ?.let { ClassObfuscator.fromMappingFile(it) }
             logger.trace("[PERF] deployFileManager.getRecompileFiles start, thread=${Thread.currentThread().name}")
             val getRecompileStart = System.currentTimeMillis()
-            val recompileFiles = deployFileManager.getRecompileFiles(compiler.context.isMinified, !compileLoopStatus.isFirstRoundCompile, classObfuscator)
+            val activeRootModules = listOfNotNull(compiler.context.applicationModule) +
+                compiler.context.dynamicFeatureModules.orEmpty()
+            val recompileFiles = deployFileManager.getRecompileFiles(
+                compiler.context.isMinified,
+                !compileLoopStatus.isFirstRoundCompile,
+                classObfuscator,
+                activeRootModules,
+            )
             logger.trace("[PERF] deployFileManager.getRecompileFiles end, cost=${System.currentTimeMillis() - getRecompileStart}ms, thread=${Thread.currentThread().name}")
             val effectedSourceFiles = recompileFiles.effectedSourceFiles
 

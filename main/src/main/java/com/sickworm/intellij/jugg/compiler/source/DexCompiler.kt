@@ -211,6 +211,7 @@ class DexCompiler(
                 it,
                 tempOutput,
                 apkPath = context.getBelongsApkPath(module),
+                relativeModule = module,
                 targetApkPaths = context.getAllBelongsApkPaths(module),
             )
         }
@@ -227,6 +228,7 @@ class DexCompiler(
                 outputFile,
                 task.outputDir,
                 apkPath = it.apkPath,
+                relativeModule = it.relativeModule,
                 targetApkPaths = it.targetApkPaths,
             )
         }

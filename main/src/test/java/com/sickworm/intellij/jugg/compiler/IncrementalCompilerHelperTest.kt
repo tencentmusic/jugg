@@ -19,9 +19,11 @@ import com.sickworm.intellij.jugg.project.info.ModuleInfo
 import org.junit.Test
 import org.mockito.Mockito
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doNothing
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -173,7 +175,7 @@ class IncrementalCompilerHelperTest {
                 redexClasses = emptyList(),
                 juggDeployData = juggDeployData,
             )
-        }.`when`(deployFileManager).getRecompileFiles(false, false, null)
+        }.`when`(deployFileManager).getRecompileFiles(eq(false), eq(false), isNull(), any())
 
         val helper = IncrementalCompilerHelper(
             compiler = compiler,
@@ -251,7 +253,7 @@ class IncrementalCompilerHelperTest {
         assertEquals(compileResult, result.incrementalCompileResult)
         assertEquals("A.kt:1: compile failed", result.incrementalCompileResult?.toVisibleErrorMessage())
         // compile failure must not enter success branch: getRecompileFiles must not be called
-        verify(deployFileManager, never()).getRecompileFiles(any(), any(), any())
+        verify(deployFileManager, never()).getRecompileFiles(any(), any(), anyOrNull(), any())
     }
 
     @Test
@@ -302,7 +304,7 @@ class IncrementalCompilerHelperTest {
         whenever(retryResolver.resolve(any())).thenReturn(true)
         whenever(fileChangesHandler.filter(any())).thenReturn(emptyList())
         whenever(
-            deployFileManager.getRecompileFiles(false, false, null)
+            deployFileManager.getRecompileFiles(eq(false), eq(false), isNull(), any())
         ).thenReturn(
             RecompileFiles(
                 effectedSourceFiles = emptyList(),
@@ -443,7 +445,7 @@ class IncrementalCompilerHelperTest {
         doNothing().whenever(deployFileManager).addStagingFiles(any())
         doNothing().whenever(deployFileManager).awaitConstRefAnalysis(any())
         val getRecompileCallCount = AtomicInteger(0)
-        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull())).thenAnswer {
+        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull(), any())).thenAnswer {
             if (getRecompileCallCount.getAndIncrement() == 0) {
                 RecompileFiles(
                     effectedSourceFiles = listOf(callerFile, defFile),
@@ -525,7 +527,7 @@ class IncrementalCompilerHelperTest {
         doNothing().whenever(deployFileManager).addStagingFiles(any())
         doNothing().whenever(deployFileManager).awaitConstRefAnalysis(any())
         val getRecompileCallCount = AtomicInteger(0)
-        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull())).thenAnswer {
+        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull(), any())).thenAnswer {
             when (getRecompileCallCount.getAndIncrement()) {
                 0 -> RecompileFiles(
                     effectedSourceFiles = listOf(defFile),
@@ -660,7 +662,7 @@ class IncrementalCompilerHelperTest {
         doNothing().whenever(deployFileManager).updateUncompiledFiles(any(), any())
         doNothing().whenever(deployFileManager).addStagingFiles(any())
         doNothing().whenever(deployFileManager).awaitConstRefAnalysis(any())
-        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull())).thenReturn(
+        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull(), any())).thenReturn(
             RecompileFiles(
                 effectedSourceFiles = listOf(safeModeFile, lastCrashFile),
                 redexClasses = emptyList(),
@@ -723,7 +725,7 @@ class IncrementalCompilerHelperTest {
         doNothing().whenever(deployFileManager).updateUncompiledFiles(any(), any())
         doNothing().whenever(deployFileManager).addStagingFiles(any())
         doNothing().whenever(deployFileManager).awaitConstRefAnalysis(any())
-        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull())).thenReturn(
+        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull(), any())).thenReturn(
             RecompileFiles(
                 effectedSourceFiles = listOf(callerFile),
                 redexClasses = emptyList(),
@@ -990,7 +992,7 @@ class IncrementalCompilerHelperTest {
         doNothing().whenever(deployFileManager).updateUncompiledFiles(any(), any())
         doNothing().whenever(deployFileManager).addStagingFiles(any())
         doNothing().whenever(deployFileManager).awaitConstRefAnalysis(any())
-        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull())).thenReturn(
+        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull(), any())).thenReturn(
             RecompileFiles(
                 effectedSourceFiles = listOf(effectedFile),
                 redexClasses = emptyList(),
@@ -1056,7 +1058,7 @@ class IncrementalCompilerHelperTest {
         doNothing().whenever(deployFileManager).updateUncompiledFiles(any(), any())
         doNothing().whenever(deployFileManager).addStagingFiles(any())
         doNothing().whenever(deployFileManager).awaitConstRefAnalysis(any())
-        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull())).thenReturn(
+        whenever(deployFileManager.getRecompileFiles(any(), any(), isNull(), any())).thenReturn(
             RecompileFiles(
                 effectedSourceFiles = listOf(effectedFile),
                 redexClasses = emptyList(),

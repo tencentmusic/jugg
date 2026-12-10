@@ -360,7 +360,7 @@ class JuggCompileHelperTest {
         whenever(fixture.fileChangesHandler.filter(emptyList())).thenReturn(emptyList())
         doReturn(RecompileFiles(emptyList(), emptyList(), JuggDeployData.forDryDeploy(emptyList())))
             .whenever(fixture.deployFileManager)
-            .getRecompileFiles(any(), any(), anyOrNull())
+            .getRecompileFiles(any(), any(), anyOrNull(), any())
         fixture.juggRunningTaskStatusManager.setHasRun("device-1")
 
         val juggCompiler = mock<JuggCompiler>()
@@ -475,7 +475,7 @@ class JuggCompileHelperTest {
         whenever(fixture.pathManager.stagingDir).thenReturn(temporaryFolder.newFolder("staging"))
         doReturn(RecompileFiles(emptyList(), emptyList(), JuggDeployData.forDryDeploy(emptyList())))
             .whenever(fixture.deployFileManager)
-            .getRecompileFiles(any(), any(), anyOrNull())
+            .getRecompileFiles(any(), any(), anyOrNull(), any())
 
         val juggCompiler = mock<JuggCompiler>()
         whenever(juggCompiler.context).thenReturn(mock())

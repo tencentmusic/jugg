@@ -1,6 +1,6 @@
 # Deployment Data and Class-Effect Analysis
 
-> Last verified: 2026-10-07
+> Last verified: 2026-12-10
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Scope
@@ -63,6 +63,8 @@ DeployDataDatabaseSqLiteHelper.getEffectedClassNodes()
 The static-method filter applies *only* to the initial subclass traversal. Static methods must still reach direct-reference lookup; a legacy method with `MISS_ACCESS` also remains eligible for traversal. Letting a changed `$r8$lambda$` or other static method seed subclass traversal can cascade recompilation through an entire hierarchy. An overridden virtual method stops inherited-method propagation along that branch. Changed class-level generics cover subclass declarations and direct member callers; a source-only generic constraint with no DEX member reference is outside this index's evidence. Member-level signature changes go to the direct method/field query, not whole-class generic propagation. `DexFileNodeCollector` must retain `dalvik.annotation.Signature` on members for this distinction.
 
 For minified builds, `getEffectedClassNodesForMinify()` marks incremental references to R8/ProGuard-removed classes or members as `MINIFY_MEMBER_REMOVED`; `InlineMethodDetector` marks callers with previously inlined copies as `INLINE_IMPL_CHANGE`. Both lead to `DexMinifyCompiler` bytecode compensation. `SOURCE` wins when an inline result merges with an already affected source, because recompilation is stronger than bytecode-only compensation. Recursive affected-source compilation skips a new inline round and does not resend original paths to ConstRef.
+
+When `CompileEffectAnalyzer` maps `SOURCE` nodes to files through `SourceFileManager`, bare filename matches across flavor/region modules are narrowed per node first by module scope and then, when multiple candidates remain, by declared `package` header with directory-path fallback (retaining all module owners of a shared source root): `DexCompiler`/`DexMinifyCompiler` carry `relativeModule` on staged DEX outputs (merging compiled-file fallback modules whenever any trigger class is unmapped), `CmdLineContextManager` populates `DeployFileManager.updateModuleInfos(..., initializeConstRefScan = false)` for CI parity alongside IDEA/Standalone, and `IncrementalCompilerHelper` passes active APK root modules so resolution prefers `upward(triggerModules) ∩ activeModules`, falls back to `activeModules` and Gradle-merged modules (`gradleModuleName != null`), and drops unmerged IDE-only modules when Gradle metadata is present without emitting missing-source warnings. Multi-round deduplication remains owned by `ContinueCompileEffectFilter`.
 
 ## 5. APK Baseline and Resource Boundaries
 

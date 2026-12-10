@@ -223,6 +223,11 @@ class CmdLineContextManager(
         fileChangesHandler.init(baseContext)
         if (initializeApkData) {
             deployFileManager.init(baseContext.apkInfos, emptyList(), null)
+            deployFileManager.updateModuleInfos(
+                baseContext.modules,
+                baseContext.mappingFile,
+                initializeConstRefScan = false,
+            )
         }
         return baseContext
     }
