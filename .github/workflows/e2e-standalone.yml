@@ -249,31 +249,18 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: |
-            bash -euo pipefail <<'EOF'
-            extra_args=()
-            if [[ -n "$E2E_SUITE" ]]; then
-              IFS=',' read -r -a suites <<< "$E2E_SUITE"
-              for s in "${suites[@]}"; do
-                s="${s#"${s%%[![:space:]]*}"}"
-                s="${s%"${s##*[![:space:]]}"}"
-                if [[ -n "$s" ]]; then
-                  extra_args+=(--suite "$s")
-                fi
-              done
-            fi
-            if [[ -n "$E2E_FILTER" ]]; then
-              extra_args+=(--filter "$E2E_FILTER")
-            fi
-            python3 tools/e2e/run_e2e.py \
-              --tier "$E2E_TIER" \
-              --mode "$E2E_MODE" \
-              --workers "$E2E_WORKERS" \
-              --junit-xml "cmd_line/build/test-results/e2e/device-tier-${E2E_TIER}.xml" \
-              --artifacts-dir "cmd_line/build/e2e-artifacts/device-tier-${E2E_TIER}" \
-              --verbose \
-              ${extra_args[@]+"${extra_args[@]}"}
-            EOF
+          # android-emulator-runner@v2 splits `script` on newlines and passes each line to `sh -c`.
+          # Keep this a single folded POSIX command; run_e2e.py natively splits `--suite` and ignores empty values.
+          script: >-
+            python3 tools/e2e/run_e2e.py
+            --tier "$E2E_TIER"
+            --mode "$E2E_MODE"
+            --workers "$E2E_WORKERS"
+            --junit-xml "cmd_line/build/test-results/e2e/device-tier-${E2E_TIER}.xml"
+            --artifacts-dir "cmd_line/build/e2e-artifacts/device-tier-${E2E_TIER}"
+            --verbose
+            --suite="$E2E_SUITE"
+            --filter="$E2E_FILTER"
 
       - name: Upload JUnit XML reports
         if: always()
