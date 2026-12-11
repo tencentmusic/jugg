@@ -775,34 +775,68 @@ class TestDeployCoreFlow(E2eTestCase):
                     context="kmp_compose_resource incremental deploy",
                 )
 
-                # KmpComposeResourceDemoActivity is non-exported; launch it via MainActivity button.
-                self.device.wake_and_unlock()
-                self.device.force_stop(APP_PACKAGE)
-                self.device.start_activity(MAIN_ACTIVITY, wait=True, check=True)
-                self._wait_top_activity_contains("MainActivity")
+                abi = self.device.shell(
+                    "getprop ro.product.cpu.abi",
+                    timeout=15,
+                    check=True,
+                ).stdout.strip()
+                self.assertTrue(abi, "Expected non-empty ro.product.cpu.abi from device")
+                if abi not in ("arm64-v8a", "armeabi-v7a"):
+                    # jvmti_agent bundles only ARM ABIs (armeabi-v7a/arm64-v8a), so its
+                    # ClassLoader#getResource hook cannot load on non-ARM emulators to serve
+                    # legacy Compose 1.6.0 APK-root overlays at runtime. Still verify the
+                    # updated overlay content arrived at the hook's expected sandbox path.
+                    overlay_proc = self.device.shell(
+                        f"run-as {APP_PACKAGE} cat code_cache/.overlay/base.apk/values/strings.xml",
+                        timeout=15,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        overlay_proc.returncode,
+                        0,
+                        f"Expected values/strings.xml overlay under code_cache/.overlay/base.apk "
+                        f"on non-ARM device ({abi}): rc={overlay_proc.returncode}, "
+                        f"stdout={overlay_proc.stdout!r}, stderr={overlay_proc.stderr!r}",
+                    )
+                    self.assertIn(
+                        "Baseline title E2E",
+                        overlay_proc.stdout,
+                        f"Expected updated legacy Compose strings.xml overlay on non-ARM device "
+                        f"({abi}), got: {overlay_proc.stdout!r}",
+                    )
+                else:
+                    # KmpComposeResourceDemoActivity is non-exported; launch it via MainActivity button.
+                    self.device.wake_and_unlock()
+                    self.device.force_stop(APP_PACKAGE)
+                    self.device.start_activity(MAIN_ACTIVITY, wait=True, check=True)
+                    self._wait_top_activity_contains("MainActivity")
 
-                tap_res = self.client.tap(
-                    resource_id="btn_kmp_compose_resource_demo",
-                    timeout=30,
-                )
-                self.assert_cli_ok(tap_res, "tap btn_kmp_compose_resource_demo")
-                self._wait_top_activity_contains("KmpComposeResourceDemoActivity")
+                    tap_res = self.client.tap(
+                        resource_id="btn_kmp_compose_resource_demo",
+                        timeout=30,
+                    )
+                    self.assert_cli_ok(tap_res, "tap btn_kmp_compose_resource_demo")
+                    self._wait_top_activity_contains("KmpComposeResourceDemoActivity")
 
-                # The demo app bundles Compose 1.2 without CompositionDataKt (required by
-                # Dragonfly Compose extraction), so observe the rendered Compose text via
-                # Android's Accessibility hierarchy (uiautomator dump).
-                deadline = time.monotonic() + 15.0
-                last_xml = ""
-                while True:
-                    last_xml = dump_uiautomator_xml(self.device)
-                    if 'text="Baseline title E2E"' in last_xml:
-                        break
-                    if time.monotonic() >= deadline:
-                        self.fail(
-                            "Expected updated KMP Compose string 'Baseline title E2E' "
-                            f"in uiautomator dump; snippet={last_xml[:2000]}"
-                        )
-                    time.sleep(0.5)
+                    # The demo app bundles Compose 1.2 without CompositionDataKt (required by
+                    # Dragonfly Compose extraction), so observe the rendered Compose text via
+                    # Android's Accessibility hierarchy (uiautomator dump).
+                    deadline = time.monotonic() + 15.0
+                    last_xml = ""
+                    while True:
+                        last_xml = dump_uiautomator_xml(self.device)
+                        if 'text="Baseline title E2E"' in last_xml:
+                            break
+                        if time.monotonic() >= deadline:
+                            visible_texts = [
+                                t for t in re.findall(r'text="([^"]*)"', last_xml) if t
+                            ]
+                            self.fail(
+                                "Expected updated KMP Compose string 'Baseline title E2E' "
+                                f"in uiautomator dump; texts={visible_texts!r}, "
+                                f"snippet={last_xml[:2000]}"
+                            )
+                        time.sleep(0.5)
             finally:
                 self._restore_and_sync_baseline("kmp_compose_resource")
 
