@@ -9,4 +9,4 @@ import jugglib
 
 
 def cmd_clean_reinstall(args: list[str]) -> None:
-    jugglib.simple_call("clean-reinstall")
+    jugglib.compile_call("clean-reinstall", progress_msg="Reinstalling")

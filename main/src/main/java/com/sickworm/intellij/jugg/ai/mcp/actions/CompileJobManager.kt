@@ -251,6 +251,7 @@ object CompileJobManager {
                 isCompileSuccess = normalizedResult.isCompileSuccess,
                 isDeploySuccess = normalizedResult.isDeploySuccess,
                 targetDevices = normalizedResult.targetDevices,
+                runResult = publicRunResult(normalizedResult, normalizedStatus),
             )
         }
 
@@ -298,6 +299,7 @@ object CompileJobManager {
                 isCompileSuccess = normalizedResult.isCompileSuccess,
                 isDeploySuccess = normalizedResult.isDeploySuccess,
                 targetDevices = normalizedResult.targetDevices,
+                runResult = publicRunResult(normalizedResult, normalizedStatus),
             )
             CompileJobTriggerResult(
                 accepted = true,
@@ -313,6 +315,14 @@ object CompileJobManager {
                 targetDevices = normalizedResult.targetDevices,
             )
         }
+    }
+
+    private fun publicRunResult(result: CompileJobExecutionResult, normalizedStatus: String): RunResult? {
+        if (normalizedStatus == "running") {
+            return null
+        }
+        // Mirror CompileAndDeployMcpToolAction.deployAction: emit runResult only when run invocation succeeded.
+        return result.runInvocationResult?.takeIf { it.isSuccess }?.runResult
     }
 
     private fun resolveRunResultStatus(runResult: RunResult, isSkipDeploy: Boolean): String {
@@ -449,4 +459,5 @@ data class CompileJobStatus(
     val isDeploySuccess: Boolean? = null,
     val targetDevices: List<TargetDeviceInfo> = emptyList(),
     val indicatorText: String = "",
+    val runResult: RunResult? = null,
 )

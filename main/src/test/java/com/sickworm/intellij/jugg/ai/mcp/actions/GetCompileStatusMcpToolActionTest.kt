@@ -1,5 +1,6 @@
 package com.sickworm.intellij.jugg.ai.mcp.actions
 
+import com.google.gson.JsonObject
 import com.intellij.execution.ExecutionResult
 import com.intellij.execution.Executor
 import com.intellij.execution.configurations.RunProfile
@@ -209,6 +210,135 @@ class GetCompileStatusMcpToolActionTest {
         val indicator = data["indicator"] as? Map<String, Any>
         Assert.assertEquals("Configured :app...", indicator?.get("text"))
         Assert.assertTrue("expected early wakeup on indicator change, elapsed=$elapsedMs", elapsedMs < 1_000L)
+    }
+
+    @Test
+    fun testTerminalSuccessReturnsPublicRunResultMatchingSchema() {
+        CompileJobManager.softTimeoutMillisOverrideForTest = 1L
+        val release = java.util.concurrent.CountDownLatch(1)
+        val runtime = runtimeWithInvocation {
+            release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            JuggRunInvocationResult(
+                isSuccess = true,
+                runResult = RunResult(
+                    isGradleCompile = false,
+                    isCompileSuccess = true,
+                    isDeploySuccess = true,
+                    isCancel = false,
+                    isNeedResetHasRun = false,
+                    compiledFiles = listOf("/fake/project/Foo.kt"),
+                    deployedFiles = listOf("/fake/project/Foo.kt"),
+                ),
+            )
+        }
+        val triggerResult = CompileAndDeployMcpToolAction().execute(mapOf("projectDir" to "/fake/project"), runtime)
+        @Suppress("UNCHECKED_CAST")
+        val jobId = (triggerResult.data as Map<String, Any>)["jobId"] as String
+
+        val action = GetCompileStatusMcpToolAction()
+        @Suppress("UNCHECKED_CAST")
+        val runningData = action.execute(
+            mapOf("projectDir" to "/fake/project", "jobId" to jobId, "waitTimeoutMs" to 0),
+            runtime,
+        ).data as Map<String, Any?>
+        Assert.assertEquals("running", runningData["status"])
+        Assert.assertFalse(runningData.containsKey("runResult"))
+
+        release.countDown()
+        val terminalResult = action.execute(
+            mapOf("projectDir" to "/fake/project", "jobId" to jobId, "waitTimeoutMs" to 2_000),
+            runtime,
+        )
+        Assert.assertEquals(McpToolStatus.OK, terminalResult.status)
+        @Suppress("UNCHECKED_CAST")
+        val terminalData = terminalResult.data as Map<String, Any?>
+        val runResult = terminalData["runResult"] as? JsonObject
+        Assert.assertNotNull("expected runResult JsonObject in terminal status: $terminalData", runResult)
+        Assert.assertEquals(false, runResult!!.get("isGradleCompile").asBoolean)
+        Assert.assertEquals(true, runResult.get("isCompileSuccess").asBoolean)
+        Assert.assertEquals(true, runResult.get("isDeploySuccess").asBoolean)
+        Assert.assertEquals(false, runResult.get("isCancel").asBoolean)
+        Assert.assertEquals(false, runResult.get("isNeedResetHasRun").asBoolean)
+        Assert.assertEquals(0, runResult.getAsJsonArray("errorLog").size())
+        Assert.assertFalse(runResult.has("compiledFiles"))
+        Assert.assertFalse(runResult.has("deployedFiles"))
+        val schemaProps = action.definition.outputSchema?.properties?.get("data")?.properties
+        Assert.assertTrue("expected runResult in outputSchema", schemaProps?.containsKey("runResult") == true)
+    }
+
+    @Test
+    fun testTerminalInvocationFailureOmitsRunResult() {
+        CompileJobManager.softTimeoutMillisOverrideForTest = 1L
+        val runtime = runtimeWithInvocation {
+            Thread.sleep(60L)
+            JuggRunInvocationResult(
+                isSuccess = false,
+                runResult = RunResult(
+                    isGradleCompile = false,
+                    isCompileSuccess = false,
+                    isDeploySuccess = false,
+                    isCancel = false,
+                    failedReason = "compile failed",
+                ),
+                errorMessage = "compile failed",
+            )
+        }
+        val triggerResult = CompileAndDeployMcpToolAction().execute(mapOf("projectDir" to "/fake/project"), runtime)
+        @Suppress("UNCHECKED_CAST")
+        val jobId = (triggerResult.data as Map<String, Any>)["jobId"] as String
+
+        val terminalResult = GetCompileStatusMcpToolAction().execute(
+            mapOf("projectDir" to "/fake/project", "jobId" to jobId, "waitTimeoutMs" to 2_000),
+            runtime,
+        )
+        Assert.assertEquals(McpToolStatus.ERROR, terminalResult.status)
+        @Suppress("UNCHECKED_CAST")
+        val terminalData = terminalResult.data as Map<String, Any?>
+        Assert.assertEquals("failed", terminalData["status"])
+        Assert.assertFalse(terminalData.containsKey("runResult"))
+    }
+
+    private fun runtimeWithInvocation(
+        invocation: () -> JuggRunInvocationResult,
+    ): IMcpRuntime {
+        return object : com.sickworm.intellij.jugg.ai.mcp.TestMcpRuntime() {
+            override val logger: com.intellij.openapi.diagnostic.Logger
+                get() = com.intellij.openapi.diagnostic.Logger.getInstance("GetCompileStatusTestRuntime")
+
+            override val deployTargetManager: IDeployTargetManager
+                get() = throw UnsupportedOperationException("not used in this test")
+
+            override val forceGradleCompileHelper: ForceGradleCompileHelper = object : ForceGradleCompileHelper() {
+                override fun executeGradleCompile(autoConfirm: Boolean, useCleanAndReinstall: Boolean) {
+                    throw UnsupportedOperationException("not used in this test")
+                }
+
+                override fun executeGradleCompileBlocking(autoConfirm: Boolean, useCleanAndReinstall: Boolean): GradleCompileExecutionResult {
+                    throw UnsupportedOperationException("not used in this test")
+                }
+
+                override fun resolveExecutionType(): String = "local"
+            }
+
+            override val juggConfigurationRunner: IJuggConfigurationRunner = object : IJuggConfigurationRunner {
+                override val isCompiling: Boolean = false
+                override fun runTask(options: JuggGradleCompileOptions, compileUiHandler: CompileUiHandler, executor: Executor?, runProfile: RunProfile?, androidTestRunSpec: AndroidTestRunSpec?): ExecutionResult {
+                    throw UnsupportedOperationException("not used in this test")
+                }
+
+                override fun forceReInstallNextTime() {
+                    throw UnsupportedOperationException("not used in this test")
+                }
+
+                override fun runFirstConfiguration(
+                    isRpcMode: Boolean,
+                    isSkipDeploy: Boolean,
+                    isAlwaysRestartApp: Boolean,
+                ): JuggRunInvocationResult = invocation()
+            }
+
+            override fun isAppReadyDeploy(): Boolean = true
+        }
     }
 
     private fun runtimeWithDynamicIndicator(

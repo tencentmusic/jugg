@@ -53,6 +53,31 @@ class GetCompileStatusMcpToolAction : McpToolAction {
                         ),
                         "isCompileSuccess" to McpJsonSchemaProperty(type = "boolean", description = "Whether compilation succeeded. Absent when unknown (e.g. job running or not found)."),
                         "isDeploySuccess" to McpJsonSchemaProperty(type = "boolean", description = "Whether deployment succeeded. Absent when deployment was skipped or not applicable (e.g. compile-only)."),
+                        "runResult" to McpJsonSchemaProperty(
+                            type = "object",
+                            description = "Public run summary for terminal compile, deploy, clean-reinstall, and instrument jobs when run invocation succeeded.",
+                            properties = mapOf(
+                                "isGradleCompile" to McpJsonSchemaProperty(type = "boolean"),
+                                "isCompileSuccess" to McpJsonSchemaProperty(type = "boolean"),
+                                "isDeploySuccess" to McpJsonSchemaProperty(type = "boolean"),
+                                "isCancel" to McpJsonSchemaProperty(type = "boolean"),
+                                "isNeedResetHasRun" to McpJsonSchemaProperty(type = "boolean"),
+                                "errorLog" to McpJsonSchemaProperty(
+                                    type = "array",
+                                    items = McpJsonSchemaProperty(type = "string"),
+                                ),
+                                "failedReason" to McpJsonSchemaProperty(type = "string"),
+                            ),
+                            required = listOf(
+                                "isGradleCompile",
+                                "isCompileSuccess",
+                                "isDeploySuccess",
+                                "isCancel",
+                                "isNeedResetHasRun",
+                                "errorLog",
+                            ),
+                            additionalProperties = false,
+                        ),
                         "targetDevices" to McpToolSchemas.targetDevicesProperty,
                         "detail" to McpJsonSchemaProperty(type = "string", description = "Preview of compile/deploy diagnostic output when available."),
                         "detailLength" to McpJsonSchemaProperty(type = "number", description = "Original diagnostic output length before preview truncation."),
@@ -96,6 +121,11 @@ class GetCompileStatusMcpToolAction : McpToolAction {
         )
         state.isCompileSuccess?.let { data["isCompileSuccess"] = it }
         state.isDeploySuccess?.let { data["isDeploySuccess"] = it }
+        if (state.status != "running") {
+            state.runResult?.let { runResult ->
+                data["runResult"] = with(CompileAndDeployMcpToolAction) { runResult.toPublicJson() }
+            }
+        }
         if (state.targetDevices.isNotEmpty()) {
             data["targetDevices"] = state.targetDevices.toPublicTargetDevices()
         }

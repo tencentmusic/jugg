@@ -553,5 +553,72 @@ class WaitLogsBuildParamsTest(unittest.TestCase):
         self.assertEqual(result["marker"], "DONE")
 
 
+class CleanReinstallCommandTest(unittest.TestCase):
+
+    def setUp(self):
+        from cmd import cmd_clean_reinstall
+        self.command = cmd_clean_reinstall
+        self.original_json_mode = cmd_clean_reinstall.jugglib.json_mode
+
+    def tearDown(self):
+        self.command.jugglib.json_mode = self.original_json_mode
+
+    def test_polls_running_job_until_terminal_result_and_preserves_log_path(self):
+        self.command.jugglib.json_mode = True
+        calls = []
+        responses = [
+            {
+                "result": {
+                    "structuredContent": {
+                        "status": "OK",
+                        "message": "The task is still running.",
+                        "data": {
+                            "accepted": True,
+                            "jobId": "job-reinstall-1",
+                            "isFinal": False,
+                            "status": "running",
+                            "logPath": "/tmp/reinstall.log",
+                        },
+                        "artifacts": [],
+                    }
+                }
+            },
+            {
+                "result": {
+                    "structuredContent": {
+                        "status": "OK",
+                        "message": "get-compile-status executed successfully.",
+                        "data": {
+                            "jobId": "job-reinstall-1",
+                            "status": "success",
+                            "isCompileSuccess": True,
+                            "isDeploySuccess": True,
+                        },
+                        "artifacts": [],
+                    }
+                }
+            },
+        ]
+
+        def fake_raw_call(_port, tool, params):
+            calls.append((tool, params))
+            return responses.pop(0)
+
+        stdout = io.StringIO()
+        with patch.object(self.command.jugglib, "resolve_project_dir", return_value="/proj"), \
+             patch.object(self.command.jugglib, "resolve_port", return_value=12320), \
+             patch.object(self.command.jugglib, "wait_for_compile_idle"), \
+             patch.object(self.command.jugglib, "raw_call", side_effect=fake_raw_call), \
+             contextlib.redirect_stdout(stdout):
+            self.command.cmd_clean_reinstall([])
+
+        self.assertEqual(["clean-reinstall", "get-compile-status"], [tool for tool, _ in calls])
+        self.assertEqual("job-reinstall-1", calls[1][1]["jobId"])
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual("success", payload["data"]["status"])
+        self.assertIs(True, payload["data"]["isDeploySuccess"])
+        self.assertEqual("/tmp/reinstall.log", payload["data"]["logPath"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -342,7 +342,7 @@ class CompileAndDeployMcpToolAction : McpToolAction {
             )
         }
 
-        private fun RunResult.toPublicJson(): JsonObject = JsonObject().apply {
+        internal fun RunResult.toPublicJson(): JsonObject = JsonObject().apply {
             addProperty("isGradleCompile", isGradleCompile)
             addProperty("isCompileSuccess", isCompileSuccess)
             addProperty("isDeploySuccess", isDeploySuccess)
