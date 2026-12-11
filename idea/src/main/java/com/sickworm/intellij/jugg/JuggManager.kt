@@ -1062,6 +1062,20 @@ class JuggManager @TestOnly constructor(
                 updateConfiguration(settings)
             }
 
+            @Suppress("OVERRIDE_DEPRECATION")
+            override fun runConfigurationRemoved(settings: RunnerAndConfigurationSettings) {
+                if (settings.configuration !is JuggRunConfiguration) {
+                    return
+                }
+                taskRunnerManager.runBackgroundSafe("Delete CLI run configuration", isProjectWrite = true) {
+                    try {
+                        ideaCliRunConfigurationManager.onRunConfigurationRemoved(settings)
+                    } catch (e: Throwable) {
+                        logger.warn("Delete CLI run configuration failed", e)
+                    }
+                }
+            }
+
             private fun updateConfiguration(settings: RunnerAndConfigurationSettings) {
                 taskRunnerManager.runBackgroundSafe("Update CLI run configuration", isProjectWrite = true) {
                     try {

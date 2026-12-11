@@ -44,6 +44,7 @@ class IdeaCliRunConfigurationManager(
         val selected = created.firstOrNull() ?: return false
         runManager.selectedConfiguration = selected.first
         selectConfiguration(selected.second.id)
+        pruneOrphanConfigurations(existingSettings + created.map { it.first }, created.map { it.second })
         return true
     }
 
@@ -61,6 +62,7 @@ class IdeaCliRunConfigurationManager(
                 configurations += createdConfiguration
             }
         selectActiveVariant(settings, configurations, projectInfo, factory, suggestions)
+        pruneOrphanConfigurations(settings, configurations)
         return configurations
     }
 
@@ -81,6 +83,7 @@ class IdeaCliRunConfigurationManager(
         val selected = created.firstOrNull() ?: return false
         runManager.selectedConfiguration = selected.first
         selectConfiguration(selected.second.id)
+        pruneOrphanConfigurations(existingSettings + created.map { it.first }, created.map { it.second })
         return true
     }
 
@@ -192,6 +195,23 @@ class IdeaCliRunConfigurationManager(
         val selectedId = (runManager.selectedConfiguration?.configuration as? JuggRunConfiguration)?.state?.cliRunConfigurationId
         if (selectedId == configuration.id) {
             selectConfiguration(configuration.id)
+        }
+    }
+
+    fun onRunConfigurationRemoved(settings: RunnerAndConfigurationSettings) {
+        if (settings.configuration !is JuggRunConfiguration) {
+            return
+        }
+        val removedId = settings.cliRunConfigurationId()?.takeIf(::isUuid) ?: return
+        val remainingSettings = runManager.getConfigurationSettingsList(JuggConfigurationType::class.java)
+            .filterNot { isSameConfiguration(it, settings) }
+        if (remainingSettings.any { it.cliRunConfigurationId() == removedId }) {
+            logger.debug("Keep CLI run configuration $removedId because another IDEA configuration still references it")
+            return
+        }
+        deleteConfiguration(removedId, settings.name)
+        if (store.loadCurrent() == null) {
+            resolveFallbackCurrentId(remainingSettings)?.let(::selectConfiguration)
         }
     }
 
@@ -387,6 +407,68 @@ class IdeaCliRunConfigurationManager(
         if (selectedId != null && configurations.any { it.id == selectedId }) {
             selectConfiguration(selectedId)
         }
+        pruneOrphanConfigurations(settings, configurations)
+    }
+
+    /**
+     * Deletes orphaned IDEA-owned and auto-generated project-info profiles from the shared store when
+     * IDEA has at least one persisted usable configuration, while preserving CLI-created profiles.
+     */
+    private fun pruneOrphanConfigurations(
+        activeSettings: List<RunnerAndConfigurationSettings>,
+        persistedConfigurations: List<CliRunConfiguration>,
+    ) {
+        if (persistedConfigurations.isEmpty() || !hasUsableConfiguration(activeSettings)) {
+            return
+        }
+        val activeIds = HashSet<String>()
+        activeSettings.mapNotNullTo(activeIds) { it.cliRunConfigurationId()?.takeIf(::isUuid) }
+        persistedConfigurations.mapTo(activeIds) { it.id }
+        if (activeIds.isEmpty()) {
+            return
+        }
+        val storedConfigurations = try {
+            store.loadAll()
+        } catch (e: Throwable) {
+            logger.warn("Load CLI run configurations for orphan pruning failed", e)
+            return
+        }
+        var deletedAny = false
+        for (stored in storedConfigurations) {
+            if (stored.id in activeIds) continue
+            if (stored.generatedBy != GENERATED_BY_IDEA && stored.generatedBy != GENERATED_BY_PROJECT_INFO) continue
+            if (deleteConfiguration(stored.id, stored.name)) {
+                deletedAny = true
+            }
+        }
+        if (deletedAny && store.loadCurrent() == null) {
+            resolveFallbackCurrentId(activeSettings)?.let(::selectConfiguration)
+        }
+    }
+
+    private fun resolveFallbackCurrentId(remainingSettings: List<RunnerAndConfigurationSettings>): String? {
+        val storedIds = try {
+            store.loadAll().map { it.id }
+        } catch (e: Throwable) {
+            logger.warn("Load CLI run configurations for pointer recovery failed", e)
+            return null
+        }
+        if (storedIds.isEmpty()) {
+            return null
+        }
+        val storedIdSet = storedIds.toSet()
+        val selectedId = runManager.selectedConfiguration
+            ?.takeIf { selected -> remainingSettings.any { isSameConfiguration(it, selected) } }
+            ?.cliRunConfigurationId()
+            ?.takeIf { it in storedIdSet }
+        if (selectedId != null) {
+            return selectedId
+        }
+        val remainingIdeaId = remainingSettings
+            .asSequence()
+            .mapNotNull { it.cliRunConfigurationId() }
+            .firstOrNull { it in storedIdSet }
+        return remainingIdeaId ?: storedIds.first()
     }
 
     private fun saveConfiguration(configuration: CliRunConfiguration) {
@@ -394,6 +476,19 @@ class IdeaCliRunConfigurationManager(
             store.save(configuration)
         } catch (e: Throwable) {
             logger.warn("Save CLI run configuration failed, configuration=${configuration.name}", e)
+        }
+    }
+
+    private fun deleteConfiguration(id: String, name: String): Boolean {
+        return try {
+            val deleted = store.delete(id)
+            if (deleted) {
+                logger.debug("Deleted stale CLI run configuration $name, id=$id")
+            }
+            deleted
+        } catch (e: Throwable) {
+            logger.warn("Delete CLI run configuration failed, configuration=$name, id=$id", e)
+            false
         }
     }
 
@@ -627,4 +722,9 @@ class IdeaCliRunConfigurationManager(
     )
 
     private data class GeneratedCommand(val modulePath: String, val variant: String)
+
+    companion object {
+        private const val GENERATED_BY_IDEA = "idea"
+        private const val GENERATED_BY_PROJECT_INFO = "gradle-project-info"
+    }
 }

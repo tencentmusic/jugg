@@ -1154,6 +1154,143 @@ class IdeaCliRunConfigurationFlowTest {
         assertEquals(SyncMode.RSYNC_SIMPLE.modeName, existingOptions.syncMode)
     }
 
+    @Test
+    fun `idea import and sync prune orphan idea and project-info profiles while keeping cli profiles`() {
+        val fixture = fixture("prune_orphans", includePaid = false)
+        val staleIdea = CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "jugg:app",
+            generatedBy = "idea",
+            generatedAt = 1L,
+            moduleName = "app",
+            variant = "debug",
+            buildTarget = BuildTarget.APP,
+            compileCommand = "./gradlew :app:assembleDebug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+        )
+        val staleProjectInfo = CliRunConfigurationGenerator.generateForModuleIdentity(
+            modulePath = "app",
+            moduleName = "app",
+            variant = "debug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+            generatedAt = 1L,
+        )
+        val cliProfile = CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "cli custom",
+            generatedBy = "cli",
+            generatedAt = 2L,
+            moduleName = "app",
+            variant = "debug",
+            buildTarget = BuildTarget.APP,
+            compileCommand = "./gradlew :app:assembleDebug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+        )
+        fixture.store.save(staleIdea)
+        fixture.store.save(staleProjectInfo)
+        fixture.store.save(cliProfile)
+        fixture.store.select(staleProjectInfo.id)
+
+        val activeOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val active = juggSettings("jugg:app", activeOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(active))
+        // Non-Jugg config selected so pointer recovery after pruning is also exercised.
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(null)
+
+        assertTrue(fixture.manager.ensureConfiguration())
+
+        val activeId = activeOptions.cliRunConfigurationId!!
+        assertNull(fixture.store.load(staleIdea.id))
+        assertNull(fixture.store.load(staleProjectInfo.id))
+        assertNotNull(fixture.store.load(cliProfile.id))
+        assertNotNull(fixture.store.load(activeId))
+        assertEquals(setOf(activeId, cliProfile.id), fixture.store.loadAll().map { it.id }.toSet())
+        assertEquals(activeId, fixture.store.loadCurrent()?.id)
+
+        // Sync reconciliation also prunes newly orphaned idea profiles while keeping cli profiles.
+        val secondStaleIdea = staleIdea.copy(id = java.util.UUID.randomUUID().toString())
+        fixture.store.save(secondStaleIdea)
+
+        fixture.manager.reconcileActiveBuildVariants(listOf(suggestion("app", "debug")))
+
+        assertNull(fixture.store.load(secondStaleIdea.id))
+        assertEquals(setOf(activeId, cliProfile.id), fixture.store.loadAll().map { it.id }.toSet())
+    }
+
+    @Test
+    fun `removing an idea configuration deletes its store profile and repairs current pointer`() {
+        val fixture = fixture("remove_sync", includePaid = false)
+        val firstOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val secondOptions = ideaOptions("./gradlew :app:assembleRelease", "app/build/outputs/apk/release/*.apk")
+        val first = juggSettings("jugg:app", firstOptions)
+        val second = juggSettings("jugg:app:release", secondOptions)
+        val currentList = mutableListOf(first, second)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenAnswer { currentList.toList() }
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(first)
+        assertTrue(fixture.manager.ensureConfiguration())
+        val firstId = firstOptions.cliRunConfigurationId!!
+        val secondId = secondOptions.cliRunConfigurationId!!
+        assertEquals(firstId, fixture.store.loadCurrent()?.id)
+
+        currentList.remove(first)
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(second)
+        fixture.manager.onRunConfigurationRemoved(first)
+
+        assertNull(fixture.store.load(firstId))
+        assertNotNull(fixture.store.load(secondId))
+        assertEquals(secondId, fixture.store.loadCurrent()?.id)
+    }
+
+    @Test
+    fun `removing a duplicate configuration does not delete a store id still referenced by another config`() {
+        val fixture = fixture("remove_shared_id", includePaid = false)
+        val originalOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
+        val original = juggSettings("jugg:app", originalOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(original)
+        assertTrue(fixture.manager.ensureConfiguration())
+        val sharedId = originalOptions.cliRunConfigurationId!!
+
+        val duplicateOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk").apply {
+            cliRunConfigurationId = sharedId
+        }
+        val duplicate = juggSettings("jugg:app copy", duplicateOptions)
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(original))
+
+        fixture.manager.onRunConfigurationRemoved(duplicate)
+
+        assertNotNull(fixture.store.load(sharedId))
+        assertEquals(sharedId, fixture.store.loadCurrent()?.id)
+    }
+
+    @Test
+    fun `idea import preserves existing store profiles when no idea configuration can be persisted`() {
+        val fixture = fixture("keep_fallback_when_unpersisted", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+        val fallback = CliRunConfigurationGenerator.generateForModuleIdentity(
+            modulePath = "app",
+            moduleName = "app",
+            variant = "debug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+            generatedAt = 1L,
+        )
+        fixture.store.save(fallback)
+        fixture.store.select(fallback.id)
+
+        val custom = juggSettings("custom", ideaOptions("./gradlew customTask", "custom.apk"))
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(custom))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(custom)
+
+        assertTrue(fixture.manager.ensureConfiguration())
+
+        assertNotNull(fixture.store.load(fallback.id))
+        assertEquals(fallback.id, fixture.store.loadCurrent()?.id)
+    }
+
     private fun remoteTemplate(): RunConfigurationTemplate {
         return RunConfigurationTemplate.default.copy(
             isRemoteCompile = true,
