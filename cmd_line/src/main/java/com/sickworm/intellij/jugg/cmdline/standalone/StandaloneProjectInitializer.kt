@@ -60,14 +60,16 @@ class StandaloneProjectInitializer(
             compileCommand,
             normalizeGradlewLineEndings = !isWindows,
         )
+        val compileEnv = compileEnvironmentSource.buildCompileEnv(logger)
         val command = CompileProjectCommand(
             compileCommand,
             pathManager.projectDir.path,
             pathManager.initGradleFilePath.path,
             logger = logger,
+            compileEnv = compileEnv,
         )
         return CmdExecutor(logger, isLogAllDebug = true)
-            .invoke(command, compileEnvironmentSource.buildCompileEnv(logger)) == 0 && pathManager.gradleProjectInfoFile.isFile
+            .invoke(command, compileEnv) == 0 && pathManager.gradleProjectInfoFile.isFile
     }
 
     private fun com.sickworm.intellij.jugg.project.runtime.CliRunConfiguration.toResult(message: String) =

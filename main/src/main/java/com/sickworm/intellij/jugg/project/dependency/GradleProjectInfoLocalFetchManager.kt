@@ -263,14 +263,15 @@ class GradleProjectInfoLocalFetchManager(
                 finalCompileCommand += " --no-daemon"
             }
 
+            val compileEnv = compileEnvironmentSource.buildCompileEnv(logger)
             val localFetchCommand = CompileProjectCommand(
                 finalCompileCommand,
                 pathManager.projectDir.path,
                 pathManager.initGradleFilePath.path,
                 logger = logger,
                 buildTarget = buildTarget,
+                compileEnv = compileEnv,
             )
-            val compileEnv = compileEnvironmentSource.buildCompileEnv(logger)
             synchronized(this) {
                 if (isClosed) {
                     return false

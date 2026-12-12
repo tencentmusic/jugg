@@ -148,6 +148,8 @@ open class CompileProjectCommand(
     private val logger: Logger? = null,
     private val buildTarget: BuildTarget = BuildTarget.APP,
     private val libraryTestApkGradleTasks: List<String> = emptyList(),
+    private val compileEnv: List<String>? = null,
+    private val isRemote: Boolean = false,
 ) : BaseSshCommand() {
 
     val isNormalGradleCommand: Boolean = isNormalGradleCommand(compileCommand)
@@ -167,7 +169,12 @@ open class CompileProjectCommand(
         var suffix = ""
         if (isNormalGradleCommand) {
             suffix += ConfigurationCacheCompatHelper.getDisableArgsIfEnabled(
-                File(localProjectPath), compileCommand, logger)
+                File(localProjectPath),
+                compileCommand,
+                logger,
+                compileEnv = compileEnv,
+                includeUserGradleProperties = !isRemote,
+            )
             suffix += GradleDaemonArgHelper.getDisableArgsIfEnabled(compileCommand)
             suffix += buildTarget.gradlePropertyArgument()
             suffix += libraryTestTasksGradlePropertyArgument()
@@ -403,6 +410,8 @@ class DiffLibraryChangesCommand(
     incDeployTimes: Int,
     localProjectPath: String = projectPath,
     buildTarget: BuildTarget,
+    compileEnv: List<String>? = null,
+    isRemote: Boolean = false,
 ) : CompileProjectCommand(
     "./gradlew --dry-run" +
             " -P${GradleProjectInfoReaderManager.PARAM_DIFF_MODE}=true" +
@@ -411,6 +420,8 @@ class DiffLibraryChangesCommand(
     initGradleFileRelativePath,
     localProjectPath = localProjectPath,
     buildTarget = buildTarget,
+    compileEnv = compileEnv,
+    isRemote = isRemote,
 )
 
 /**

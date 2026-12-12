@@ -118,4 +118,50 @@ class SshAndRsyncCommandTest {
             assertTrue(winCommand.contains("-I \"build/jugg/init.gradle\""))
         }
     }
+
+    @Test
+    fun `CompileProjectCommand honors GRADLE_USER_HOME locally and ignores host user properties when remote`() {
+        val localDir = folder.newFolder("proj-cc")
+        val gradleUserHome = folder.newFolder("custom-gradle-home")
+        File(gradleUserHome, "gradle.properties").writeText("org.gradle.configuration-cache=true\n")
+        val env = listOf("GRADLE_USER_HOME=${gradleUserHome.absolutePath}")
+
+        val localCmd = CompileProjectCommand(
+            compileCommand = "./gradlew :app:assembleDebug",
+            projectPath = localDir.path,
+            initGradleFileRelativePath = "build/jugg/init.gradle",
+            compileEnv = env,
+        ).baseCommand
+        assertTrue(
+            "Local command should disable configuration cache from GRADLE_USER_HOME: $localCmd",
+            localCmd.contains("-Dorg.gradle.configuration-cache=false"),
+        )
+
+        val remoteCmd = CompileProjectCommand(
+            compileCommand = "./gradlew :app:assembleDebug",
+            projectPath = "/remote/workspace/proj",
+            initGradleFileRelativePath = "build/jugg/init.gradle",
+            localProjectPath = localDir.path,
+            compileEnv = env,
+            isRemote = true,
+        ).baseCommand
+        assertFalse(
+            "Remote command must not read host GRADLE_USER_HOME gradle.properties: $remoteCmd",
+            remoteCmd.contains("-Dorg.gradle.configuration-cache=false"),
+        )
+
+        File(localDir, "gradle.properties").writeText("org.gradle.configuration-cache=true\n")
+        val remoteWithProjectPropCmd = CompileProjectCommand(
+            compileCommand = "./gradlew :app:assembleDebug",
+            projectPath = "/remote/workspace/proj",
+            initGradleFileRelativePath = "build/jugg/init.gradle",
+            localProjectPath = localDir.path,
+            compileEnv = env,
+            isRemote = true,
+        ).baseCommand
+        assertTrue(
+            "Remote command should still honor synced project gradle.properties: $remoteWithProjectPropCmd",
+            remoteWithProjectPropCmd.contains("-Dorg.gradle.configuration-cache=false"),
+        )
+    }
 }

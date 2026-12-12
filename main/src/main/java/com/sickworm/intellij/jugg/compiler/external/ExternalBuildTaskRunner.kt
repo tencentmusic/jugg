@@ -3,6 +3,7 @@ package com.sickworm.intellij.jugg.compiler.external
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.CompileTask
 import com.sickworm.intellij.jugg.compiler.isWindows
+import com.sickworm.intellij.jugg.gradle.compile.ConfigurationCacheCompatHelper
 import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
 import com.sickworm.intellij.jugg.project.info.ExternalBuildInfoRequest
 import com.sickworm.intellij.jugg.project.info.ExternalBuildInfoRequestItem
@@ -125,11 +126,22 @@ internal class ExternalBuildTaskRunner(private val logger: Logger) {
             return ExternalBuildRunResult(false)
         }
         val collector = initScript?.let { createCollectorCommand(metadataRoot, requests, it) }
-        val command = deriveExternalBuildCommand(
+        val baseCommand = deriveExternalBuildCommand(
             compileCommand,
             requests.flatMap { it.prerequisiteTaskPaths + listOf(it.taskPath) },
             collector,
         ) ?: return ExternalBuildRunResult(false)
+        val disableConfigCacheArgs = if (collector != null) {
+            ConfigurationCacheCompatHelper.getDisableArgsIfEnabled(
+                projectDir = projectDir,
+                compileCommand = baseCommand,
+                loggerArg = logger,
+                compileEnv = compileEnv,
+            )
+        } else {
+            ""
+        }
+        val command = "$baseCommand$disableConfigCacheArgs"
         logger.debug("External build command: $command")
         val process = startProcess(command, compileEnv, projectDir)
         if (!waitForProcess(process, task)) {

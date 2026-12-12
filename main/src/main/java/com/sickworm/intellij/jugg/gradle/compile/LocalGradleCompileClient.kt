@@ -55,6 +55,7 @@ class LocalGradleCompileClient(
                 logger = logger,
                 buildTarget = juggGradleCompileOptions.buildTarget,
                 libraryTestApkGradleTasks = juggGradleCompileOptions.libraryTestApkGradleTasks,
+                compileEnv = envArray,
             )
             val compileProjectResult = invoke(compileProjectCommand)
             if (compileProjectResult != 0) {
@@ -288,6 +289,7 @@ class LocalGradleCompileClient(
             juggGradleCompileOptions.initGradleFilePath,
             incDeployTimes,
             buildTarget = juggGradleCompileOptions.buildTarget,
+            compileEnv = envArray,
         )
         val compileProjectResult = invoke(diffLibraryChangesCommand)
         if (compileProjectResult != 0) {

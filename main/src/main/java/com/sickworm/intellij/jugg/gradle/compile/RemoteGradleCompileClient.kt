@@ -645,6 +645,7 @@ class RemoteGradleCompileClient(
                 logger = logger,
                 buildTarget = gradleCompileSettings.buildTarget,
                 libraryTestApkGradleTasks = gradleCompileSettings.libraryTestApkGradleTasks,
+                isRemote = true,
             )
             val compileProjectResult = invoke(compileProjectCommand)
             if (compileProjectResult != 0) {
@@ -966,6 +967,7 @@ class RemoteGradleCompileClient(
             incDeployTimes,
             localProjectPath = projectDir.path,
             buildTarget = gradleCompileSettings.buildTarget,
+            isRemote = true,
         )
         val compileProjectResult = invoke(diffLibraryChangesCommand)
         if (compileProjectResult != 0) {
