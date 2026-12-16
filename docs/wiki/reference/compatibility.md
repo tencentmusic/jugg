@@ -15,17 +15,17 @@ Use this page to quickly confirm whether your current development environment an
 
 | Item | Supported range |
 |---|---|
-| Android Studio | Bumblebee through Stingray 1 (Canary 2 verified) |
+| Android Studio | Bumblebee through Rabbit 3 (2026.2.3) stable; Stingray 1 (Canary 2 verified) |
 | IntelliJ IDEA | 2021.1.3 through 2025.1 Beta |
-| AGP | 3.4 through 9.1 |
-| Gradle | 5.4.1 through 9.2.1 |
-| Kotlin | 1.3 through 2.2 |
+| AGP | 3.4 through 9.5 |
+| Gradle | 5.4.1 through 9.6.1 |
+| Kotlin | 1.3 through 2.3 |
 | target API | 21 through 36 |
 | Android devices | Android 8 through 16 |
 
 - Bumblebee uses the implementation for older versions.
-- Verified AGP versions include 3.4.2, 3.5.4, 4.1.3, 4.2.0, 7.2.2, 8.3.0, 8.7.0, 8.13.0, and 9.1.2.
-- Gradle compatibility has been verified with 5.4.1, 6.8, 7.3.3, and 9.2.1. Gradle 8.x is also supported.
+- Verified AGP versions include 3.4.2, 3.5.4, 4.1.3, 4.2.0, 7.2.2, 8.3.0, 8.7.0, 8.13.0, 9.0.0, 9.1.2, and 9.5.3.
+- Gradle compatibility has been verified with 5.4.1, 6.8, 7.3.3, 9.2.1, and 9.6.1. Gradle 8.x is also supported.
 - Android 8 through 10 use compatibility deployment. Android 11 and later support standard incremental deployment.
 
 > [!NOTE]

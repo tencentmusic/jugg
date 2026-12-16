@@ -225,6 +225,13 @@ data class ModuleInfo(
     /** Effective minify flag of the selected build variant. */
     val minifyEnabled: Boolean? get() = variants.firstOrNull { it.name == buildVariant }?.minifyEnabled
 
+    // Groovy 4 (Gradle 9+) ignores boxed Boolean is* getters during JSON serialization.
+    fun getUseCompose(): Boolean? = isUseCompose
+
+    fun getUseViewBinding(): Boolean? = isUseViewBinding
+
+    fun getUseDataBinding(): Boolean? = isUseDataBinding
+
     /**
      * Type enumerates supported Gradle module categories.
      */

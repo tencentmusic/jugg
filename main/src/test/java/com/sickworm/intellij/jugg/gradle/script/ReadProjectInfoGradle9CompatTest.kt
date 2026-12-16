@@ -560,6 +560,57 @@ class ReadProjectInfoGradle9CompatTest : ReadProjectInfoGradleCompatTestBase() {
     }
 
     /**
+     * Verifies Gradle 9.6.1 (Groovy 4) + AGP 9.5.3 compatibility: variant collection,
+     * androidComponents manifest injection, and preservation of nullable Boolean is* buildFeatures
+     * (Groovy 4 ignores boxed Boolean is* getters unless standard get* getters are present).
+     */
+    @Test
+    fun generatedScript_shouldPreserveBuildFeaturesAndInjectManifestOnAgp95() {
+        val result = assertInitScriptRunsOnAndroidFixture(
+            assetDir = "android-app-agp90",
+            task = ":app:processDebugManifest",
+            extraArgs = listOf("-P${PARAM_INJECT_ENABLE}=true"),
+            beforeRun = { fixtureDir ->
+                writeWrapper(fixtureDir, "9.6.1")
+                val rootBuildFile = File(fixtureDir, "build.gradle")
+                rootBuildFile.writeText(rootBuildFile.readText().replace("version '9.0.0'", "version '9.5.3'"))
+                val appBuildFile = File(fixtureDir, "app/build.gradle")
+                appBuildFile.writeText(
+                    appBuildFile.readText().replace(
+                        "testBuildType 'release'",
+                        """
+                        buildFeatures {
+                            viewBinding true
+                            dataBinding true
+                        }
+                        testBuildType 'release'
+                        """.trimIndent(),
+                    ),
+                )
+            },
+        ) { fixtureDir, gradleResult ->
+            assertEquals(0, gradleResult.exitCode, "Gradle 9.6.1 AGP 9.5.3 failed.\n${gradleResult.output}")
+            assertTrue(
+                gradleResult.output.contains("Jugg manifestTask replace application variant"),
+                "Expected manifest replacement log not found.\n${gradleResult.output}",
+            )
+            val outputFile = JuggPathManager(fixtureDir).gradleProjectInfoFile
+            val projectInfo = ProjectInfoSerializer(outputFile, mock(Logger::class.java))
+                .load(isSkipVersionCheck = true)
+            assertNotNull(projectInfo)
+            val app = projectInfo.modules.getValue("app")
+            val library = projectInfo.modules.getValue("library1")
+            assertEquals(listOf("debug", "release"), app.variants.map { it.name }.sorted())
+            assertEquals(listOf("debug", "release"), library.variants.map { it.name }.sorted())
+            assertEquals(true, app.isUseViewBinding, "Gradle 9 Groovy 4 snapshot must preserve isUseViewBinding")
+            assertEquals(true, app.isUseDataBinding, "Gradle 9 Groovy 4 snapshot must preserve isUseDataBinding")
+            assertEquals(false, app.isUseCompose, "Gradle 9 Groovy 4 snapshot must preserve isUseCompose")
+            assertNotNull(projectInfo.agpR8Classpath, "AGP 9.5.3 R8 classpath should be resolved")
+        }
+        assertEquals(0, result.exitCode, result.output)
+    }
+
+    /**
      * Verifies the selective native strip contract against a real AGP project: the collector runs
      * the requested merge task before stripping its output, without executing the app strip task,
      * and reproduces AGP's own stripped output byte for byte.
