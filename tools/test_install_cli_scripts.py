@@ -70,6 +70,7 @@ def build_fake_plugin_zip(version: str) -> bytes:
         'if [ "${1:-}" = "install-skills" ]; then\n'
         "  shift\n"
         '  printf "%s\\n" "$*" > "$HOME/.jugg/install_skills_args.txt"\n'
+        '  printf "%s\\n" "${JAVA_TOOL_OPTIONS:-}" > "$HOME/.jugg/install_skills_java_opts.txt"\n'
         '  echo "mock-install-skills-ok"\n'
         "  exit 0\n"
         "fi\n"
@@ -246,6 +247,10 @@ class InstallCliScriptsTest(unittest.TestCase):
         self.assertEqual(
             (self.fake_home / ".jugg" / "install_skills_args.txt").read_text(encoding="utf-8").strip(),
             "--agents claude,codex --no-hooks",
+        )
+        self.assertIn(
+            f"-Duser.home={self.fake_home}",
+            (self.fake_home / ".jugg" / "install_skills_java_opts.txt").read_text(encoding="utf-8"),
         )
 
     def test_auto_channel_selects_stable_release_when_latest_is_4_or_newer(self) -> None:

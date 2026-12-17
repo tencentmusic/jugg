@@ -517,7 +517,7 @@ PYEOF
   echo "Jugg CLI ${RESOLVED_VERSION} installed successfully."
   if [ "$INSTALL_SKILLS" = "1" ]; then
     echo "Installing Jugg skills and agent hooks..."
-    "$JUGG_BIN" install-skills "$@"
+    JAVA_TOOL_OPTIONS="$INSTALL_JAVA_TOOL_OPTIONS" "$JUGG_BIN" install-skills "$@"
   else
     echo "Next step: run 'jugg install-skills' to configure AI agent skills and hooks."
   fi
