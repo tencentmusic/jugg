@@ -36,6 +36,7 @@ import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
 import com.sickworm.intellij.jugg.project.runtime.CacheRollbackException
 import com.sickworm.intellij.jugg.project.runtime.CompileCacheSnapshotStore
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.SwitchBackupAssessment
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
 import com.sickworm.intellij.jugg.project.dependency.DependencyDiffResultSet
 import com.sickworm.intellij.jugg.project.dependency.GradleProjectInfoLocalFetchManager
@@ -462,8 +463,17 @@ class JuggCompilerHelper(
 
         val lastCompileCommand = deployHistoryManager.getFullBuildInfo()?.compileCommand
         if (lastCompileCommand != null && lastCompileCommand != options.compileCommand) {
+            if (!uiHandler.isRpcMode && !isLastGradleCompileFailed) {
+                maybeBackupBeforeCompileCommandChange(options, uiHandler)
+                if (uiHandler.isCanceled) {
+                    return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
+                }
+            }
             if (tryAutoRecover("Compile command changed")) {
                 return finishAfterEmbeddedCheck()
+            }
+            if (uiHandler.isCanceled) {
+                return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
             }
             logger.info("Compile command changed, forcing Gradle full compile. " +
                     "last=$lastCompileCommand current=${options.compileCommand}")
@@ -567,6 +577,78 @@ class JuggCompilerHelper(
         return finishAfterEmbeddedCheck()
     }
 
+    private fun maybeBackupBeforeCompileCommandChange(
+        options: JuggGradleCompileOptions,
+        uiHandler: CompileUiHandler,
+    ) {
+        val store = cacheSnapshotStore ?: return
+        if (uiHandler.isForceGradleCompile || uiHandler.isGradleCacheRefreshRequested || uiHandler.isCanceled) {
+            return
+        }
+        val policy = JuggSettings.cacheBackupOnCompileCommandChange
+        if (policy == JuggSettings.CACHE_BACKUP_NEVER) {
+            return
+        }
+        val incomingCandidateId = store.findAutoRecoveryCandidate(options.buildTarget, options.compileCommand)?.id
+        val assessment = store.assessSwitchBackup(
+            nextCompileCommand = options.compileCommand,
+            protectedFromEvictionSnapshotId = incomingCandidateId,
+        )
+        val promptInfo = when (assessment) {
+            is SwitchBackupAssessment.Skip -> {
+                logger.debug("Skipping compile-command switch cache backup: ${assessment.reason}")
+                return
+            }
+            is SwitchBackupAssessment.AlreadyBackedUp -> {
+                logger.debug("Skipping compile-command switch cache backup; active baseline already matches ${assessment.snapshotId}.")
+                return
+            }
+            is SwitchBackupAssessment.Eligible -> assessment.promptInfo
+        }
+
+        val shouldBackup = when (policy) {
+            JuggSettings.CACHE_BACKUP_AUTO -> true
+            JuggSettings.CACHE_BACKUP_ASK -> when (uiHandler.confirmBackupOnCompileCommandChange(promptInfo)) {
+                CacheSwitchBackupConfirmResult.BACKUP -> true
+                CacheSwitchBackupConfirmResult.SKIP -> false
+                CacheSwitchBackupConfirmResult.CANCEL -> {
+                    uiHandler.cancel()
+                    return
+                }
+            }
+            else -> false
+        }
+        if (!shouldBackup || uiHandler.isCanceled) {
+            return
+        }
+
+        val saveResult = try {
+            uiHandler.runWithCacheProgress("Backing up compilation cache") { progress ->
+                store.saveSnapshotForSwitch(
+                    protectedFromEvictionSnapshotId = incomingCandidateId,
+                    progress = progress,
+                )
+            }
+        } catch (_: java.util.concurrent.CancellationException) {
+            logger.info("Compilation cache backup was canceled by user.")
+            uiHandler.cancel()
+            return
+        } catch (e: Exception) {
+            logger.warn("Compilation cache backup failed before compile command switch; continuing.", e)
+            uiHandler.notifyByBalloon("Cache backup failed: ${e.message ?: e.javaClass.simpleName}")
+            return
+        }
+        if (uiHandler.isCanceled) {
+            return
+        }
+        if (saveResult.isSuccess) {
+            logger.info("Backed up compilation cache snapshot ${saveResult.data["snapshotId"]} before switching compile command.")
+        } else {
+            logger.warn("Compilation cache backup skipped before compile command switch: ${saveResult.message}")
+            uiHandler.notifyByBalloon("Cache backup skipped: ${saveResult.message}")
+        }
+    }
+
     private fun attemptAutoRecoverBeforeFallback(
         originalReason: String,
         options: JuggGradleCompileOptions,
@@ -583,8 +665,22 @@ class JuggCompilerHelper(
         gitChangeChecker.cancelAsyncCheck()
         gitFileChangesDetector.cancelPendingRefresh()
 
-        val result = store.tryAutoRecover(candidate) {
-            isPrecheckSatisfiedAfterAutoRecovery(options, uiHandler)
+        val result = try {
+            if (!uiHandler.isRpcMode) {
+                uiHandler.runWithCacheProgress("Restoring compilation cache") { progress ->
+                    store.tryAutoRecover(candidate, progress) {
+                        isPrecheckSatisfiedAfterAutoRecovery(options, uiHandler)
+                    }
+                }
+            } else {
+                store.tryAutoRecover(candidate) {
+                    isPrecheckSatisfiedAfterAutoRecovery(options, uiHandler)
+                }
+            }
+        } catch (_: java.util.concurrent.CancellationException) {
+            logger.info("Compilation cache restore was canceled by user.")
+            uiHandler.cancel()
+            return false
         }
         if (!uiHandler.isCanceled) {
             gitChangeChecker.checkUndetectedFilesAsync(deployFileManager.getUndeployedFiles())

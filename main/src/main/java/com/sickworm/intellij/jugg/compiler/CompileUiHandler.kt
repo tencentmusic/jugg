@@ -42,6 +42,10 @@ interface CompileUiHandler {
     fun confirmEmbeddedToApk(): ConfirmResult
     fun confirmTooManyChanges(info: TooManyChangesInfo): TooManyChangesConfirmResult =
         TooManyChangesConfirmResult.FALLBACK
+    fun confirmBackupOnCompileCommandChange(info: CacheSwitchBackupPromptInfo): CacheSwitchBackupConfirmResult =
+        CacheSwitchBackupConfirmResult.SKIP
+    fun <T> runWithCacheProgress(title: String, action: (CacheProgressReporter) -> T): T =
+        action(CacheProgressReporter.NOOP)
 
     fun updateIndicatorText(text: String)
     fun listenCancelAction(listener: (() -> Unit)?)
@@ -117,3 +121,37 @@ interface CompileStatusHolder {
         }
     }
 }
+
+/** Progress and cancellation bridge for long-running cache backup and restore operations. */
+interface CacheProgressReporter {
+    val isCanceled: Boolean get() = false
+
+    fun update(text: String, fraction: Double? = null) = Unit
+
+    companion object {
+        val NOOP: CacheProgressReporter = object : CacheProgressReporter {}
+    }
+}
+
+/** User choice for backing up the active baseline before switching compile commands in the IDE. */
+enum class CacheSwitchBackupConfirmResult {
+    BACKUP,
+    SKIP,
+    CANCEL,
+}
+
+/** Metadata rendered by the IDE confirmation dialog before switching compile commands. */
+data class CacheSwitchBackupPromptInfo(
+    val currentCompileCommand: String,
+    val nextCompileCommand: String,
+    val currentProjectSnapshotCount: Int,
+    val maxSnapshotsPerProject: Int,
+    val currentGlobalSizeBytes: Long,
+    val maxTotalSizeBytes: Long,
+    val estimatedBytes: Long,
+    val willEvictByCount: Boolean,
+    val willEvictBySize: Boolean,
+    val evictedSnapshotLabels: List<String>,
+    val quotaBlocked: Boolean,
+    val quotaBlockedReason: String? = null,
+)

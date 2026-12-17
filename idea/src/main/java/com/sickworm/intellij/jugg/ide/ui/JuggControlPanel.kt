@@ -46,10 +46,12 @@ import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
+import javax.swing.JSpinner
 import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.ScrollPaneConstants
 import javax.swing.Scrollable
+import javax.swing.SpinnerNumberModel
 import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
 import javax.swing.Timer
@@ -99,6 +101,9 @@ class JuggControlPanel(
     private val settingRows = mutableMapOf<JuggControlPanelController.Setting, JComponent>()
     private val settingGroups = linkedMapOf<String, JPanel>()
     private val forceCompatDevicesPanel = contentPanel(4)
+    private var cacheBackupPolicyCombo: ComboBox<String>? = null
+    private var maxCacheSnapshotsSpinner: JSpinner? = null
+    private var maxCacheSizeGiBSpinner: JSpinner? = null
     private var latestSnapshot = JuggControlPanelSnapshot()
     private var modelSubscription: AutoCloseable? = null
     private var selectedLogSource = "all"
@@ -378,6 +383,10 @@ class JuggControlPanel(
                 settingToggle(JuggControlPanelController.Setting.PROJECT_KOTLIN),
                 settingToggle(JuggControlPanelController.Setting.BACKUP_CLASSPATH),
                 settingToggle(JuggControlPanelController.Setting.GRADLE_COMPILE_NO_DAEMON)),
+            settingGroup("Cache snapshots", "cacheSnapshots",
+                createCacheBackupPolicyRow(),
+                createCacheMaxSnapshotsRow(),
+                createCacheMaxSizeGiBRow()),
             settingGroup("Integrations", "integrations",
                 settingAction("Install CLI and agent skills", "Install the Jugg CLI, agent skills, hooks, and required permissions.", "Install…", controller::installSkills),
                 settingAction("Check Jugg updates", "Check whether a newer Jugg plugin is available.", "Check now", controller::checkUpdates),
@@ -438,6 +447,66 @@ class JuggControlPanel(
             add(toggle)
             add(secondaryLabel(help).apply { border = JBUI.Borders.emptyLeft(24) })
         }.also { settingRows[setting] = it }
+    }
+
+    private fun createCacheBackupPolicyRow(): JComponent {
+        val definition = com.sickworm.intellij.jugg.ide.bean.JuggSettingDefinition.find("cacheBackupOnCompileCommandChange")
+        val combo = ComboBox(arrayOf("ask", "auto", "never")).apply {
+            name = "settings.cacheBackupOnCompileCommandChange"
+            renderer = object : ColoredListCellRenderer<String>() {
+                override fun customizeCellRenderer(
+                    list: JList<out String>,
+                    value: String?,
+                    index: Int,
+                    selected: Boolean,
+                    hasFocus: Boolean,
+                ) {
+                    append(when (value) {
+                        "auto" -> "Auto"
+                        "never" -> "Never"
+                        else -> "Ask"
+                    })
+                }
+            }
+            addActionListener {
+                if (!isRenderingSettings) {
+                    val selected = selectedItem as? String ?: return@addActionListener
+                    controller.updateSettingValue(definition.key, definition.label, selected)
+                }
+            }
+        }
+        cacheBackupPolicyCombo = combo
+        return settingRow(definition.label, definition.description, combo)
+    }
+
+    private fun createCacheMaxSnapshotsRow(): JComponent {
+        val definition = com.sickworm.intellij.jugg.ide.bean.JuggSettingDefinition.find("maxCacheSnapshotsPerProject")
+        val spinner = JSpinner(SpinnerNumberModel(3, 1, 100, 1)).apply {
+            name = "settings.maxCacheSnapshotsPerProject"
+            addChangeListener {
+                if (!isRenderingSettings) {
+                    val value = (value as? Number)?.toInt() ?: return@addChangeListener
+                    controller.updateSettingValue(definition.key, definition.label, value.toString())
+                }
+            }
+        }
+        maxCacheSnapshotsSpinner = spinner
+        return settingRow(definition.label, definition.description, spinner)
+    }
+
+    private fun createCacheMaxSizeGiBRow(): JComponent {
+        val definition = com.sickworm.intellij.jugg.ide.bean.JuggSettingDefinition.find("maxCacheSnapshotSizeGiB")
+        val spinner = JSpinner(SpinnerNumberModel(10, 1, 1024, 1)).apply {
+            name = "settings.maxCacheSnapshotSizeGiB"
+            addChangeListener {
+                if (!isRenderingSettings) {
+                    val value = (value as? Number)?.toInt() ?: return@addChangeListener
+                    controller.updateSettingValue(definition.key, definition.label, value.toString())
+                }
+            }
+        }
+        maxCacheSizeGiBSpinner = spinner
+        return settingRow(definition.label, definition.description, spinner)
     }
 
     private fun settingAction(label: String, help: String, text: String, action: () -> Unit): JComponent {
@@ -763,6 +832,9 @@ class JuggControlPanel(
         )
         isRenderingSettings = true
         values.forEach { (setting, enabled) -> settingToggles[setting]?.isSelected = enabled }
+        cacheBackupPolicyCombo?.selectedItem = settings.cacheBackupOnCompileCommandChange
+        maxCacheSnapshotsSpinner?.value = settings.maxCacheSnapshotsPerProject.coerceIn(1, 100)
+        maxCacheSizeGiBSpinner?.value = settings.maxCacheSnapshotSizeGiB.coerceIn(1, 1024)
         isRenderingSettings = false
         listOf(
             JuggControlPanelController.Setting.QUICK_DEPLOY,

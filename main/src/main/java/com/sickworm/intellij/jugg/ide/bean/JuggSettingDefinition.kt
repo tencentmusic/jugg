@@ -78,6 +78,13 @@ class JuggSettingDefinition(
         when (key) {
             "maxCompileSourceModules", "maxCompileSourceFilePoints",
             "maxCacheSnapshotsPerProject", "maxCacheSnapshotSizeGiB" -> require(value.asInt > 0)
+            "cacheBackupOnCompileCommandChange" -> require(
+                value.asString in setOf(
+                    JuggSettings.CACHE_BACKUP_ASK,
+                    JuggSettings.CACHE_BACKUP_AUTO,
+                    JuggSettings.CACHE_BACKUP_NEVER,
+                )
+            )
             "serverExpireTimeMill" -> require(value.asLong >= -1)
             "serverUrl" -> if (!value.isJsonNull) {
                 val uri = java.net.URI(value.asString.trim())
@@ -197,6 +204,7 @@ class JuggSettingDefinition(
             JuggSettingDefinition(JuggSettings::maxCompileSourceFilePoints, SettingValueType.INT, "Maximum source file points", "Maximum source file points before requesting full-build fallback; Kotlin counts 3, Java counts 2."),
             JuggSettingDefinition(JuggSettings::maxCacheSnapshotsPerProject, SettingValueType.INT, "Maximum cache snapshots per project", "Maximum number of saved compilation cache snapshots per project, including named snapshots."),
             JuggSettingDefinition(JuggSettings::maxCacheSnapshotSizeGiB, SettingValueType.INT, "Maximum cache snapshot size (GiB)", "Maximum logical size in GiB across all saved compilation cache snapshots."),
+            JuggSettingDefinition(JuggSettings::cacheBackupOnCompileCommandChange, SettingValueType.STRING, "Back up cache when compile command changes", "Controls whether the IDE backs up the active baseline before switching compile commands (ask, auto, or never)."),
             JuggSettingDefinition(JuggSettings::isEnableWarmUp, SettingValueType.BOOLEAN, "Compiler warmup", "Warm up compilers after full compilation."),
             JuggSettingDefinition(JuggSettings::isEnableConstRefTasks, SettingValueType.BOOLEAN, "Constant reference analysis", "Analyze references to constants for incremental compilation."),
             JuggSettingDefinition(JuggSettings::serverUrl, SettingValueType.NULLABLE_STRING, "Custom server", "Server URL for remote compilation, issue reporting, updates, and compiler downloads; empty restores automatic selection."),

@@ -106,11 +106,11 @@ jugg cache drop <id>
 ```
 
 - `copy --from <path>` copies an existing full-build baseline from another local checkout or Git worktree into the current project's private Jugg cache (`build/jugg/`) without modifying the target's Gradle `build/` directory, overwriting an already-ready baseline, or copying SSH/install/signing credentials.
-- `save` and `restore` manage bounded per-project snapshots stored under `<globalRoot>/cache-snapshots/`. Omitting `--name` uses the current Git branch slot (detached `HEAD` requires `--name`). Named snapshots are protected from automatic eviction.
+- `save` and `restore` manage bounded per-project snapshots stored under `<globalRoot>/cache-snapshots/`. Omitting `--name` uses the current Git branch and compile-command slot (detached `HEAD` requires `--name`), and `restore` without `--name` prefers the snapshot matching the currently selected run configuration. Named snapshots are protected from automatic eviction.
 - Both `copy` and `save` capture the current incremental outputs. If the source runtime stopped before deployment, Jugg may lack the complete list of compiled files and reject the export with `sourceInvalid`. Finish the intended deployment or rebuild the source baseline before retrying. Gradle commands containing suspected credentials also block export.
 - `list` shows snapshots for the current project (`--all` includes all projects and removed directories); `drop <id>` removes a snapshot by the exact immutable ID reported by `list`.
 - `--serial` and `--if-compiling` are rejected for `cache`.
-- `maxCacheSnapshotsPerProject` defaults to `3` snapshots per project. `maxCacheSnapshotSizeGiB` defaults to `10` GiB of logical file sizes across all projects. Both accept positive integers. Lowering a limit keeps existing snapshots. When a new snapshot needs room, Jugg evicts the least recently used unprotected snapshots in that project first. If that is insufficient, the save fails with `quotaExceeded`.
+- `maxCacheSnapshotsPerProject` defaults to `3` snapshots per project. `maxCacheSnapshotSizeGiB` defaults to `10` GiB of logical file sizes across all projects. Both accept positive integers. Lowering a limit keeps existing snapshots. When a new snapshot needs room, Jugg evicts the least recently used unprotected snapshots in that project first. If that is insufficient, the save fails with `quotaExceeded`. `cacheBackupOnCompileCommandChange` (`ask` default, `auto`, or `never`) controls interactive IDE backup behavior on compile-command switches and does not trigger implicit backups in CLI/MCP runs.
 
 ## Multiple-device behavior
 

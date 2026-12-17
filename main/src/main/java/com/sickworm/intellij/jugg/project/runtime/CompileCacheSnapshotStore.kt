@@ -4,6 +4,8 @@ import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.BuildTarget
+import com.sickworm.intellij.jugg.compiler.CacheProgressReporter
+import com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo
 import com.sickworm.intellij.jugg.git.GitManager
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import java.io.File
@@ -73,8 +75,11 @@ class CompileCacheSnapshotStore(
             moduleName: String,
             buildVariant: String,
             buildTarget: String,
+            compileCommand: String,
         ): String {
-            val hash = CompileCacheCopier.sha256String("$branchName\n$moduleName\n$buildVariant\n$buildTarget").take(16)
+            val hash = CompileCacheCopier.sha256String(
+                "$branchName\n$moduleName\n$buildVariant\n$buildTarget\n$compileCommand",
+            ).take(16)
             return "default_$hash"
         }
 
@@ -113,6 +118,158 @@ class CompileCacheSnapshotStore(
     }
 
     override fun saveSnapshot(name: String?): CacheOperationResult {
+        return saveSnapshotInternal(
+            name = name,
+            alreadyHoldsLock = false,
+            ignoreHostCompilingCheck = false,
+            protectedFromEvictionSnapshotId = null,
+            progress = CacheProgressReporter.NOOP,
+        )
+    }
+
+    /**
+     * Metadata-only assessment before switching compile commands in an already-locked compile transaction.
+     * Detects whether the active baseline is exportable, already backed up identically, or would evict/hit quotas.
+     */
+    internal fun assessSwitchBackup(
+        nextCompileCommand: String,
+        protectedFromEvictionSnapshotId: String? = null,
+    ): SwitchBackupAssessment {
+        val inspection = try {
+            copier.inspectActiveBaselineForSwitchBackup(host)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.debug("Skipping switch backup assessment due to inspection failure", e)
+            null
+        } ?: return SwitchBackupAssessment.Skip("baselineNotExportable")
+
+        val index = try {
+            readIndexStrict()
+        } catch (e: CorruptSnapshotIndexException) {
+            logger.warn("Skipping switch backup assessment because index is corrupted: ${e.message}", e)
+            return SwitchBackupAssessment.Skip("indexCorrupted")
+        } catch (e: Exception) {
+            logger.debug("Skipping switch backup assessment because index could not be read", e)
+            return SwitchBackupAssessment.Skip("indexUnreadable")
+        }
+
+        val canonicalProject = canonicalProjectDir()
+        val projectKey = computeProjectKey(canonicalProject, File(inspection.gitCommonDir))
+        val slotKey = computeDefaultSlotKey(
+            branchName = inspection.branchName,
+            moduleName = inspection.appModuleName,
+            buildVariant = inspection.buildVariant,
+            buildTarget = inspection.buildTarget,
+            compileCommand = inspection.compileCommand,
+        )
+        val existingInSlot = findExistingSlotEntry(
+            snapshots = index.snapshots,
+            projectKey = projectKey,
+            slotKey = slotKey,
+            isNamed = false,
+            branchName = inspection.branchName,
+            appModuleName = inspection.appModuleName,
+            buildVariant = inspection.buildVariant,
+            buildTarget = inspection.buildTarget,
+            compileCommand = inspection.compileCommand,
+        )
+
+        // Fast dedup skip: if the matching default snapshot has the exact same lightweight state key
+        // and its manifest still exists on disk, skip prompting and copying completely.
+        if (existingInSlot != null &&
+            existingInSlot.quickStateKey != null &&
+            existingInSlot.quickStateKey == inspection.quickStateKey
+        ) {
+            val safeDir = resolveSafeSnapshotDir(existingInSlot.relativeDir)
+            if (safeDir != null && File(safeDir, "manifest.json").isFile) {
+                return SwitchBackupAssessment.AlreadyBackedUp(existingInSlot.id)
+            }
+        }
+
+        val maxPerProject = JuggSettings.maxCacheSnapshotsPerProject.coerceAtLeast(1)
+        val maxTotalBytes = JuggSettings.maxCacheSnapshotSizeGiB.coerceAtLeast(1).toLong() * BYTES_PER_GIB
+        val pendingBytes = index.pendingCleanup.sumOf { rel -> index.pendingCleanupSizes[rel] ?: 0L }
+
+        val otherSnapshots = index.snapshots.filterNot { it.id == existingInSlot?.id }
+        val otherProjectSnapshots = otherSnapshots.filter { it.projectKey == projectKey }
+        val currentProjectCount = index.snapshots.count { it.projectKey == projectKey }
+        val currentGlobalBytes = index.snapshots.sumOf { it.logicalSizeBytes } + pendingBytes
+        val baseProjectCount = otherProjectSnapshots.size + 1
+        val baseGlobalBytes = otherSnapshots.sumOf { it.logicalSizeBytes } + pendingBytes + inspection.estimatedBytes
+
+        val evictCandidates = otherProjectSnapshots
+            .filter { !it.isProtected && it.id != protectedFromEvictionSnapshotId }
+            .sortedWith(compareBy<SnapshotIndexEntry>({ it.lastUsedAt }, { it.savedAt }, { it.id }))
+
+        val toEvict = mutableListOf<SnapshotIndexEntry>()
+        var projectedProjectCount = baseProjectCount
+        var projectedGlobalBytes = baseGlobalBytes
+        for (candidate in evictCandidates) {
+            if (projectedProjectCount <= maxPerProject && projectedGlobalBytes <= maxTotalBytes) {
+                break
+            }
+            toEvict += candidate
+            projectedProjectCount--
+            projectedGlobalBytes -= candidate.logicalSizeBytes
+        }
+
+        val quotaBlocked = projectedProjectCount > maxPerProject || projectedGlobalBytes > maxTotalBytes
+        val quotaBlockedReason = if (quotaBlocked) {
+            val parts = mutableListOf<String>()
+            if (projectedProjectCount > maxPerProject) {
+                parts += "per-project snapshot limit ($maxPerProject) is full with protected or active snapshots"
+            }
+            if (projectedGlobalBytes > maxTotalBytes) {
+                parts += "global cache size limit (${formatBytes(maxTotalBytes)}) is exceeded"
+            }
+            parts.joinToString("; ")
+        } else {
+            null
+        }
+
+        return SwitchBackupAssessment.Eligible(
+            CacheSwitchBackupPromptInfo(
+                currentCompileCommand = inspection.compileCommand,
+                nextCompileCommand = nextCompileCommand,
+                currentProjectSnapshotCount = currentProjectCount,
+                maxSnapshotsPerProject = maxPerProject,
+                currentGlobalSizeBytes = currentGlobalBytes,
+                maxTotalSizeBytes = maxTotalBytes,
+                estimatedBytes = inspection.estimatedBytes,
+                willEvictByCount = baseProjectCount > maxPerProject,
+                willEvictBySize = baseGlobalBytes > maxTotalBytes,
+                evictedSnapshotLabels = toEvict.map { formatSnapshotLabel(it) },
+                quotaBlocked = quotaBlocked,
+                quotaBlockedReason = quotaBlockedReason,
+            ),
+        )
+    }
+
+    /**
+     * Saves the active baseline into its default slot inside an already-locked compile transaction,
+     * preserving [protectedFromEvictionSnapshotId] (e.g. the incoming snapshot about to be restored).
+     */
+    internal fun saveSnapshotForSwitch(
+        protectedFromEvictionSnapshotId: String? = null,
+        progress: CacheProgressReporter = CacheProgressReporter.NOOP,
+    ): CacheOperationResult {
+        return saveSnapshotInternal(
+            name = null,
+            alreadyHoldsLock = true,
+            ignoreHostCompilingCheck = true,
+            protectedFromEvictionSnapshotId = protectedFromEvictionSnapshotId,
+            progress = progress,
+        )
+    }
+
+    private fun saveSnapshotInternal(
+        name: String?,
+        alreadyHoldsLock: Boolean,
+        ignoreHostCompilingCheck: Boolean,
+        protectedFromEvictionSnapshotId: String?,
+        progress: CacheProgressReporter,
+    ): CacheOperationResult {
         val startMs = System.currentTimeMillis()
         val normalizedName = normalizeSnapshotName(name)
         if (name != null && normalizedName == null) {
@@ -175,7 +332,13 @@ class CompileCacheSnapshotStore(
             cleanupMaintenanceOutsideLock()
 
             // Stage snapshot outside global lock so copying and hashing never block global operations.
-            val exportResult = copier.exportCurrentProjectToBundle(host, stagedDir, alreadyHoldsLock = false)
+            val exportResult = copier.exportCurrentProjectToBundle(
+                host = host,
+                bundleDir = stagedDir,
+                alreadyHoldsLock = alreadyHoldsLock,
+                ignoreHostCompilingCheck = ignoreHostCompilingCheck,
+                progress = progress,
+            )
             if (!exportResult.isSuccess) {
                 return CacheOperationResult(
                     isSuccess = false,
@@ -205,7 +368,13 @@ class CompileCacheSnapshotStore(
             val slotKey = if (isNamed) {
                 computeNamedSlotKey(normalizedName!!)
             } else {
-                computeDefaultSlotKey(effectiveBranch!!, manifest.appModuleName, manifest.buildVariant, manifest.buildTarget)
+                computeDefaultSlotKey(
+                    branchName = effectiveBranch!!,
+                    moduleName = manifest.appModuleName,
+                    buildVariant = manifest.buildVariant,
+                    buildTarget = manifest.buildTarget,
+                    compileCommand = manifest.compileCommand,
+                )
             }
 
             // Phase 1 (short global lock): check dedup candidate and acquire its active lease, plus list any legacy unmeasured cleanup paths.
@@ -213,9 +382,17 @@ class CompileCacheSnapshotStore(
                 withGlobalResourceLock("Check cache snapshot dedup candidate") {
                     val index = readIndexStrict()
                     val unmeasuredPending = index.pendingCleanup.filter { it !in index.pendingCleanupSizes }
-                    val existingInSlot = index.snapshots.firstOrNull {
-                        it.projectKey == projectKey && it.slotKey == slotKey
-                    }
+                    val existingInSlot = findExistingSlotEntry(
+                        snapshots = index.snapshots,
+                        projectKey = projectKey,
+                        slotKey = slotKey,
+                        isNamed = isNamed,
+                        branchName = effectiveBranch,
+                        appModuleName = manifest.appModuleName,
+                        buildVariant = manifest.buildVariant,
+                        buildTarget = manifest.buildTarget,
+                        compileCommand = manifest.compileCommand,
+                    )
                     val dedupCandidate = if (existingInSlot != null &&
                         existingInSlot.contentFingerprint == manifest.contentFingerprint
                     ) {
@@ -269,12 +446,22 @@ class CompileCacheSnapshotStore(
             val now = System.currentTimeMillis()
 
             // Phase 3 (short atomic publish under Global Resource Lock): recheck dedup identity, check quotas without tree walks, move staged dir, update index.
+            if (progress.isCanceled) throw CancellationException("Cache operation canceled.")
+            progress.update("Publishing cache snapshot...", 0.96)
             val publishOutcome = try {
                 withGlobalResourceLock("Publish cache snapshot") {
                     val index = readIndexStrict()
-                    val existingInSlot = index.snapshots.firstOrNull {
-                        it.projectKey == projectKey && it.slotKey == slotKey
-                    }
+                    val existingInSlot = findExistingSlotEntry(
+                        snapshots = index.snapshots,
+                        projectKey = projectKey,
+                        slotKey = slotKey,
+                        isNamed = isNamed,
+                        branchName = effectiveBranch,
+                        appModuleName = manifest.appModuleName,
+                        buildVariant = manifest.buildVariant,
+                        buildTarget = manifest.buildTarget,
+                        compileCommand = manifest.compileCommand,
+                    )
                     val pendingBytes = computePendingCleanupBytesLocked(index, preMeasuredPendingSizes)
 
                     // Reuse existing snapshot only after outside-lock integrity verification AND publish-lock identity recheck.
@@ -283,7 +470,10 @@ class CompileCacheSnapshotStore(
                         isSameSnapshotIdentity(existingInSlot, verifiedDedupEntry) &&
                         existingInSlot.contentFingerprint == manifest.contentFingerprint
                     ) {
-                        val updatedEntry = existingInSlot.copy(lastUsedAt = now)
+                        val updatedEntry = existingInSlot.copy(
+                            lastUsedAt = now,
+                            quickStateKey = existingInSlot.quickStateKey ?: manifest.quickStateKey,
+                        )
                         val updatedSnapshots = index.snapshots.map { if (it.id == existingInSlot.id) updatedEntry else it }
                         writeIndexLocked(index.copy(snapshots = updatedSnapshots))
                         return@withGlobalResourceLock PublishDecision.Unchanged(
@@ -307,7 +497,11 @@ class CompileCacheSnapshotStore(
                     val baseGlobalBytes = otherSnapshots.sumOf { it.logicalSizeBytes } + pendingBytes + manifest.logicalSizeBytes
 
                     val evictCandidates = otherProjectSnapshots
-                        .filter { !it.isProtected && !isSnapshotInUseLocked(it.id) }
+                        .filter {
+                            !it.isProtected &&
+                                it.id != protectedFromEvictionSnapshotId &&
+                                !isSnapshotInUseLocked(it.id)
+                        }
                         .sortedWith(compareBy<SnapshotIndexEntry>({ it.lastUsedAt }, { it.savedAt }, { it.id }))
 
                     val toEvict = mutableListOf<SnapshotIndexEntry>()
@@ -367,6 +561,7 @@ class CompileCacheSnapshotStore(
                         savedAt = now,
                         lastUsedAt = now,
                         relativeDir = targetRelativeDir,
+                        quickStateKey = manifest.quickStateKey,
                     )
 
                     val evictedIds = toEvict.map { it.id }.toSet()
@@ -569,6 +764,7 @@ class CompileCacheSnapshotStore(
         }
 
         val projectKey = computeProjectKey(canonicalProject, gitManager.commonGitDir)
+        val currentTarget = if (normalizedName == null) host.currentCompileTarget() else null
 
         // Select index entry and acquire its active lease inside the same global short lock used by drop/save.
         val leaseDecision = try {
@@ -578,8 +774,16 @@ class CompileCacheSnapshotStore(
                     val slotKey = computeNamedSlotKey(normalizedName)
                     index.snapshots.firstOrNull { it.projectKey == projectKey && it.slotKey == slotKey }
                 } else {
-                    index.snapshots
+                    val branchDefaults = index.snapshots
                         .filter { it.projectKey == projectKey && !it.isProtected && it.branchName == currentBranch }
+                    val preferredByCommand = if (currentTarget != null) {
+                        branchDefaults.filter {
+                            it.buildTarget == currentTarget.first.name && it.compileCommand == currentTarget.second
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    (if (preferredByCommand.isNotEmpty()) preferredByCommand else branchDefaults)
                         .sortedWith(
                             compareByDescending<SnapshotIndexEntry> { it.headCommit == initialHead }
                                 .thenByDescending { it.savedAt },
@@ -914,6 +1118,7 @@ class CompileCacheSnapshotStore(
      */
     fun tryAutoRecover(
         candidate: SnapshotIndexEntry,
+        progress: CacheProgressReporter = CacheProgressReporter.NOOP,
         postReloadValidator: () -> Boolean,
     ): AutoRecoveryResult {
         val startMs = System.currentTimeMillis()
@@ -1003,6 +1208,7 @@ class CompileCacheSnapshotStore(
                     if (git?.getCurrentBranchName() != candidate.branchName) "Branch changed during recovery." else null
                 },
                 postReloadValidator = postReloadValidator,
+                progress = progress,
             )
             val costMs = System.currentTimeMillis() - startMs
             if (!importResult.isSuccess) {
@@ -1773,6 +1979,38 @@ class CompileCacheSnapshotStore(
         )
     }
 
+    private fun findExistingSlotEntry(
+        snapshots: List<SnapshotIndexEntry>,
+        projectKey: String,
+        slotKey: String,
+        isNamed: Boolean,
+        branchName: String?,
+        appModuleName: String,
+        buildVariant: String,
+        buildTarget: String,
+        compileCommand: String,
+    ): SnapshotIndexEntry? {
+        snapshots.firstOrNull { it.projectKey == projectKey && it.slotKey == slotKey }?.let { return it }
+        if (isNamed || branchName == null) return null
+        return snapshots.firstOrNull {
+            it.projectKey == projectKey &&
+                it.slotType == "default" &&
+                it.branchName == branchName &&
+                it.appModuleName == appModuleName &&
+                it.buildVariant == buildVariant &&
+                it.buildTarget == buildTarget &&
+                it.compileCommand == compileCommand
+        }
+    }
+
+    private fun formatSnapshotLabel(entry: SnapshotIndexEntry): String {
+        val base = entry.name?.takeIf { it.isNotBlank() }
+            ?: entry.compileCommand.takeIf { it.isNotBlank() }
+            ?: entry.buildVariant.takeIf { it.isNotBlank() }
+            ?: entry.id
+        return if (!entry.branchName.isNullOrBlank()) "$base (${entry.branchName})" else base
+    }
+
     private fun formatBytes(bytes: Long): String {
         return when {
             bytes >= BYTES_PER_GIB -> String.format(Locale.ROOT, "%.2f GiB", bytes.toDouble() / BYTES_PER_GIB)
@@ -1853,6 +2091,12 @@ data class AutoRecoveryResult(
     val failureReason: String? = null,
 )
 
+sealed class SwitchBackupAssessment {
+    data class Skip(val reason: String) : SwitchBackupAssessment()
+    data class AlreadyBackedUp(val snapshotId: String) : SwitchBackupAssessment()
+    data class Eligible(val promptInfo: CacheSwitchBackupPromptInfo) : SwitchBackupAssessment()
+}
+
 data class SnapshotIndex(
     val version: Int = 1,
     val snapshots: List<SnapshotIndexEntry> = emptyList(),
@@ -1884,4 +2128,5 @@ data class SnapshotIndexEntry(
     val savedAt: Long,
     val lastUsedAt: Long,
     val relativeDir: String,
+    val quickStateKey: String? = null,
 )

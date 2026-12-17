@@ -8,6 +8,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.apk.ApkFileUnit
 import com.sickworm.intellij.jugg.apk.ApkInfo
 import com.sickworm.intellij.jugg.compiler.BuildTarget
+import com.sickworm.intellij.jugg.compiler.CacheProgressReporter
 import com.sickworm.intellij.jugg.compiler.CompileOutput
 import com.sickworm.intellij.jugg.compiler.isMac
 import com.sickworm.intellij.jugg.deploy.CompileContextDb
@@ -41,6 +42,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.CancellationException
 
 /** Host-neutral cache management contract exposed to MCP actions and CLI commands. */
 interface ICompileCacheManager {
@@ -74,6 +76,7 @@ interface ICompileCacheHostBridge {
     fun reloadAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean
     fun clearRuntimeStateAfterCacheRollback()
     fun findLiveSourceHost(canonicalSourceProjectDir: File): ILiveCacheSourceHost? = null
+    fun currentCompileTarget(): Pair<BuildTarget, String>? = null
 }
 
 /** Read-only handle to another initialized project inside the same JVM. */
@@ -487,14 +490,99 @@ class CompileCacheCopier(
         }
     }
 
+    /**
+     * Metadata-only inspection of the current active baseline inside an already-locked project.
+     * Returns null when the active baseline cannot be exported cleanly.
+     */
+    internal fun inspectActiveBaselineForSwitchBackup(
+        host: ICompileCacheHostBridge,
+    ): ActiveBaselineSwitchInspection? {
+        val sourcePathManager = host.pathManager
+        val sourceProjectDir = runCatching { sourcePathManager.projectDir.canonicalFile }
+            .getOrElse { sourcePathManager.projectDir.absoluteFile.normalize() }
+        val sourceCompileContextDb = CompileContextDb(
+            juggRootDir = sourcePathManager.juggRootDir,
+            dbDir = sourcePathManager.compileContextDbDir,
+            logger = logger,
+        )
+        if (File(sourcePathManager.juggRootDir, ".dirty").exists() || sourcePathManager.cacheImportTransactionFile.exists()) {
+            return null
+        }
+        if (sourceCompileContextDb.isLastFullCompileFailed || !sourceCompileContextDb.hasBeenFullCompiled) {
+            return null
+        }
+        val fullBuildInfo = sourceCompileContextDb.getFullBuildInfoFromDb() ?: return null
+        val compileCommand = fullBuildInfo.compileCommand?.takeIf { it.isNotBlank() } ?: return null
+        if (hasSensitiveArguments(compileCommand)) return null
+        val compileContextInfo = sourceCompileContextDb.readCompileContextReadOnly() ?: return null
+        val sourceHistoryDb = DeployHistoryDb(
+            projectDir = sourceProjectDir,
+            dbDir = sourcePathManager.deployHistoryDbDir,
+            fileChangesHandler = FileChangesHandler(sourceProjectDir, sourcePathManager.juggRootDir, logger),
+            logger = logger,
+        )
+        val deployHistoryData = sourceHistoryDb.readDeployHistoryDataReadOnly() ?: return null
+        if (!deployHistoryData.hasValidGitHistory || deployHistoryData.fullCompileGitCommitHash.isNullOrBlank()) {
+            return null
+        }
+        val currentSettingsRevisions = readCurrentSettingsRevisions()
+        if (!isSettingsRevisionCompatible(readAppliedSettingsRevisions(sourcePathManager), currentSettingsRevisions)) {
+            return null
+        }
+        val primaryProjectInfo = ProjectInfoSerializer(sourcePathManager.gradleProjectInfoFile, logger)
+            .loadPreservingFile(isSkipVersionCheck = false) ?: return null
+        if (primaryProjectInfo.modules.isEmpty()) return null
+        val includedFiles = resolveIncludedBuildSnapshotFiles(sourcePathManager.gradleIncludeBuildsFile)
+        val allSourceModules = linkedMapOf<String, ModuleInfo>().apply { putAll(primaryProjectInfo.modules) }
+        for (snapshotFile in includedFiles) {
+            val info = ProjectInfoSerializer(snapshotFile, logger).loadPreservingFile(isSkipVersionCheck = false)
+                ?: return null
+            info.modules.forEach { (k, v) -> allSourceModules.putIfAbsent(k, v) }
+        }
+        val gitManager = GitManager.createGitManagerAndTrySearchParent(sourceProjectDir) as? GitManager ?: return null
+        if (!gitManager.hasInitGit) return null
+        val branchName = gitManager.getCurrentBranchName() ?: return null
+        gitManager.getLastCommitHash() ?: return null
+        val liveState = LiveCacheSourceState(
+            pathManager = sourcePathManager,
+            ownsPendingCompileLog = host.deployHistoryManager.ownsPendingCompileLog,
+            compiledSinceLastDeployPaths = host.deployFileManager.getCompiledSinceLastDeployPaths(),
+            forcedRecompileRelativePaths = host.deployHistoryManager.getForcedRecompilePaths(),
+            hasPendingStagingOutputs = host.deployFileManager.getStagingFiles().isNotEmpty(),
+        )
+        val forcedPaths = resolveSourceForcedRecompilePaths(sourceProjectDir, sourceHistoryDb, liveState)
+        if (!forcedPaths.isSuccess) return null
+
+        val appModule = selectPrimaryModule(allSourceModules, fullBuildInfo.buildTarget)
+        val estimatedBytes = estimateSourceBytes(sourcePathManager, compileContextInfo, sourceCompileContextDb)
+        val quickStateKey = computeQuickStateKey(
+            fullBuildInfo = fullBuildInfo,
+            deployHistoryData = deployHistoryData,
+            forcedRecompilePaths = forcedPaths.relativePaths,
+            settingsRevisions = currentSettingsRevisions,
+        )
+        return ActiveBaselineSwitchInspection(
+            compileCommand = compileCommand,
+            buildTarget = fullBuildInfo.buildTarget.name,
+            appModuleName = appModule?.name.orEmpty(),
+            buildVariant = appModule?.buildVariant.orEmpty(),
+            branchName = branchName,
+            gitCommonDir = gitManager.commonGitDir.path,
+            quickStateKey = quickStateKey,
+            estimatedBytes = estimatedBytes,
+        )
+    }
+
     /** Exports the current project's compilation cache into [bundleDir] using logical root placeholders. */
     internal fun exportCurrentProjectToBundle(
         host: ICompileCacheHostBridge,
         bundleDir: File,
         alreadyHoldsLock: Boolean = false,
+        ignoreHostCompilingCheck: Boolean = false,
+        progress: CacheProgressReporter = CacheProgressReporter.NOOP,
     ): ExportBundleResult {
         val action: () -> ExportBundleResult = {
-            if (host.isCompiling()) {
+            if (!ignoreHostCompilingCheck && host.isCompiling()) {
                 ExportBundleResult.failure("sourceBusy", "Project is currently compiling.")
             } else {
                 val liveState = LiveCacheSourceState(
@@ -509,6 +597,7 @@ class CompileCacheCopier(
                     liveState = liveState,
                     bundleDir = bundleDir,
                     useLogicalRoot = true,
+                    progress = progress,
                 )
             }
         }
@@ -545,16 +634,19 @@ class CompileCacheCopier(
         alreadyHoldsTargetLock: Boolean,
         requireTargetEmpty: Boolean,
         verifyBeforeCommit: (() -> String?)?,
-        postReloadValidator: (() -> Boolean)?,
+        progress: CacheProgressReporter = CacheProgressReporter.NOOP,
+        postReloadValidator: (() -> Boolean)? = null,
     ): ImportBundleResult {
         val targetPathManager = targetHost.pathManager
         val targetProjectDir = runCatching { targetPathManager.projectDir.canonicalFile }
             .getOrElse { targetPathManager.projectDir.absoluteFile.normalize() }
 
         // Validate manifest schema, model version, and file integrity before touching target.
+        checkNotCanceled(progress)
+        progress.update("Verifying cache snapshot...", 0.05)
         val integrityError = try {
-            verifyBundleIntegrity(bundleDir, manifest)
-        } catch (e: java.util.concurrent.CancellationException) {
+            verifyBundleIntegrity(bundleDir, manifest, progress)
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             return ImportBundleResult.failure("sourceInvalid", "Cannot verify cache bundle: ${e.message}")
@@ -591,16 +683,22 @@ class CompileCacheCopier(
                 )
             }
 
+            checkNotCanceled(progress)
+            progress.update("Preparing restored cache...", 0.55)
             val prepared = prepareTargetReadyDirectory(
                 bundleDir = bundleDir,
                 manifest = manifest,
                 targetPathManager = targetPathManager,
                 targetProjectDir = targetProjectDir,
                 readyDir = readyDir,
+                progress = progress,
             )
             if (!prepared.isSuccess) {
                 return prepared
             }
+
+            checkNotCanceled(progress)
+            progress.update("Applying restored cache...", 0.90)
 
             val commitAction: () -> ImportBundleResult = {
                 commitPreparedToTarget(
@@ -694,7 +792,10 @@ class CompileCacheCopier(
         liveState: LiveCacheSourceState?,
         bundleDir: File,
         useLogicalRoot: Boolean,
+        progress: CacheProgressReporter = CacheProgressReporter.NOOP,
     ): ExportBundleResult {
+        checkNotCanceled(progress)
+        progress.update("Checking active compilation baseline...", 0.02)
         val sourceProjectDir = runCatching { sourcePathManager.projectDir.canonicalFile }
             .getOrElse { sourcePathManager.projectDir.absoluteFile.normalize() }
 
@@ -809,9 +910,12 @@ class CompileCacheCopier(
         val metadataChecksums = linkedMapOf<String, String>()
 
         // 1. Copy APKs.
+        checkNotCanceled(progress)
+        progress.update("Backing up baseline APKs...", 0.10)
         val apkMappings = mutableListOf<ApkBundleEntry>()
         compileContextInfo.apkInfos.forEachIndexed { apkIdx, apkInfo ->
             apkInfo.files.forEachIndexed { unitIdx, unit ->
+                checkNotCanceled(progress)
                 val srcApk = unit.apkFile
                 if (!srcApk.isFile || Files.isSymbolicLink(srcApk.toPath())) {
                     return ExportBundleResult.failure("sourceInvalid", "Source APK is missing or is a symbolic link: ${srcApk.name}")
@@ -835,11 +939,23 @@ class CompileCacheCopier(
         }
 
         // 2. Copy module build paths (from backed-up classpath or real module build dirs via allBuildPaths).
+        checkNotCanceled(progress)
+        progress.update("Backing up module build outputs...", 0.25)
         val classpathRootDst = File(bundleDir, "classpath/root")
         classpathRootDst.mkdirs()
         val moduleBuildSpecs = linkedMapOf<String, ModuleBuildBundleSpec>()
         val copiedSourceDirs = mutableSetOf<String>()
+        val totalModules = compileContextInfo.moduleBuildPathInfos.size.coerceAtLeast(1)
+        var moduleIndex = 0
         for ((moduleName, buildPathInfo) in compileContextInfo.moduleBuildPathInfos) {
+            checkNotCanceled(progress)
+            moduleIndex++
+            if (moduleIndex == 1 || moduleIndex % 10 == 0 || moduleIndex == totalModules) {
+                progress.update(
+                    "Backing up module outputs ($moduleIndex/$totalModules)...",
+                    0.25 + 0.35 * (moduleIndex.toDouble() / totalModules),
+                )
+            }
             val moduleRelPath = safeRelativePath(buildPathInfo.projectRootDir, buildPathInfo.moduleRootDir)
                 ?: return ExportBundleResult.failure(
                     "sourceInvalid",
@@ -1045,17 +1161,32 @@ class CompileCacheCopier(
         metadataChecksums["full_build_info.json"] = sha256File(fullBuildDst)
 
         // Include classpath, generated inputs and build files in both deduplication and recovery.
+        checkNotCanceled(progress)
+        progress.update("Calculating cache checksums...", 0.65)
+        val filesToHash = mutableListOf<File>()
         for (dir in listOf("classpath", "build_files")) {
             val root = File(bundleDir, dir)
             if (root.isDirectory) {
                 Files.walk(root.toPath()).use { paths ->
                     paths.forEach { path ->
+                        checkNotCanceled(progress)
                         check(!Files.isSymbolicLink(path)) { "Unexpected link in exported cache" }
                         if (Files.isRegularFile(path)) {
-                            metadataChecksums[path.toFile().relativeTo(bundleDir).invariantSeparatorsPath] = sha256File(path.toFile())
+                            filesToHash += path.toFile()
                         }
                     }
                 }
+            }
+        }
+        val totalHashFiles = filesToHash.size.coerceAtLeast(1)
+        filesToHash.forEachIndexed { idx, file ->
+            checkNotCanceled(progress)
+            metadataChecksums[file.relativeTo(bundleDir).invariantSeparatorsPath] = sha256File(file)
+            if ((idx + 1) % 50 == 0 || idx + 1 == filesToHash.size) {
+                progress.update(
+                    "Calculating cache checksums (${idx + 1}/${filesToHash.size})...",
+                    0.65 + 0.30 * ((idx + 1).toDouble() / totalHashFiles),
+                )
             }
         }
 
@@ -1080,6 +1211,12 @@ class CompileCacheCopier(
             forcedRecompilePaths = forcedRecompileRelativePaths,
             metadataChecksums = metadataChecksums,
             copyStats = copyStats,
+            settingsRevisions = currentSettingsRevisions,
+        )
+        val quickStateKey = computeQuickStateKey(
+            fullBuildInfo = fullBuildInfo,
+            deployHistoryData = deployHistoryData,
+            forcedRecompilePaths = forcedRecompileRelativePaths,
             settingsRevisions = currentSettingsRevisions,
         )
 
@@ -1109,6 +1246,7 @@ class CompileCacheCopier(
             fileCount = copyStats.fileCount,
             logicalSizeBytes = copyStats.totalBytes,
             metadataChecksums = metadataChecksums,
+            quickStateKey = quickStateKey,
         )
         val manifestFile = File(bundleDir, "manifest.json")
         writeTextAtomically(manifestFile, gson.toJson(manifest))
@@ -1121,7 +1259,9 @@ class CompileCacheCopier(
         targetPathManager: JuggPathManager,
         targetProjectDir: File,
         readyDir: File,
+        progress: CacheProgressReporter = CacheProgressReporter.NOOP,
     ): ImportBundleResult {
+        checkNotCanceled(progress)
         readyDir.mkdirs()
         val targetGitManager = GitManager.createGitManagerAndTrySearchParent(targetProjectDir) as? GitManager
         if (targetGitManager == null || !targetGitManager.hasInitGit) {
@@ -1304,6 +1444,8 @@ class CompileCacheCopier(
         }
 
         // 3. Copy classpath/root, optional libraries, and optional native_strip.
+        checkNotCanceled(progress)
+        progress.update("Restoring module build outputs...", 0.72)
         val bundleClasspathRoot = File(bundleDir, "classpath/root")
         if (bundleClasspathRoot.isDirectory) {
             copyTreeIndependent(bundleClasspathRoot, readyClasspathRootDir, copyStats)
@@ -1629,7 +1771,11 @@ class CompileCacheCopier(
         )
     }
 
-    internal fun verifyBundleIntegrity(bundleDir: File, manifest: CacheBundleManifest): String? {
+    internal fun verifyBundleIntegrity(
+        bundleDir: File,
+        manifest: CacheBundleManifest,
+        progress: CacheProgressReporter = CacheProgressReporter.NOOP,
+    ): String? {
         if (manifest.formatVersion != BUNDLE_FORMAT_VERSION) {
             return "Unsupported cache bundle format version: ${manifest.formatVersion}"
         }
@@ -1663,7 +1809,10 @@ class CompileCacheCopier(
                 }
             }
         }
+        val totalVerify = manifest.metadataChecksums.size.coerceAtLeast(1)
+        var verifiedCount = 0
         for ((relPath, expectedSha) in manifest.metadataChecksums) {
+            checkNotCanceled(progress)
             if (!isSafeRelative(relPath)) {
                 return "Unsafe path in cache bundle manifest: $relPath"
             }
@@ -1674,8 +1823,21 @@ class CompileCacheCopier(
             if (sha256File(file) != expectedSha) {
                 return "Checksum mismatch for $relPath in cache bundle."
             }
+            verifiedCount++
+            if (verifiedCount % 50 == 0 || verifiedCount == totalVerify) {
+                progress.update(
+                    "Verifying cache files ($verifiedCount/$totalVerify)...",
+                    0.05 + 0.45 * (verifiedCount.toDouble() / totalVerify),
+                )
+            }
         }
         return null
+    }
+
+    private fun checkNotCanceled(progress: CacheProgressReporter) {
+        if (progress.isCanceled) {
+            throw CancellationException("Cache operation canceled.")
+        }
     }
 
     private fun captureSourceConsistencyMarkers(
@@ -1901,6 +2063,30 @@ class CompileCacheCopier(
             sb.append("meta=").append(k).append(':').append(v).append('\n')
         }
         sb.append("files=").append(copyStats.fileCount).append(':').append(copyStats.totalBytes).append('\n')
+        sb.append("revisions=").append(settingsRevisions.backupClasspathRevision)
+            .append(':').append(settingsRevisions.deviceCompatRevision)
+            .append(':').append(settingsRevisions.nativeSandboxRevision).append('\n')
+        return sha256String(sb.toString())
+    }
+
+    private fun computeQuickStateKey(
+        fullBuildInfo: FullBuildInfo,
+        deployHistoryData: DeployHistoryData,
+        forcedRecompilePaths: Set<String>,
+        settingsRevisions: SettingsRevisions,
+    ): String {
+        val sb = StringBuilder()
+        sb.append("cmd=").append(fullBuildInfo.compileCommand).append('\n')
+        sb.append("target=").append(fullBuildInfo.buildTarget.name).append('\n')
+        sb.append("createdAt=").append(fullBuildInfo.createdAt).append('\n')
+        sb.append("incDeployTimes=").append(deployHistoryData.incDeployTimes).append('\n')
+        sb.append("fullCommit=").append(deployHistoryData.fullCompileGitCommitHash).append('\n')
+        deployHistoryData.changedFiles.orEmpty().toSortedMap().forEach { (k, v) ->
+            sb.append("changed=").append(k).append(':').append(v).append('\n')
+        }
+        forcedRecompilePaths.sorted().forEach { p ->
+            sb.append("forced=").append(p).append('\n')
+        }
         sb.append("revisions=").append(settingsRevisions.backupClasspathRevision)
             .append(':').append(settingsRevisions.deviceCompatRevision)
             .append(':').append(settingsRevisions.nativeSandboxRevision).append('\n')
@@ -2172,6 +2358,18 @@ data class CacheBundleManifest(
     val fileCount: Int,
     val logicalSizeBytes: Long,
     val metadataChecksums: Map<String, String>,
+    val quickStateKey: String? = null,
+)
+
+internal data class ActiveBaselineSwitchInspection(
+    val compileCommand: String,
+    val buildTarget: String,
+    val appModuleName: String,
+    val buildVariant: String,
+    val branchName: String,
+    val gitCommonDir: String,
+    val quickStateKey: String,
+    val estimatedBytes: Long,
 )
 
 internal class CacheRollbackException(cause: Throwable) : IllegalStateException("Cache rollback incomplete", cause)

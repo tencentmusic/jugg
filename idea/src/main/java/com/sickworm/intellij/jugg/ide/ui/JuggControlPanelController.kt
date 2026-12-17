@@ -182,6 +182,20 @@ open class JuggControlPanelController(
         }
     }
 
+    open fun updateSettingValue(key: String, displayName: String, rawValue: String) {
+        try {
+            if (JuggSettingsEditor().setFromUi(key, rawValue)) {
+                emitUserAction("Setting changed", "$displayName: $rawValue")
+            } else {
+                recordUserAction("canceled", displayName, JuggEvent.Status.CANCELED)
+            }
+        } catch (e: Exception) {
+            logger.warn("Failed to update setting $key", e)
+        } finally {
+            model.updateSettings(currentSettings())
+        }
+    }
+
     open fun updateForceCompatDevice(displayName: String, enabled: Boolean) {
         val adb = try {
             deployTargetManager.getConnectedDevices()
@@ -336,6 +350,9 @@ open class JuggControlPanelController(
             useProjectKotlinCompiler = JuggSettings.isUseProjectKotlinCompiler,
             backupClasspath = JuggSettings.isEnableBackupClasspath,
             gradleCompileNoDaemon = JuggSettings.isGradleCompileNoDaemon,
+            cacheBackupOnCompileCommandChange = JuggSettings.cacheBackupOnCompileCommandChange,
+            maxCacheSnapshotsPerProject = JuggSettings.maxCacheSnapshotsPerProject,
+            maxCacheSnapshotSizeGiB = JuggSettings.maxCacheSnapshotSizeGiB,
             isInjectGradleCompileEnabled = JuggSettings.isEnableInjectGradleCompile,
             canUseBackupClasspath = JuggSettings.isCanUseBackupClasspath,
             forceCompatDevices = model.snapshot().settings.forceCompatDevices,

@@ -98,6 +98,38 @@ class JuggProjectInfoMergerAndroidTestTest {
         }
     }
 
+    @Test
+    fun `merge uses Gradle source resource and asset dirs when Gradle build variant overrides mismatched IDE variant`() {
+        val mainSrc = File(appDir, "src/main/java")
+        val env1Src = File(appDir, "src/env1/java")
+        val env2Src = File(appDir, "src/env2/java")
+        val env1Res = File(appDir, "src/env1/res")
+        val env2Res = File(appDir, "src/env2/res")
+        val env1Assets = File(appDir, "src/env1/assets")
+        val env2Assets = File(appDir, "src/env2/assets")
+
+        val ideModule = module("app", ModuleInfo.Type.Application).copy(
+            buildVariant = "env2Debug",
+            sourceDirs = listOf(mainSrc, env2Src),
+            resourceDirs = listOf(env2Res),
+            assetsDirs = listOf(env2Assets),
+            buildPathInfo = ModuleBuildPathInfo(projectDir, appDir, "env2Debug", buildDirRelativePath = ""),
+        )
+        val gradleModule = module("app", ModuleInfo.Type.Application).copy(
+            buildVariant = "env1Debug",
+            sourceDirs = listOf(mainSrc, env1Src),
+            resourceDirs = listOf(env1Res),
+            assetsDirs = listOf(env1Assets),
+            buildPathInfo = ModuleBuildPathInfo(projectDir, appDir, "env1Debug", buildDirRelativePath = ""),
+        )
+
+        val merged = mergePaths(ideModule, gradleModule)
+        assertEquals("env1Debug", merged.buildVariant)
+        assertEquals(listOf(mainSrc, env1Src), merged.sourceDirs)
+        assertEquals(listOf(env1Res), merged.resourceDirs)
+        assertEquals(listOf(env1Assets), merged.assetsDirs)
+    }
+
     private fun mergePaths(ideModule: ModuleInfo, gradleModule: ModuleInfo?): ModuleInfo {
         val ideFile = saveToTempFile(projectInfoWithoutAgpR8(mapOf(ideModule.name to ideModule)))
         val gradleFile = saveToTempFile(projectInfoWithoutAgpR8(

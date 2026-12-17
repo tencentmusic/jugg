@@ -240,6 +240,13 @@ class JuggManager @TestOnly constructor(
             val manager = JuggInitializer.getManager(normalized) as? JuggManager ?: return null
             return manager.liveCacheSourceHost()
         }
+
+        override fun currentCompileTarget(): Pair<BuildTarget, String>? {
+            val config = runManager.selectedConfiguration?.configuration as? JuggRunConfiguration ?: return null
+            val cmd = config.state?.compileCommand?.trim().orEmpty()
+            if (cmd.isEmpty()) return null
+            return BuildTarget.APP to cmd
+        }
     }
     private val cacheSnapshotStore = CompileCacheSnapshotStore(
         host = cacheHostBridge,

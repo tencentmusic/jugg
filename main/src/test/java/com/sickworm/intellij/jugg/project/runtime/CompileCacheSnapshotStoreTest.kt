@@ -732,6 +732,280 @@ class CompileCacheSnapshotStoreTest {
         assertTrue("Lease must be released after rollback exception; drop=$dropAfter", dropAfter.isSuccess)
     }
 
+    @Test
+    fun `same variant with different compile commands keep separate default slots`() {
+        val snapshotsDir = tempFolder.newFolder("snapshots-cmd-slots")
+        val repo = initGitRepo("snap-cmd-slots")
+        val bridge = TestHostBridge(repo)
+        val store = CompileCacheSnapshotStore(bridge, logger, snapshotsDir)
+
+        val cmdDev = "./gradlew :app:assembleDebug -Penv=dev"
+        val cmdProd = "./gradlew :app:assembleDebug -Penv=prod"
+
+        seedBaseline(repo, "apk-dev", compileCommand = cmdDev)
+        val saveDev = store.saveSnapshot(null)
+        assertTrue("saveDev failed: $saveDev", saveDev.isSuccess)
+
+        seedBaseline(repo, "apk-prod", compileCommand = cmdProd)
+        val saveProd = store.saveSnapshot(null)
+        assertTrue("saveProd failed: $saveProd", saveProd.isSuccess)
+
+        val listed = store.listSnapshots(all = false)
+        assertEquals(2, listed.data["count"])
+        assertNotNull(store.findAutoRecoveryCandidate(BuildTarget.APP, cmdDev))
+        assertNotNull(store.findAutoRecoveryCandidate(BuildTarget.APP, cmdProd))
+
+        // No-arg restore prefers the host's currently selected compile target.
+        val targetedBridge = object : ICompileCacheHostBridge by bridge {
+            override fun currentCompileTarget(): Pair<BuildTarget, String> = BuildTarget.APP to cmdDev
+        }
+        val targetedStore = CompileCacheSnapshotStore(targetedBridge, logger, snapshotsDir)
+        val restored = targetedStore.restoreSnapshot(null)
+        assertTrue("Expected restore to succeed: $restored", restored.isSuccess)
+        assertEquals(cmdDev, bridge.deployHistoryManager.getFullBuildInfo()?.compileCommand)
+    }
+
+    @Test
+    fun `compile command switch supports ask auto never rpc fast dedup quota warning and target protection`() {
+        val snapshotsDir = tempFolder.newFolder("snapshots-switch-flow")
+        val repo = initGitRepo("snap-switch-flow")
+        val cmd1 = "./gradlew :app:assembleEnv1Debug"
+        val cmd2 = "./gradlew :app:assembleEnv2Debug"
+        val cmd3 = "./gradlew :app:assembleEnv3Debug"
+        seedBaseline(repo, "apk-env1", compileCommand = cmd1)
+
+        val pathManager = JuggPathManager(repo)
+        val fileChangesHandler = FileChangesHandler(repo, pathManager.juggRootDir, logger)
+        val historyManager = DeployHistoryManager(pathManager, fileChangesHandler, logger)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
+        val juggServer = mock(JuggServer::class.java)
+        val stateManager = mock(IDeployStateManager::class.java)
+        `when`(stateManager.updateDeployState()).thenReturn(com.sickworm.intellij.jugg.deploy.JuggDeployState.READY)
+        val targetManager = mock(IDeployTargetManager::class.java)
+        val depChangeManager = IDependencyChangeManager.create(logger)
+        val taskRunner = TaskRunnerManager(
+            logger, stateManager, juggServer,
+            object : IHostTaskExecutor {
+                override val isOnEdt = false
+                override fun submit(title: String, cancelText: String, showIndicator: Boolean, action: Runnable) = action.run()
+            },
+            pathManager, "ide", "test", scope,
+        )
+        val deployFileManager = DeployFileManager(pathManager, taskRunner, logger).also { deployFileManagers += it }
+        val fakeAndroidHome = tempFolder.newFolder("fake-android-sdk-switch").also { sdk ->
+            val androidJar = File(sdk, "platforms/android-34/android.jar").apply { parentFile.mkdirs() }
+            ZipOutputStream(FileOutputStream(androidJar)).use { zip ->
+                zip.putNextEntry(ZipEntry("META-INF/MANIFEST.MF"))
+                zip.write("Manifest-Version: 1.0\n".toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            File(sdk, "build-tools/34.0.0/aapt2").apply { parentFile.mkdirs(); writeText("") }
+        }
+        val envSource = object : ICompileEnvironmentSource {
+            override fun getAndroidHome(logger: com.intellij.openapi.diagnostic.Logger): File = fakeAndroidHome
+            override fun buildCompileEnv(logger: com.intellij.openapi.diagnostic.Logger): List<String> = emptyList()
+        }
+        val compileContextManager = CompileContextManager(
+            pathManager,
+            GradleProjectModelSource(pathManager, logger),
+            deployFileManager,
+            historyManager,
+            com.sickworm.intellij.jugg.compiler.custom.CustomCompilerManager(repo, pathManager.customCompilerDir, juggServer, logger),
+            envSource,
+            com.sickworm.intellij.jugg.compiler.ICompileContext.Scene.IDE,
+            logger,
+        )
+        val localFetchManager = GradleProjectInfoLocalFetchManager(
+            pathManager, compileContextManager, taskRunner, depChangeManager, historyManager, envSource, logger,
+        )
+        val gitDetector = GitFileChangesDetector(historyManager, deployFileManager, taskRunner, logger)
+        val runningStatus = JuggRunningTaskStatusManager()
+
+        var simulatingHostCompiling = true
+        val bridge = object : ICompileCacheHostBridge {
+            override val pathManager = pathManager
+            override val deployHistoryManager: IDeployHistoryManager = historyManager
+            override val deployFileManager: DeployFileManager = deployFileManager
+            override fun isCompiling(): Boolean = simulatingHostCompiling
+            override fun <T : Any> tryWithProjectWriteLocked(command: String, claimRuntimeOwner: Boolean, action: () -> T): T? = action()
+            override fun reloadAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean {
+                historyManager.invalidateCache()
+                val recover = historyManager.tryGetContextRecoverInfoFromDb(isOnInit = true) ?: return false
+                compileContextManager.setCompileContext(recover.compileContextInfo, reloadProjectModel = true)
+                deployFileManager.init(recover.compileContextInfo.apkInfos, recover.deployedFiles, null)
+                fileChangesHandler.init(compileContextManager.compileContext)
+                gitDetector.init(repo, compileContextManager.compileContext.modules)
+                return true
+            }
+            override fun clearRuntimeStateAfterCacheRollback() {
+                deployFileManager.init(emptyList(), emptyList(), null)
+            }
+        }
+        val store = CompileCacheSnapshotStore(bridge, logger, snapshotsDir)
+        val compilerHelper = JuggCompilerHelper(
+            pathManager, juggServer, targetManager, stateManager, deployFileManager, historyManager,
+            runningStatus, compileContextManager, fileChangesHandler, depChangeManager,
+            localFetchManager, envSource, gitDetector, taskRunner, logger,
+        )
+        compilerHelper.cacheSnapshotStore = store
+        compilerHelper.juggCompiler = mock(com.sickworm.intellij.jugg.compiler.JuggCompiler::class.java)
+        assertTrue(bridge.reloadAfterCacheImport(emptySet()))
+
+        class GradleFallbackStopped : RuntimeException()
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        val oldMaxCount = JuggSettings.maxCacheSnapshotsPerProject
+        try {
+            // 1. RPC mode never prompts or backs up even when policy is "auto".
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_AUTO
+            var rpcPrompted = false
+            val rpcHandler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override val isRpcMode: Boolean = true
+                override fun confirmBackupOnCompileCommandChange(info: com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo): com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult {
+                    rpcPrompted = true
+                    return com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+                }
+                override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                    if (isGradleCompile) throw GradleFallbackStopped()
+                }
+            }
+            var enteredGradle = false
+            try {
+                compilerHelper.compile(createTestCompileOptions(repo, pathManager, cmd2), rpcHandler)
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertFalse("RPC mode must never prompt", rpcPrompted)
+            assertEquals(0, store.listSnapshots(false).data["count"])
+
+            // 2. Build target changed does NOT prompt or back up.
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
+            var targetSwitchPrompted = false
+            val targetSwitchHandler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override fun confirmBackupOnCompileCommandChange(info: com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo): com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult {
+                    targetSwitchPrompted = true
+                    return com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+                }
+                override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                    if (isGradleCompile) throw GradleFallbackStopped()
+                }
+            }
+            val androidTestOptions = createTestCompileOptions(repo, pathManager, cmd1).copy(buildTarget = BuildTarget.ANDROID_TEST)
+            enteredGradle = false
+            try {
+                compilerHelper.compile(androidTestOptions, targetSwitchHandler)
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertFalse("Build target switch must not trigger backup prompt", targetSwitchPrompted)
+            assertEquals(0, store.listSnapshots(false).data["count"])
+
+            // 3. IDE "ask" mode prompts with cmd1 -> cmd2, backs up cmd1 via runWithCacheProgress (even while host.isCompiling() == true), then enters Gradle for cmd2.
+            val prompts = mutableListOf<com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo>()
+            val progressTitles = mutableListOf<String>()
+            val askBackupHandler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override fun confirmBackupOnCompileCommandChange(info: com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo): com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult {
+                    prompts += info
+                    return com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+                }
+                override fun <T> runWithCacheProgress(title: String, action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T): T {
+                    progressTitles += title
+                    return action(com.sickworm.intellij.jugg.compiler.CacheProgressReporter.NOOP)
+                }
+                override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                    if (isGradleCompile) throw GradleFallbackStopped()
+                }
+            }
+            enteredGradle = false
+            try {
+                compilerHelper.compile(createTestCompileOptions(repo, pathManager, cmd2), askBackupHandler)
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertEquals(1, prompts.size)
+            assertEquals(cmd1, prompts[0].currentCompileCommand)
+            assertEquals(cmd2, prompts[0].nextCompileCommand)
+            assertFalse(prompts[0].willEvictByCount)
+            assertEquals(listOf("Backing up compilation cache"), progressTitles)
+            assertNotNull("cmd1 must be saved before Gradle overwrites baseline", store.findAutoRecoveryCandidate(BuildTarget.APP, cmd1))
+
+            // Simulate cmd2 full Gradle compile completing.
+            seedBaseline(repo, "apk-env2", compileCommand = cmd2)
+            assertTrue(bridge.reloadAfterCacheImport(emptySet()))
+
+            // 4. Switch back to cmd1 in "auto" mode -> backs up cmd2 without prompting, then auto-recovers cmd1 without Gradle!
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_AUTO
+            prompts.clear()
+            progressTitles.clear()
+            val recoverCmd1 = compilerHelper.compile(createTestCompileOptions(repo, pathManager, cmd1), askBackupHandler)
+            assertTrue("Switching back to cmd1 should succeed incrementally: $recoverCmd1", recoverCmd1.isSuccess)
+            assertFalse(recoverCmd1.isGradleCompile)
+            assertTrue("auto mode must not prompt", prompts.isEmpty())
+            assertEquals(listOf("Backing up compilation cache", "Restoring compilation cache"), progressTitles)
+            assertEquals(cmd1, historyManager.getFullBuildInfo()?.compileCommand)
+            assertNotNull("cmd2 must be backed up before restoring cmd1", store.findAutoRecoveryCandidate(BuildTarget.APP, cmd2))
+
+            // 5. Immediately switch back to cmd2 with NO changes on cmd1 -> fast dedup skips BOTH prompt and backup!
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
+            prompts.clear()
+            progressTitles.clear()
+            val recoverCmd2 = compilerHelper.compile(createTestCompileOptions(repo, pathManager, cmd2), askBackupHandler)
+            assertTrue("Switching back to cmd2 should succeed incrementally: $recoverCmd2", recoverCmd2.isSuccess)
+            assertFalse(recoverCmd2.isGradleCompile)
+            assertTrue("Fast dedup must skip prompt when active baseline matches existing snapshot", prompts.isEmpty())
+            assertEquals("Fast dedup must skip backup and only show restore progress", listOf("Restoring compilation cache"), progressTitles)
+            assertEquals(cmd2, historyManager.getFullBuildInfo()?.compileCommand)
+
+            // 6. Quota limit = 2, active is cmd3 (unsaved), oldest snapshot is cmd1, newer snapshot is cmd2.
+            //    Switching from cmd3 -> cmd1 must warn about count limit (2/2), evict cmd2 (NOT incoming target cmd1!), and still auto-recover cmd1!
+            JuggSettings.maxCacheSnapshotsPerProject = 2
+            seedBaseline(repo, "apk-env3", compileCommand = cmd3)
+            assertTrue(bridge.reloadAfterCacheImport(emptySet()))
+            prompts.clear()
+            progressTitles.clear()
+            val recoverOldestCmd1 = compilerHelper.compile(createTestCompileOptions(repo, pathManager, cmd1), askBackupHandler)
+            assertTrue("Target snapshot cmd1 must survive outgoing backup eviction and recover: $recoverOldestCmd1", recoverOldestCmd1.isSuccess)
+            assertFalse(recoverOldestCmd1.isGradleCompile)
+            assertEquals(1, prompts.size)
+            assertTrue("Dialog prompt must report count limit reached", prompts[0].willEvictByCount)
+            assertEquals(2, prompts[0].maxSnapshotsPerProject)
+            assertTrue("Evicted snapshot must be cmd2, not incoming target cmd1", prompts[0].evictedSnapshotLabels.any { it.contains("assembleEnv2Debug") })
+            assertEquals(cmd1, historyManager.getFullBuildInfo()?.compileCommand)
+            assertNotNull("cmd3 should have been saved", store.findAutoRecoveryCandidate(BuildTarget.APP, cmd3))
+            assertNull("cmd2 should have been evicted instead of cmd1", store.findAutoRecoveryCandidate(BuildTarget.APP, cmd2))
+
+            // 7. Canceling during backup progress aborts compile cleanly without entering Gradle.
+            seedBaseline(repo, "apk-env3-cancel", compileCommand = cmd3)
+            assertTrue(bridge.reloadAfterCacheImport(emptySet()))
+            var canceledFlag = false
+            var enteredGradleOnCancel = false
+            val cancelingHandler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override val isCanceled: Boolean get() = canceledFlag
+                override fun cancel() { canceledFlag = true }
+                override fun confirmBackupOnCompileCommandChange(info: com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo) =
+                    com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+                override fun <T> runWithCacheProgress(title: String, action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T): T {
+                    return action(object : com.sickworm.intellij.jugg.compiler.CacheProgressReporter {
+                        override val isCanceled: Boolean = true
+                    })
+                }
+                override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                    if (isGradleCompile) enteredGradleOnCancel = true
+                }
+            }
+            val canceledRes = compilerHelper.compile(createTestCompileOptions(repo, pathManager, cmd2), cancelingHandler)
+            assertFalse(canceledRes.isSuccess)
+            assertTrue("User cancel during backup must cancel compile", canceledFlag)
+            assertFalse("User cancel must not fall through to Gradle", enteredGradleOnCancel)
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+            JuggSettings.maxCacheSnapshotsPerProject = oldMaxCount
+            simulatingHostCompiling = false
+        }
+    }
+
     private fun createTestCompileOptions(
         projectDir: File,
         pathManager: JuggPathManager,
@@ -815,6 +1089,8 @@ class CompileCacheSnapshotStoreTest {
             mapOf("app" to appModule),
         )
         val head = (GitManager.createGitManagerAndTrySearchParent(projectDir) as GitManager).getLastCommitHash()!!
+        File(pm.deployHistoryDbDir, "logs").deleteRecursively()
+        File(pm.deployHistoryDbDir, "forced_recompile_paths.json").delete()
         DeployHistoryData(head, emptyMap(), 0, emptyMap())
             .save(File(pm.deployHistoryDbDir, "deploy_history.json"))
         pm.historyProjectDirFile.parentFile.mkdirs()

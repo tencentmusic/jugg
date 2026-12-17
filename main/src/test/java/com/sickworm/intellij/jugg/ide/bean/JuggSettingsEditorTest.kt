@@ -104,11 +104,20 @@ class JuggSettingsEditorTest {
         val editor = JuggSettingsEditor()
         for ((key, value) in listOf("isEmbeddedToApk" to "1", "compileOnSave" to "TRUE",
                 "maxCompileSourceModules" to "0", "maxCompileSourceFilePoints" to "1.2",
+                "maxCacheSnapshotsPerProject" to "0", "maxCacheSnapshotSizeGiB" to "-1",
+                "cacheBackupOnCompileCommandChange" to "always",
                 "serverExpireTimeMill" to "9223372036854775808", "serverExpireTimeMill" to "-2",
                 "isForceEnableBackupClasspath" to "true", "compile-on-save" to "true")) {
             assertFailsWith<IllegalArgumentException> { editor.set(key, value) }
             assertFalse(JuggGlobalPathManager.settingsFile.exists())
         }
+        assertEquals("ask", JuggSettings.cacheBackupOnCompileCommandChange)
+        editor.set("cacheBackupOnCompileCommandChange", "auto")
+        assertEquals("auto", JuggSettings.cacheBackupOnCompileCommandChange)
+        editor.set("cacheBackupOnCompileCommandChange", "never")
+        assertEquals("never", JuggSettings.cacheBackupOnCompileCommandChange)
+        editor.reset("cacheBackupOnCompileCommandChange")
+        assertEquals("ask", JuggSettings.cacheBackupOnCompileCommandChange)
         assertFailsWith<SettingConfirmationRequired> { editor.set("isEmbeddedToApk", "true", confirm = false) }
         editor.set("isEmbeddedToApk", "true", confirm = true)
         editor.reset("isEmbeddedToApk")

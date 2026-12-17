@@ -545,12 +545,12 @@ class CompileCacheCopierTest {
         val result = copier.importBundleIntoTarget(bundle, manifest, host, false, false, {
             check(file.delete())
             null
-        }, null)
+        }, postReloadValidator = null)
         assertEquals("incompatible", result.reason)
         assertEquals(0, host.reloadCount)
         file.writeText("package com.demo\nclass Main { fun staged() = 1 }")
         runGit(target, "add", "--", file.relativeTo(target).path)
-        val retry = copier.importBundleIntoTarget(bundle, manifest, host, false, false, null, null)
+        val retry = copier.importBundleIntoTarget(bundle, manifest, host, false, false, null, postReloadValidator = null)
         assertTrue(retry.message, retry.isSuccess)
         assertTrue(host.deployFileManager.getUncompiledFiles().any { it.file.name == "Main.kt" })
     }

@@ -313,6 +313,30 @@ class JuggControlPanelControllerTest {
         assertTrue(controller.model.snapshot().settings.forceCompatDevices.isEmpty())
     }
 
+    @Test
+    fun `cache snapshot settings update persisted JuggSettings and panel model`() {
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        val oldMaxCount = JuggSettings.maxCacheSnapshotsPerProject
+        val oldMaxSize = JuggSettings.maxCacheSnapshotSizeGiB
+        try {
+            controller.updateSettingValue("cacheBackupOnCompileCommandChange", "Back up cache when compile command changes", "auto")
+            controller.updateSettingValue("maxCacheSnapshotsPerProject", "Maximum cache snapshots per project", "5")
+            controller.updateSettingValue("maxCacheSnapshotSizeGiB", "Maximum cache snapshot size (GiB)", "20")
+
+            assertEquals("auto", JuggSettings.cacheBackupOnCompileCommandChange)
+            assertEquals(5, JuggSettings.maxCacheSnapshotsPerProject)
+            assertEquals(20, JuggSettings.maxCacheSnapshotSizeGiB)
+            val snapshotSettings = controller.model.snapshot().settings
+            assertEquals("auto", snapshotSettings.cacheBackupOnCompileCommandChange)
+            assertEquals(5, snapshotSettings.maxCacheSnapshotsPerProject)
+            assertEquals(20, snapshotSettings.maxCacheSnapshotSizeGiB)
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+            JuggSettings.maxCacheSnapshotsPerProject = oldMaxCount
+            JuggSettings.maxCacheSnapshotSizeGiB = oldMaxSize
+        }
+    }
+
     private fun assertResponsiveRefresh(refresh: () -> Unit) {
         val uiReturned = CountDownLatch(1)
         SwingUtilities.invokeLater {

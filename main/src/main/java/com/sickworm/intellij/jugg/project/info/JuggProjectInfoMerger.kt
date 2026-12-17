@@ -278,6 +278,8 @@ class JuggProjectInfoMerger(
 
             // merge with different strategy
             val buildVariant = ModulePathMergePolicy.selectMergedBuildVariant(moduleInfo, gradleModuleInfo)
+            val preferGradleVariantPaths = moduleInfo.buildVariant != gradleModuleInfo.buildVariant &&
+                buildVariant == gradleModuleInfo.buildVariant
             if (buildVariant != gradleModuleInfo.buildVariant && buildVariant == moduleInfo.buildVariant) {
                 logger.debug(
                     "module ${moduleInfo.name} build variant not match, " +
@@ -291,15 +293,29 @@ class JuggProjectInfoMerger(
                             "use ${gradleModuleInfo.buildVariant}"
                 )
             }
-            val mergedSourceDirs = mergeWithBase(
-                name,
-                "sourceDirs",
-                moduleInfo.sourceDirs,
-                gradleModuleInfo.sourceDirs,
-                mergeResult,
-            ) { it.absolutePath }
+            val mergedSourceDirs = if (preferGradleVariantPaths && gradleModuleInfo.sourceDirs.isNotEmpty()) {
+                gradleModuleInfo.sourceDirs
+            } else {
+                mergeWithBase(
+                    name,
+                    "sourceDirs",
+                    moduleInfo.sourceDirs,
+                    gradleModuleInfo.sourceDirs,
+                    mergeResult,
+                ) { it.absolutePath }
+            }
             val sourceDirs = (mergedSourceDirs + gradleModuleInfo.kotlinCommonSourceDirs)
                 .distinctBy { it.absoluteFile.normalize().path }
+            val mergedResourceDirs = if (preferGradleVariantPaths && gradleModuleInfo.resourceDirs.isNotEmpty()) {
+                gradleModuleInfo.resourceDirs
+            } else {
+                mergeWithBase(name, "resourceDirs", moduleInfo.resourceDirs, gradleModuleInfo.resourceDirs, mergeResult) { it.absolutePath }
+            }
+            val mergedAssetsDirs = if (preferGradleVariantPaths && gradleModuleInfo.assetsDirs.isNotEmpty()) {
+                gradleModuleInfo.assetsDirs
+            } else {
+                mergeWithBase(name, "assetsDirs", moduleInfo.assetsDirs, gradleModuleInfo.assetsDirs, mergeResult) { it.absolutePath }
+            }
             val mergedModuleInfo = ModuleInfo(
                 name = moduleInfo.name,
                 moduleType = gradleModuleInfo.moduleType,
@@ -310,8 +326,8 @@ class JuggProjectInfoMerger(
                 kotlinFragmentSourceDirs = gradleModuleInfo.kotlinFragmentSourceDirs,
                 kotlinFragmentRefines = gradleModuleInfo.kotlinFragmentRefines,
                 kotlinDefaultFragmentName = gradleModuleInfo.kotlinDefaultFragmentName,
-                resourceDirs = mergeWithBase(name, "resourceDirs", moduleInfo.resourceDirs, gradleModuleInfo.resourceDirs, mergeResult) { it.absolutePath },
-                assetsDirs = mergeWithBase(name, "assetsDirs", moduleInfo.assetsDirs, gradleModuleInfo.assetsDirs, mergeResult) { it.absolutePath },
+                resourceDirs = mergedResourceDirs,
+                assetsDirs = mergedAssetsDirs,
                 manifestFile = gradleModuleInfo.manifestFile ?: moduleInfo.manifestFile,
                 buildVariant = buildVariant,
                 compileVersion = chooseValue(gradleModuleInfo.compileVersion, moduleInfo.compileVersion),

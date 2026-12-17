@@ -4,9 +4,13 @@ import com.intellij.execution.Executor
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.process.ProcessOutputType
 import com.intellij.execution.ui.RunContentManager
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.progress.DumbProgressIndicator
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.openapi.progress.ProgressManager
+import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindowManager
 import com.android.tools.idea.run.IdeService
@@ -17,6 +21,7 @@ import com.sickworm.intellij.jugg.deploy.instrument.InstrumentationEvent
 import com.sickworm.intellij.jugg.deploy.run.JuggInstallSession
 import com.sickworm.intellij.jugg.gradle.compile.IGradleCompileClient
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
+import com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor
 import com.sickworm.intellij.jugg.ide.bean.ConfirmResult
 import com.sickworm.intellij.jugg.ide.bean.IProcessHandler
 import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
@@ -30,6 +35,9 @@ import com.sickworm.intellij.jugg.logger.getInstance
 import com.sickworm.intellij.jugg.project.dependency.DependencyChangeDialogHelper
 import com.sickworm.intellij.jugg.project.dependency.DependencyDiffResultSet
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
 
 open class JuggCompileUiHandler(
@@ -126,6 +134,93 @@ open class JuggCompileUiHandler(
         return recordConfirm("Too many changes", TooManyChangesConfirmDialog.showAndGetResult(info))
     }
 
+    override fun confirmBackupOnCompileCommandChange(
+        info: CacheSwitchBackupPromptInfo,
+    ): CacheSwitchBackupConfirmResult {
+        if (isRpcMode) {
+            return CacheSwitchBackupConfirmResult.SKIP
+        }
+        var rememberChoice = false
+        val confirm = CommonConfirmDialog.showAndGetOrCancel(
+            title = "Back up compilation cache before switching",
+            content = buildSwitchBackupPromptHtml(info),
+            okButtonText = "Back up and continue",
+            negativeButtonText = "Continue without backup",
+            leftButtonText = "Cancel",
+            checkBoxText = "Remember my choice (can be changed in Settings)",
+            checkBoxSelectionAction = { rememberChoice = it },
+        )
+        recordConfirm("Back up cache on compile command change", confirm)
+        val result = when (confirm) {
+            ConfirmResult.POSITIVE -> CacheSwitchBackupConfirmResult.BACKUP
+            ConfirmResult.NEGATIVE -> CacheSwitchBackupConfirmResult.SKIP
+            else -> CacheSwitchBackupConfirmResult.CANCEL
+        }
+        if (rememberChoice && result != CacheSwitchBackupConfirmResult.CANCEL) {
+            val nextPolicy = if (result == CacheSwitchBackupConfirmResult.BACKUP) {
+                JuggSettings.CACHE_BACKUP_AUTO
+            } else {
+                JuggSettings.CACHE_BACKUP_NEVER
+            }
+            runCatching {
+                JuggSettingsEditor().set("cacheBackupOnCompileCommandChange", nextPolicy)
+                userActions?.refreshSettings()
+            }.onFailure { e ->
+                logger.warn("Failed to persist cacheBackupOnCompileCommandChange=$nextPolicy", e)
+            }
+        }
+        return result
+    }
+
+    override fun <T> runWithCacheProgress(title: String, action: (CacheProgressReporter) -> T): T {
+        val app = ApplicationManager.getApplication()
+        if (isRpcMode || app == null || app.isHeadlessEnvironment) {
+            val directReporter = object : CacheProgressReporter {
+                override val isCanceled: Boolean get() = this@JuggCompileUiHandler.isCanceled
+                override fun update(text: String, fraction: Double?) {
+                    updateIndicatorText(text)
+                }
+            }
+            return action(directReporter)
+        }
+
+        val resultRef = AtomicReference<kotlin.Result<T>>()
+        app.invokeAndWait {
+            ProgressManager.getInstance().run(object : Task.Modal(project, title, true) {
+                override fun run(indicator: ProgressIndicator) {
+                    indicator.isIndeterminate = false
+                    val reporter = object : CacheProgressReporter {
+                        override val isCanceled: Boolean
+                            get() = indicator.isCanceled || this@JuggCompileUiHandler.isCanceled
+
+                        override fun update(text: String, fraction: Double?) {
+                            indicator.text = text
+                            this@JuggCompileUiHandler.progressIndicator.text = text
+                            if (fraction != null) {
+                                indicator.isIndeterminate = false
+                                indicator.fraction = fraction.coerceIn(0.0, 1.0)
+                            }
+                        }
+                    }
+                    try {
+                        val value = action(reporter)
+                        if (indicator.isCanceled) {
+                            resultRef.set(kotlin.Result.failure(CancellationException("$title canceled.")))
+                        } else {
+                            resultRef.set(kotlin.Result.success(value))
+                        }
+                    } catch (_: ProcessCanceledException) {
+                        resultRef.set(kotlin.Result.failure(CancellationException("$title canceled.")))
+                    } catch (e: Throwable) {
+                        resultRef.set(kotlin.Result.failure(e))
+                    }
+                }
+            })
+        }
+        val outcome = resultRef.get() ?: throw CancellationException("$title canceled.")
+        return outcome.getOrThrow()
+    }
+
     override fun updateIndicatorText(text: String) {
         progressIndicator.text = text
     }
@@ -215,6 +310,62 @@ open class JuggCompileUiHandler(
 
     override fun cancel() {
         return processHandler.detachProcess()
+    }
+
+    private fun buildSwitchBackupPromptHtml(info: CacheSwitchBackupPromptInfo): String {
+        val currentCmd = escapeHtml(info.currentCompileCommand)
+        val nextCmd = escapeHtml(info.nextCompileCommand)
+        val quotaWarning = buildQuotaWarningHtml(info)
+        return buildString {
+            append("<html>")
+            append("<p>Compile command changed. Back up the current baseline so switching back can reuse incremental compilation?</p>")
+            append("<p><b>Current:</b> <code>").append(currentCmd).append("</code><br>")
+            append("<b>Next:</b> <code>").append(nextCmd).append("</code></p>")
+            if (quotaWarning != null) {
+                append("<p>").append(quotaWarning).append("</p>")
+            }
+            append("</html>")
+        }
+    }
+
+    private fun buildQuotaWarningHtml(info: CacheSwitchBackupPromptInfo): String? {
+        val maxSizeText = formatGiB(info.maxTotalSizeBytes)
+        if (info.quotaBlocked) {
+            val detail = escapeHtml(info.quotaBlockedReason ?: "quota exceeded")
+            return "<b>Note:</b> Cache snapshot quota is full ($detail). Backing up will be skipped unless you remove an older snapshot or increase the limit in Settings."
+        }
+        if (!info.willEvictByCount && !info.willEvictBySize) {
+            return null
+        }
+        val evictedList = info.evictedSnapshotLabels.take(3).joinToString(", ") { escapeHtml(it) }
+        val replaceClause = if (evictedList.isNotEmpty()) {
+            "Confirming will replace the oldest snapshot ($evictedList). You can increase the limit in Settings."
+        } else {
+            "Confirming will replace the oldest snapshot. You can increase the limit in Settings."
+        }
+        return when {
+            info.willEvictByCount && info.willEvictBySize ->
+                "Cache snapshot limit reached (${info.currentProjectSnapshotCount}/${info.maxSnapshotsPerProject}) " +
+                    "and total cache size exceeds $maxSizeText. $replaceClause"
+            info.willEvictByCount ->
+                "Cache snapshot limit reached (${info.currentProjectSnapshotCount}/${info.maxSnapshotsPerProject}). $replaceClause"
+            else ->
+                "Total cache snapshot size exceeds $maxSizeText. $replaceClause"
+        }
+    }
+
+    private fun escapeHtml(text: String): String = text
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+
+    private fun formatGiB(bytes: Long): String {
+        val gib = bytes.toDouble() / (1024L * 1024L * 1024L)
+        return if (bytes % (1024L * 1024L * 1024L) == 0L) {
+            "${bytes / (1024L * 1024L * 1024L)} GiB"
+        } else {
+            String.format(Locale.ROOT, "%.1f GiB", gib)
+        }
     }
 
     private fun recordConfirm(title: String, result: ConfirmResult): ConfirmResult {

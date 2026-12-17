@@ -115,6 +115,13 @@ object JuggSettings {
     /** Maximum logical size in GiB across all saved compilation cache snapshots in the global root. */
     var maxCacheSnapshotSizeGiB by setting(10)
 
+    const val CACHE_BACKUP_ASK = "ask"
+    const val CACHE_BACKUP_AUTO = "auto"
+    const val CACHE_BACKUP_NEVER = "never"
+
+    /** IDE behavior when compileCommand changes and a valid baseline exists: "ask", "auto", or "never". */
+    var cacheBackupOnCompileCommandChange by setting(CACHE_BACKUP_ASK)
+
     /** limit min compiler error to recreate once */
     const val minErrorToRecreateCompiler = 30
 

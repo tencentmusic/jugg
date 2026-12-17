@@ -215,6 +215,13 @@ internal class StandaloneProjectServices(
         override fun findLiveSourceHost(canonicalSourceProjectDir: File): ILiveCacheSourceHost? {
             return this@StandaloneProjectServices.findLiveSourceHost.invoke(canonicalSourceProjectDir)
         }
+
+        override fun currentCompileTarget(): Pair<com.sickworm.intellij.jugg.compiler.BuildTarget, String>? {
+            val current = configurationStore.loadCurrent() ?: return null
+            val cmd = current.compileCommand.trim()
+            if (cmd.isEmpty()) return null
+            return com.sickworm.intellij.jugg.compiler.BuildTarget.APP to cmd
+        }
     }
     val cacheSnapshotStore = CompileCacheSnapshotStore(
         host = cacheHostBridge,
