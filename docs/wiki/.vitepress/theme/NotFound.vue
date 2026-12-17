@@ -3,17 +3,31 @@ import { useData } from 'vitepress'
 import { onMounted, ref } from 'vue'
 import { resolveRedirect } from '../../scripts/redirect-rules.mjs'
 
+const GA_ID = 'G-GNEQK6VECM'
+
 const { site } = useData()
 const redirecting = ref(false)
 const targetUrl = ref('')
 
 onMounted(() => {
   const currentPath = window.location.pathname
-  const target = resolveRedirect(currentPath, site.value.base)
+  const target = resolveRedirect(currentPath, site.value.base, { stripTrailingSlash: true })
   if (target) {
     redirecting.value = true
     targetUrl.value = target
     window.location.replace(target + window.location.search + window.location.hash)
+    return
+  }
+
+  if (typeof window.gtag === 'function') {
+    if (!window.__juggGaConfigured) {
+      window.__juggGaConfigured = true
+      window.gtag('config', GA_ID)
+    }
+    window.gtag('event', 'page_not_found', {
+      page_path: currentPath,
+      page_referrer: document.referrer || ''
+    })
   }
 })
 </script>

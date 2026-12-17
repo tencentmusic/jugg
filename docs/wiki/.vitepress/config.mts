@@ -654,7 +654,10 @@ export default defineConfig({
       `window.dataLayer = window.dataLayer || [];
 function gtag(){dataLayer.push(arguments);}
 gtag('js', new Date());
-gtag('config', '${GA_ID}');`
+if (document.title !== '404 | Jugg Wiki') {
+  window.__juggGaConfigured = true;
+  gtag('config', '${GA_ID}');
+}`
     ]
   ],
   cleanUrls: true,
@@ -680,6 +683,9 @@ gtag('config', '${GA_ID}');`
     }
   },
   transformHead({ pageData }) {
+    if (pageData.isNotFound) {
+      return []
+    }
     const head: HeadConfig[] = []
     const siteUrl = 'https://tencentmusic.github.io/jugg'
 

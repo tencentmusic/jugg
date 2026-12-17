@@ -1,6 +1,6 @@
 # Wiki Architecture and Publication Boundaries
 
-> Last verified: 2026-10-14
+> Last verified: 2026-12-17
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Scope and Owners
@@ -10,7 +10,7 @@
 | Boundary | Owner |
 |---|---|
 | Scripts and locked dependencies | `docs/wiki/package.json`, `docs/wiki/package-lock.json` |
-| Routes, locales, assets, dev exclusion, analytics | `docs/wiki/.vitepress/config.mts`, `docs/wiki/.vitepress/theme/index.ts` |
+| Routes, locales, assets, dev exclusion, analytics | `docs/wiki/.vitepress/config.mts`, `docs/wiki/.vitepress/theme/index.ts`, `docs/wiki/.vitepress/theme/NotFound.vue` |
 | Mirror, link, nav, and built-route checks | `.agents/skills/wiki-writer/scripts/validate_wiki.py` |
 | Rendered home-page regression | `docs/wiki/scripts/check-homepage-render.mjs` |
 | Pages build and deployment | `.github/workflows/wiki-pages.yml` |
@@ -24,7 +24,7 @@ English pages use root routes, and their Chinese mirrors use `/zh/`. After strip
 
 Development showcase pages live under `docs/wiki/dev/` and `docs/wiki/zh/dev/`. `JUGG_WIKI_DEV=true` or `vitepress dev` adds their nav/sidebar entries and disables production `srcExclude`; ordinary builds exclude `dev/**` and `zh/dev/**`. The demo pages carry `visibility: dev` frontmatter as an authoring convention, but the build gate is their path plus `config.mts`, not a frontmatter parser. Keep English/Chinese dev paths mirrored. An accidental `JUGG_WIKI_DEV=true` on a publication build can include those pages.
 
-GA4's measurement ID appears in both `config.mts` and `theme/index.ts`. The head script initializes the first page; the theme's client-side route callback tracks later VitePress navigation. If the ID changes, update both owners. The first callback is intentionally skipped to avoid a duplicate initial page event.
+GA4's measurement ID appears in `config.mts`, `theme/index.ts`, and `theme/NotFound.vue`; if the ID changes, update all three owners. The head script initializes normal pages and sets `window.__juggGaConfigured`, skipping `404 | Jugg Wiki` so redirected 404 landings do not emit a 404 page view. `NotFound.vue` initializes GA4 if unconfigured and sends `page_not_found` only when `resolveRedirect()` returns `null`. The theme's client-side route callback skips the initial callback and redirectable 404 routes, then tracks later VitePress navigation.
 
 ## 3. Local and CI Verification
 
@@ -64,4 +64,4 @@ llms.txt is a concise Markdown retrieval index with paired English/Chinese publi
 
 IndexNow main pushes submit changed added/modified/deleted public Markdown URLs, excluding dev-only. New/replaced key or manual Pages run submits all public routes. Unreachable pre-push commit after rewritten history falls back to full submission. HTTP 200/202 means request acceptance, not search indexing. Backend publication uses a separate site/key.
 
-The post-build `scripts/generate-redirects.mjs` emits redirect pages for historical paths from `scripts/redirect-rules.mjs` and preserves existing content. The theme and its NotFound component also resolve legacy paths using the site's deployment base. CI sets `JUGG_WIKI_BASE=/jugg/` for GitHub Pages.
+The post-build `scripts/generate-redirects.mjs` emits redirect pages for `STATIC_REDIRECTS` in `scripts/redirect-rules.mjs` (including `zh/` mirrors of English shorthand rules) and preserves existing content. Both `theme/index.ts` and `NotFound.vue` call `resolveRedirect()` with the site base; trailing-slash stripping is gated by `stripTrailingSlash` (404 context only) because `theme/index.ts` also runs on valid HTTP 200 directory indexes. `transformHead` returns `[]` for `pageData.isNotFound` so `404.html` does not emit bogus canonical or `hreflang` URLs. Verify redirect-rule invariants with `node --test docs/wiki/scripts/redirect-rules.test.mjs`. CI sets `JUGG_WIKI_BASE=/jugg/` for GitHub Pages.
