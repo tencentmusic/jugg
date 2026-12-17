@@ -250,6 +250,120 @@ class StandaloneProjectInitializerTest {
         )
     }
 
+    @Test
+    fun `initialize migrates run configurations from main worktree without invoking gradle dry-run`() {
+        val mainRepo = initGitRepo("standalone-wt-main")
+        val mainStore = CliRunConfigurationStore(JuggPathManager(mainRepo))
+        val androidTestConfig = com.sickworm.intellij.jugg.project.runtime.CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "app androidTest",
+            generatedBy = "idea",
+            generatedAt = 100L,
+            moduleName = "app",
+            variant = "debug",
+            buildTarget = com.sickworm.intellij.jugg.compiler.BuildTarget.ANDROID_TEST,
+            compileCommand = "./gradlew :app:assembleDebug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+            isRemoteCompile = false,
+        )
+        mainStore.save(androidTestConfig)
+        mainStore.select(androidTestConfig.id)
+
+        JuggSettings.defaultCompileSettings = RunConfigurationTemplate.default.copy(
+            isRemoteCompile = true,
+            remoteSshIp = "10.9.9.9",
+        )
+
+        val worktreeDir = addWorktree(mainRepo, "standalone-wt-feature", "feat/standalone-migrate")
+        // Intentionally provide no gradlew or gradle_project_infos.json; migration must succeed without Gradle.
+        val pathManager = JuggPathManager(worktreeDir)
+        val result = StandaloneProjectInitializer(
+            pathManager,
+            StandaloneCompileEnvironmentSource(worktreeDir),
+            logger,
+        ).initialize()
+
+        assertTrue(result.isSuccess, "Expected worktree migration to succeed without Gradle, got: ${result.message}")
+        assertTrue(result.migrationSummary.orEmpty().contains("Android test enabled"))
+        val current = CliRunConfigurationStore(pathManager).loadCurrent()!!
+        assertEquals(androidTestConfig.id, current.id)
+        assertEquals(com.sickworm.intellij.jugg.compiler.BuildTarget.ANDROID_TEST, current.buildTarget)
+        assertFalse(current.isRemoteCompile)
+    }
+
+    @Test
+    fun `initialize repairs missing current pointer without migrating from sibling worktree`() {
+        val mainRepo = initGitRepo("standalone-repair-main")
+        val mainStore = CliRunConfigurationStore(JuggPathManager(mainRepo))
+        val mainConfig = com.sickworm.intellij.jugg.project.runtime.CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "main test",
+            generatedBy = "idea",
+            generatedAt = 100L,
+            moduleName = "app",
+            variant = "debug",
+            buildTarget = com.sickworm.intellij.jugg.compiler.BuildTarget.ANDROID_TEST,
+            compileCommand = "./gradlew :app:assembleDebug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+        )
+        mainStore.save(mainConfig)
+        mainStore.select(mainConfig.id)
+
+        val worktreeDir = addWorktree(mainRepo, "standalone-repair-wt", "feat/repair")
+        val wtPath = JuggPathManager(worktreeDir)
+        val wtStore = CliRunConfigurationStore(wtPath)
+        val localConfig = com.sickworm.intellij.jugg.project.runtime.CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "local only",
+            generatedBy = "cli",
+            generatedAt = 200L,
+            moduleName = "app",
+            variant = "debug",
+            buildTarget = com.sickworm.intellij.jugg.compiler.BuildTarget.APP,
+            compileCommand = "./gradlew :app:assembleDebug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+        )
+        wtStore.save(localConfig)
+        // Pointer file intentionally missing.
+
+        val result = StandaloneProjectInitializer(
+            wtPath,
+            StandaloneCompileEnvironmentSource(worktreeDir),
+            logger,
+        ).initialize()
+
+        assertTrue(result.isSuccess)
+        assertEquals(localConfig.id, wtStore.loadCurrent()?.id)
+        assertEquals(1, wtStore.loadAll().size)
+        assertEquals(com.sickworm.intellij.jugg.compiler.BuildTarget.APP, wtStore.loadCurrent()?.buildTarget)
+    }
+
+    private fun initGitRepo(name: String): File {
+        val dir = temporaryFolder.newFolder(name)
+        runGit(dir, "init")
+        runGit(dir, "config", "user.email", "test@example.com")
+        runGit(dir, "config", "user.name", "Test")
+        File(dir, "README.md").writeText("init\n")
+        runGit(dir, "add", ".")
+        runGit(dir, "commit", "-m", "initial")
+        return dir
+    }
+
+    private fun addWorktree(mainRepo: File, dirName: String, branchName: String): File {
+        val wtDir = File(temporaryFolder.root, dirName)
+        runGit(mainRepo, "worktree", "add", "-b", branchName, wtDir.absolutePath)
+        return wtDir
+    }
+
+    private fun runGit(workingDir: File, vararg args: String) {
+        val process = ProcessBuilder(listOf("git") + args)
+            .directory(workingDir)
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().readText()
+        assertEquals(0, process.waitFor(), "git ${args.joinToString(" ")} failed: $output")
+    }
+
     private fun writeFlavoredProjectInfoFixture(projectDir: File, variant: String): File {
         val moduleDir = projectDir.resolve("app")
         val app = ModuleInfo.virtualModule.copy(

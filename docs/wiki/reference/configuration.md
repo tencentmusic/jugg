@@ -25,6 +25,8 @@ Users normally need to change configuration only through the Jugg UI or CLI para
 
 UI labels may vary slightly between Android Studio versions, but the current Run Configuration display defines their meaning.
 
+When initializing a newly created linked Git worktree for the first time, Jugg automatically detects existing Run Configurations from sibling checkouts of the same repository (including Android Test, custom Gradle commands, APK paths, custom scripts, and remote settings) and performs a one-time migration. Subsequent edits remain independent per worktree, and unrelated new projects are unaffected.
+
 ## Global behavior switches
 
 | Setting | Default | Description |
@@ -71,6 +73,7 @@ All paths are relative to the project root by default.
 | `build/jugg/mcp_fetch/` | Artifact cache for MCP tools. |
 | `.gradle/jugg/readProjectInfo.gradle.kts` | Script injected by Jugg for Gradle to read the project model. |
 | `.gradle/jugg/jugg-runtime.jar` | Gradle-side runtime JAR. |
+| `.gradle/jugg/run_configuration_init.json` | Local initialization marker preventing repeated worktree Run Configuration migration after Gradle clean. |
 
 ## User-level directories
 

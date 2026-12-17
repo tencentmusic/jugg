@@ -25,6 +25,8 @@ tags:
 
 不同 Android Studio 版本的 UI 文案可能略有差异，但语义以当前 Run Configuration 展示为准。
 
+在首次初始化同一 Git 仓库新建的 linked worktree 时，Jugg 会自动检测同仓库已有工作区的 Run Configuration（包括 Android Test 开关、自定义 Gradle 命令、APK 路径、自定义脚本和远端编译参数等）并执行一次性迁移。迁移完成后各 worktree 独立维护，互不影响，也不会影响无关的新建工程。
+
 ## 全局行为开关
 
 | 配置 | 默认口径 | 说明 |
@@ -71,6 +73,7 @@ tags:
 | `build/jugg/mcp_fetch/` | MCP 工具产物缓存。 |
 | `.gradle/jugg/readProjectInfo.gradle.kts` | Jugg 注入 Gradle 读取项目模型的脚本。 |
 | `.gradle/jugg/jugg-runtime.jar` | Gradle 侧运行时 jar。 |
+| `.gradle/jugg/run_configuration_init.json` | 本地初始化状态标记，防止执行 Gradle clean 后重复触发 worktree Run Configuration 迁移。 |
 
 ## 用户级目录
 

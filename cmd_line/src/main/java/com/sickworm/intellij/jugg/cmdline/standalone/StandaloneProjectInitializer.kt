@@ -13,6 +13,7 @@ import com.sickworm.intellij.jugg.project.info.ProjectModelLoadReason
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationGenerator
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.WorktreeRunConfigurationMigrator
 import com.sickworm.intellij.jugg.project.runtime.withRemoteTemplate
 
 /** Creates the first standalone profile and bootstraps Gradle project information when absent. */
@@ -22,9 +23,25 @@ class StandaloneProjectInitializer(
     private val logger: Logger,
 ) {
     private val store = CliRunConfigurationStore(pathManager)
+    private val migrator = WorktreeRunConfigurationMigrator(pathManager, store, logger)
 
     internal fun initialize(): StandaloneProjectInitializationResult {
         store.loadCurrent()?.let { return it.toResult("Standalone project is already initialized.") }
+        val existingConfigs = store.loadAll()
+        if (existingConfigs.isNotEmpty()) {
+            val repaired = existingConfigs.first()
+            store.select(repaired.id)
+            migrator.markInitialized(ideaAdopted = false)
+            return repaired.toResult("Standalone project is already initialized.")
+        }
+        val migration = migrator.migrateIfEligible(ideaAdopted = false)
+        if (migration.migrated) {
+            return StandaloneProjectInitializationResult(
+                isSuccess = true,
+                message = migration.summaryMessage ?: "Migrated run configurations from worktree.",
+                migrationSummary = migration.summaryMessage,
+            )
+        }
         if (!pathManager.gradleProjectInfoFile.isFile && !fetchProjectInfo()) {
             return StandaloneProjectInitializationResult(
                 false,
@@ -42,6 +59,7 @@ class StandaloneProjectInitializer(
                 .withRemoteTemplate(JuggSettings.defaultCompileSettings)
             store.save(configuration)
             store.select(configuration.id)
+            migrator.markInitialized(ideaAdopted = false)
             configuration.toResult("Standalone project initialized successfully.")
         }.getOrElse {
             StandaloneProjectInitializationResult(false, it.message ?: "Standalone project initialization failed.")
@@ -80,4 +98,5 @@ class StandaloneProjectInitializer(
 internal data class StandaloneProjectInitializationResult(
     val isSuccess: Boolean,
     val message: String,
+    val migrationSummary: String? = null,
 )

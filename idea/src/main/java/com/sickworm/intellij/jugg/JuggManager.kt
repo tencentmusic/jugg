@@ -12,9 +12,15 @@ import com.intellij.execution.configurations.RunProfile
 import com.intellij.execution.RunManager
 import com.intellij.execution.RunManagerListener
 import com.intellij.execution.RunnerAndConfigurationSettings
+import com.intellij.execution.impl.EditConfigurationsDialog
 import com.intellij.ide.util.PropertiesComponent
+import com.intellij.notification.NotificationGroup
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionGroup
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
@@ -93,6 +99,7 @@ import com.sickworm.intellij.jugg.project.runtime.ProjectCustomConfigManager
 import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
+import com.sickworm.intellij.jugg.project.runtime.WorktreeRunConfigurationMigrationResult
 import com.sickworm.intellij.jugg.project.runtime.migrateLegacyJuggSettings
 import com.sickworm.intellij.jugg.server.IdeaHotUpdateCoordinator
 import com.sickworm.intellij.jugg.server.JuggServer
@@ -409,6 +416,7 @@ class JuggManager @TestOnly constructor(
         isSyncFinished: Boolean,
         maxRetryCount: Int = MAX_RUN_CONFIG_RETRIES,
     ) {
+        var migrationNotification: WorktreeRunConfigurationMigrationResult? = null
         val isReady = try {
             val suggestions = getRunConfigurationSuggestions()
             taskRunnerManager.runProjectWriteLocked("Initialize CLI run configuration") {
@@ -418,6 +426,7 @@ class JuggManager @TestOnly constructor(
                 } else {
                     ideaCliRunConfigurationManager.ensureConfiguration(suggestions)
                 }
+                migrationNotification = ideaCliRunConfigurationManager.consumeMigrationNotification()
             }
             hasUsableRunConfiguration()
         } catch (e: Throwable) {
@@ -426,6 +435,9 @@ class JuggManager @TestOnly constructor(
                 throw e
             }
             false
+        }
+        migrationNotification?.takeIf { it.migrated && !it.summaryMessage.isNullOrBlank() }?.let {
+            notifyWorktreeRunConfigurationsMigrated(it.summaryMessage!!)
         }
         if (isReady) {
             SwingUtilities.invokeLater {
@@ -451,6 +463,29 @@ class JuggManager @TestOnly constructor(
     private fun hasUsableRunConfiguration(): Boolean {
         return runManager.getConfigurationSettingsList(JuggConfigurationType::class.java)
             .any { !SuggestRunConfiguration.isDefaultRunConfigName(it.name) }
+    }
+
+    private fun notifyWorktreeRunConfigurationsMigrated(summary: String) {
+        if (project.isDisposed) return
+        try {
+            val group = if (NotificationGroup.isGroupRegistered("Jugg Notification")) {
+                NotificationGroupManager.getInstance().getNotificationGroup("Jugg Notification")
+            } else {
+                NotificationGroupManager.getInstance().getNotificationGroup("Jugg Notification Group")
+            }
+            group.createNotification(
+                "Imported Jugg run configurations",
+                summary,
+                NotificationType.INFORMATION,
+            ).addAction(object : AnAction("Edit configurations") {
+                override fun actionPerformed(e: AnActionEvent) {
+                    if (project.isDisposed) return
+                    EditConfigurationsDialog(project).show()
+                }
+            }).notify(project)
+        } catch (e: Throwable) {
+            logger.debug("Notify worktree run configuration migration skipped: ${e.message}")
+        }
     }
 
     @TestOnly

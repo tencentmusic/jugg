@@ -28,23 +28,39 @@ class IdeaCliRunConfigurationManager(
     private val store: CliRunConfigurationStore,
     private val logger: Logger,
 ) {
+    private val migrator = WorktreeRunConfigurationMigrator(store.pathManager, store, logger)
+    private var pendingMigrationNotification: WorktreeRunConfigurationMigrationResult? = null
+    private var migratedSelectionIdToPreserveOnNextSync: String? = null
+
+    /** Returns and clears the latest fresh worktree migration result so the host can notify once. */
+    fun consumeMigrationNotification(): WorktreeRunConfigurationMigrationResult? {
+        val current = pendingMigrationNotification
+        pendingMigrationNotification = null
+        return current
+    }
 
     /** Imports existing profiles and creates suggestion targets without a Gradle project-info fallback. */
     fun ensureConfiguration(suggestions: List<SuggestRunConfiguration> = emptyList()): Boolean {
         val existingSettings = runManager.getConfigurationSettingsList(JuggConfigurationType::class.java)
         if (hasUsableConfiguration(existingSettings)) {
             importConfigurations(existingSettings)
+            migrator.markIdeaAdopted()
+            return true
+        }
+        val factory = defaultFactory()
+        if (tryMigrateOrAdoptForIdea(existingSettings, factory) != null) {
             return true
         }
         val created = createMissingConfigurations(
             suggestions.mapNotNull(::toSuggestedTarget),
             existingSettings,
-            defaultFactory(),
+            factory,
         )
         val selected = created.firstOrNull() ?: return false
         runManager.selectedConfiguration = selected.first
         selectConfiguration(selected.second.id)
         pruneOrphanConfigurations(existingSettings + created.map { it.first }, created.map { it.second })
+        migrator.markInitialized(ideaAdopted = true)
         return true
     }
 
@@ -52,17 +68,31 @@ class IdeaCliRunConfigurationManager(
     fun reconcileActiveBuildVariants(suggestions: List<SuggestRunConfiguration>): List<CliRunConfiguration> {
         val projectInfo = compileContextManager.getProjectInfo()
         val settings = runManager.getConfigurationSettingsList(JuggConfigurationType::class.java).toMutableList()
-        val reassigned = deduplicateConfigurationIds(settings)
-        val configurations = settings.mapNotNull { toCliConfiguration(it, projectInfo, reassigned) }.toMutableList()
-        configurations.forEach(::saveConfiguration)
         val factory = (settings.firstOrNull()?.configuration as? JuggRunConfiguration)?.factory ?: defaultFactory()
+        val migratedOrAdopted = tryMigrateOrAdoptForIdea(settings, factory)
+        val configurations = if (migratedOrAdopted != null) {
+            migratedOrAdopted.forEach { (createdSettings, _) -> settings += createdSettings }
+            migratedOrAdopted.map { it.second }.toMutableList()
+        } else {
+            val reassigned = deduplicateConfigurationIds(settings)
+            settings.mapNotNull { toCliConfiguration(it, projectInfo, reassigned) }.toMutableList().also {
+                it.forEach(::saveConfiguration)
+            }
+        }
         createMissingConfigurations(suggestions.mapNotNull(::toSuggestedTarget), settings, factory)
             .forEach { (createdSettings, createdConfiguration) ->
                 settings += createdSettings
                 configurations += createdConfiguration
             }
-        selectActiveVariant(settings, configurations, projectInfo, factory, suggestions)
+        val skipActiveVariantSwitch = migratedOrAdopted != null || migratedSelectionIdToPreserveOnNextSync != null
+        migratedSelectionIdToPreserveOnNextSync = null
+        if (!skipActiveVariantSwitch) {
+            selectActiveVariant(settings, configurations, projectInfo, factory, suggestions)
+        }
         pruneOrphanConfigurations(settings, configurations)
+        if (hasUsableConfiguration(settings)) {
+            migrator.markIdeaAdopted()
+        }
         return configurations
     }
 
@@ -72,18 +102,23 @@ class IdeaCliRunConfigurationManager(
         if (hasUsableConfiguration(existingSettings)) {
             return false
         }
+        val factory = defaultFactory()
+        if (tryMigrateOrAdoptForIdea(existingSettings, factory) != null) {
+            return true
+        }
         val configuration = runCatching { CliRunConfigurationGenerator.generate(compileContextManager.getProjectInfo()) }
             .getOrElse {
                 logger.debug("Skip ProjectInfo run configuration fallback because no application module is available")
                 return false
             }
         val created = createMissingConfigurations(
-            listOf(ConfigurationTarget(configuration)), existingSettings, defaultFactory(),
+            listOf(ConfigurationTarget(configuration)), existingSettings, factory,
         )
         val selected = created.firstOrNull() ?: return false
         runManager.selectedConfiguration = selected.first
         selectConfiguration(selected.second.id)
         pruneOrphanConfigurations(existingSettings + created.map { it.first }, created.map { it.second })
+        migrator.markInitialized(ideaAdopted = true)
         return true
     }
 
@@ -180,6 +215,10 @@ class IdeaCliRunConfigurationManager(
     }
 
     fun onRunConfigurationSelected(settings: RunnerAndConfigurationSettings?) {
+        // Ignore the asynchronous selection callback emitted for the configuration we just migrated/adopted.
+        if (settings?.cliRunConfigurationId() != migratedSelectionIdToPreserveOnNextSync) {
+            migratedSelectionIdToPreserveOnNextSync = null
+        }
         val configuration = settings?.configuration
         if (configuration !is JuggRunConfiguration || runManager.selectedConfiguration?.configuration !== configuration) {
             return
@@ -231,6 +270,69 @@ class IdeaCliRunConfigurationManager(
     private fun selectedConfiguration(projectInfo: JuggProjectInfo): CliRunConfiguration? {
         val settings = runManager.selectedConfiguration ?: return null
         return toCliConfiguration(settings, projectInfo)
+    }
+
+    /** Materializes an already-resolved configuration into IDEA without applying global remote defaults. */
+    private fun createMaterializedConfiguration(
+        source: CliRunConfiguration,
+        usedNames: MutableList<String>,
+        factory: ConfigurationFactory,
+    ): Pair<RunnerAndConfigurationSettings, CliRunConfiguration>? {
+        val name = RunManager.suggestUniqueName(source.name, usedNames)
+        usedNames += name
+        val settings = runManager.createConfiguration(name, factory)
+        val ideaConfiguration = settings.configuration as? JuggRunConfiguration ?: return null
+        val options = ideaConfiguration.state ?: return null
+        source.applyTo(options)
+        val configuration = if (name == source.name) source else source.copy(name = name)
+        settings.isActivateToolWindowBeforeRun = false
+        runManager.addConfiguration(settings)
+        if (configuration != source) {
+            saveConfiguration(configuration)
+        }
+        return settings to configuration
+    }
+
+    private fun tryMigrateOrAdoptForIdea(
+        existingSettings: List<RunnerAndConfigurationSettings>,
+        factory: ConfigurationFactory,
+    ): List<Pair<RunnerAndConfigurationSettings, CliRunConfiguration>>? {
+        if (hasUsableConfiguration(existingSettings)) {
+            return null
+        }
+        val usedNames = existingSettings.map { it.name }.toMutableList()
+        if (migrator.shouldAdoptExistingStoreInIdea()) {
+            val stored = store.loadAll()
+            if (stored.isNotEmpty()) {
+                val selectedId = store.loadCurrent()?.id ?: stored.first().id
+                val created = stored.mapNotNull { createMaterializedConfiguration(it, usedNames, factory) }
+                if (created.isNotEmpty()) {
+                    val selectedPair = created.firstOrNull { it.second.id == selectedId } ?: created.first()
+                    runManager.selectedConfiguration = selectedPair.first
+                    selectConfiguration(selectedPair.second.id)
+                    migrator.markIdeaAdopted()
+                    migratedSelectionIdToPreserveOnNextSync = selectedPair.second.id
+                    logger.info("Adopted ${created.size} existing Jugg run configuration(s) into IDEA, " +
+                            "selected=${selectedPair.second.name}")
+                    return created
+                }
+            }
+        }
+        val migration = migrator.migrateIfEligible(ideaAdopted = false)
+        if (!migration.migrated || migration.configurations.isEmpty()) {
+            return null
+        }
+        val created = migration.configurations.mapNotNull { createMaterializedConfiguration(it, usedNames, factory) }
+        if (created.isEmpty()) {
+            return null
+        }
+        val selectedPair = created.firstOrNull { it.second.id == migration.selectedConfigurationId } ?: created.first()
+        runManager.selectedConfiguration = selectedPair.first
+        selectConfiguration(selectedPair.second.id)
+        migrator.markIdeaAdopted()
+        migratedSelectionIdToPreserveOnNextSync = selectedPair.second.id
+        pendingMigrationNotification = migration
+        return created
     }
 
     /** Creates the IDEA configuration under its final unique name and persists the same name to the shared store. */

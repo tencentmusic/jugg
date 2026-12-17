@@ -66,11 +66,16 @@ class JuggPathManager(
 
     val initGradleFilePath = File(stableGradleDir, "readProjectInfo.gradle.kts")
     val runtimeJarFilePath = File(stableGradleDir, "jugg-runtime.jar")
+    val runConfigurationInitFile = File(stableGradleDir, RUN_CONFIGURATION_INIT_FILE_NAME)
 
     val customCompilerDir = File(configDir, "custom_compilers")
 
     companion object {
-        const val RSYNC_PUSH_CONFIG_DIR_ARGUMENTS = "--include='/.gradle/' --include='/.gradle/jugg/' --include='/.gradle/jugg/**' --exclude='/.gradle/**' " +
+        const val RUN_CONFIGURATION_INIT_FILE_NAME = "run_configuration_init.json"
+
+        const val RSYNC_PUSH_CONFIG_DIR_ARGUMENTS = "--include='/.gradle/' --include='/.gradle/jugg/' " +
+                "--exclude='/.gradle/jugg/$RUN_CONFIGURATION_INIT_FILE_NAME' " +
+                "--include='/.gradle/jugg/**' --exclude='/.gradle/**' " +
                 "--include='/build/' --include='/build/jugg/' " +
                 "--include='/build/jugg/config/' --include='/build/jugg/config/**' " +
                 "--include='/build/jugg/database/' --include='/build/jugg/database/project_infos.db/' --include='/build/jugg/database/project_infos.db/project_infos.json' " +

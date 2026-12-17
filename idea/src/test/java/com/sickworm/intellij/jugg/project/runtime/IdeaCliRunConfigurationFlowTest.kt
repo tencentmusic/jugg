@@ -1313,15 +1313,276 @@ class IdeaCliRunConfigurationFlowTest {
         )
     }
 
-    private fun fixture(
-        name: String,
+    @Test
+    fun `new linked worktree migrates repository run configurations without overwriting local mode with defaultCompileSettings`() {
+        val mainRepo = initGitRepo("idea_wt_main")
+        val mainStore = CliRunConfigurationStore(JuggPathManager(mainRepo))
+        val localAndroidTest = CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "jugg:app androidTest",
+            generatedBy = "idea",
+            generatedAt = 100L,
+            moduleName = "app",
+            variant = "debug",
+            buildTarget = BuildTarget.ANDROID_TEST,
+            compileCommand = "./gradlew :app:assembleDebug -PtestFlag=1",
+            outputApkName = "custom/app.apk",
+            isRemoteCompile = false,
+            environmentVariables = "MODE=local",
+        )
+        mainStore.save(localAndroidTest)
+        mainStore.select(localAndroidTest.id)
+
+        // Set global remote template to verify worktree migration takes precedence over defaultCompileSettings.
+        JuggSettings.defaultCompileSettings = remoteTemplate()
+        JuggSettings.reload()
+
+        val wtDir = addWorktree(mainRepo, "idea_wt_feature", "feat/idea-migrate")
+        val fixture = fixtureAt(wtDir, includePaid = false)
+        val createdOptions = mutableListOf<JuggRunConfigurationOptions>()
+        val createdSettings = mutableListOf<RunnerAndConfigurationSettings>()
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenAnswer { createdSettings.toList() }
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenAnswer { invocation ->
+            val name = invocation.getArgument<String>(0)
+            val opts = ideaOptions("", "")
+            createdOptions += opts
+            juggSettings(name, opts)
+        }
+        whenever(fixture.runManager.addConfiguration(any())).thenAnswer { invocation ->
+            createdSettings += invocation.getArgument<RunnerAndConfigurationSettings>(0)
+            Unit
+        }
+
+        assertTrue(fixture.manager.ensureConfiguration(listOf(suggestion("app", "debug"))))
+
+        assertEquals(1, createdOptions.size)
+        val migratedOptions = createdOptions.single()
+        assertTrue(migratedOptions.enableAndroidTest)
+        assertFalse(migratedOptions.isRemoteCompile)
+        assertEquals("./gradlew :app:assembleDebug -PtestFlag=1", migratedOptions.compileCommand)
+        assertEquals("custom/app.apk", migratedOptions.outputApkName)
+        assertEquals("MODE=local", migratedOptions.environmentVariables)
+        assertEquals(localAndroidTest.id, fixture.store.loadCurrent()?.id)
+        assertEquals(BuildTarget.ANDROID_TEST, fixture.store.loadCurrent()?.buildTarget)
+        assertFalse(fixture.store.loadCurrent()!!.isRemoteCompile)
+
+        val notification = fixture.manager.consumeMigrationNotification()
+        assertNotNull(notification)
+        assertTrue(notification!!.migrated)
+        assertNull(fixture.manager.consumeMigrationNotification())
+    }
+
+    @Test
+    fun `idea adopts configurations previously migrated by standalone cli without pruning them and respects later deletion`() {
+        val mainRepo = initGitRepo("cli_first_main")
+        val mainStore = CliRunConfigurationStore(JuggPathManager(mainRepo))
+        val migratedConfig = CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "jugg:app test",
+            generatedBy = "idea",
+            generatedAt = 100L,
+            moduleName = "app",
+            variant = "debug",
+            buildTarget = BuildTarget.ANDROID_TEST,
+            compileCommand = "./gradlew :app:assembleDebug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+        )
+        mainStore.save(migratedConfig)
+        mainStore.select(migratedConfig.id)
+
+        val wtDir = addWorktree(mainRepo, "cli_first_wt", "feat/cli-first")
+        val wtPathManager = JuggPathManager(wtDir)
+        val wtStore = CliRunConfigurationStore(wtPathManager)
+        // Simulate Standalone CLI migrating before IDEA opens the worktree.
+        assertTrue(WorktreeRunConfigurationMigrator(wtPathManager, wtStore, mock())
+            .migrateIfEligible(ideaAdopted = false).migrated)
+
+        val fixture = fixtureAt(wtDir, includePaid = false)
+        val activeSettings = mutableListOf<RunnerAndConfigurationSettings>()
+        var selected: RunnerAndConfigurationSettings? = null
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenAnswer { activeSettings.toList() }
+        whenever(fixture.runManager.selectedConfiguration).thenAnswer { selected }
+        org.mockito.kotlin.doAnswer { invocation ->
+            selected = invocation.getArgument(0)
+            Unit
+        }.whenever(fixture.runManager).selectedConfiguration = any()
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenAnswer { invocation ->
+            val name = invocation.getArgument<String>(0)
+            juggSettings(name, ideaOptions("", ""))
+        }
+        whenever(fixture.runManager.addConfiguration(any())).thenAnswer { invocation ->
+            activeSettings += invocation.getArgument<RunnerAndConfigurationSettings>(0)
+            Unit
+        }
+
+        // First Sync in IDEA should adopt the CLI-migrated config rather than pruning it.
+        val synced = fixture.manager.reconcileActiveBuildVariants(listOf(suggestion("app", "debug")))
+        assertEquals(1, activeSettings.size)
+        assertEquals(migratedConfig.id, (activeSettings.single().configuration as JuggRunConfiguration).state?.cliRunConfigurationId)
+        assertTrue((activeSettings.single().configuration as JuggRunConfiguration).state!!.enableAndroidTest)
+        assertEquals(migratedConfig.id, fixture.store.loadCurrent()?.id)
+        assertTrue(synced.any { it.id == migratedConfig.id && it.buildTarget == BuildTarget.ANDROID_TEST })
+        assertNull("CLI-adopted config should not emit a duplicate IDEA migration notification",
+            fixture.manager.consumeMigrationNotification())
+
+        // User intentionally deletes the configuration in IDEA; subsequent Sync must not resurrect it.
+        val removed = activeSettings.removeAt(0)
+        selected = null
+        fixture.manager.onRunConfigurationRemoved(removed)
+        assertTrue(fixture.store.loadAll().isEmpty())
+
+        fixture.manager.ensureConfiguration(emptyList())
+        assertTrue(activeSettings.isEmpty())
+    }
+
+    @Test
+    fun `startup migration preserves selected non-default variant across first sync`() {
+        val mainRepo = initGitRepo("preserve_first_sync_main")
+        val mainStore = CliRunConfigurationStore(JuggPathManager(mainRepo))
+        val migratedRelease = CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "jugg:app release",
+            generatedBy = "idea",
+            generatedAt = 100L,
+            moduleName = "app",
+            variant = "release",
+            buildTarget = BuildTarget.ANDROID_TEST,
+            compileCommand = "./gradlew :app:assembleRelease",
+            outputApkName = "app/build/outputs/apk/release/*.apk",
+        )
+        mainStore.save(migratedRelease)
+        mainStore.select(migratedRelease.id)
+
+        val wtDir = addWorktree(mainRepo, "preserve_first_sync_wt", "feat/first-sync")
+        val fixture = fixtureAt(wtDir, appVariant = "debug", includePaid = false)
+        val activeSettings = mutableListOf<RunnerAndConfigurationSettings>()
+        var selected: RunnerAndConfigurationSettings? = null
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenAnswer { activeSettings.toList() }
+        whenever(fixture.runManager.selectedConfiguration).thenAnswer { selected }
+        org.mockito.kotlin.doAnswer { invocation ->
+            selected = invocation.getArgument(0)
+            Unit
+        }.whenever(fixture.runManager).selectedConfiguration = any()
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenAnswer { invocation ->
+            juggSettings(invocation.getArgument(0), ideaOptions("", ""))
+        }
+        whenever(fixture.runManager.addConfiguration(any())).thenAnswer { invocation ->
+            activeSettings += invocation.getArgument<RunnerAndConfigurationSettings>(0)
+            Unit
+        }
+
+        // Startup runs ensureConfiguration before Sync finishes.
+        assertTrue(fixture.manager.ensureConfiguration(emptyList()))
+        assertEquals(migratedRelease.id, (selected!!.configuration as JuggRunConfiguration).state?.cliRunConfigurationId)
+
+        // Simulate RunManagerListener firing asynchronously for the selection we just applied.
+        fixture.manager.onRunConfigurationSelected(selected)
+
+        // First Sync arrives with default variant "debug"; migrated "release" selection must be preserved.
+        fixture.manager.reconcileActiveBuildVariants(listOf(suggestion("app", "debug")))
+        assertEquals(migratedRelease.id, (selected!!.configuration as JuggRunConfiguration).state?.cliRunConfigurationId)
+        assertEquals(migratedRelease.id, fixture.store.loadCurrent()?.id)
+
+        // Subsequent Sync with active variant "debug" resumes normal variant switching.
+        fixture.manager.reconcileActiveBuildVariants(listOf(suggestion("app", "debug")))
+        assertEquals("./gradlew :app:assembleDebug", (selected!!.configuration as JuggRunConfiguration).state?.compileCommand)
+    }
+
+    @Test
+    fun `failed materialization during idea migration keeps ideaAdopted false so retry adopts migrated config`() {
+        val mainRepo = initGitRepo("retry_adopt_main")
+        val mainStore = CliRunConfigurationStore(JuggPathManager(mainRepo))
+        val migratedConfig = CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "jugg:app androidTest",
+            generatedBy = "idea",
+            generatedAt = 100L,
+            moduleName = "app",
+            variant = "debug",
+            buildTarget = BuildTarget.ANDROID_TEST,
+            compileCommand = "./gradlew :app:assembleDebug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+        )
+        mainStore.save(migratedConfig)
+        mainStore.select(migratedConfig.id)
+
+        val wtDir = addWorktree(mainRepo, "retry_adopt_wt", "feat/retry-adopt")
+        val fixture = fixtureAt(wtDir, includePaid = false)
+        val activeSettings = mutableListOf<RunnerAndConfigurationSettings>()
+        var selected: RunnerAndConfigurationSettings? = null
+        var shouldFailCreate = true
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenAnswer { activeSettings.toList() }
+        whenever(fixture.runManager.selectedConfiguration).thenAnswer { selected }
+        org.mockito.kotlin.doAnswer { invocation ->
+            selected = invocation.getArgument(0)
+            Unit
+        }.whenever(fixture.runManager).selectedConfiguration = any()
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenAnswer { invocation ->
+            if (shouldFailCreate) {
+                throw IllegalStateException("RunManager not ready")
+            }
+            juggSettings(invocation.getArgument(0), ideaOptions("", ""))
+        }
+        whenever(fixture.runManager.addConfiguration(any())).thenAnswer { invocation ->
+            activeSettings += invocation.getArgument<RunnerAndConfigurationSettings>(0)
+            Unit
+        }
+
+        // First attempt fails during RunManager materialization after store migration succeeded.
+        val firstFailure = runCatching { fixture.manager.ensureConfiguration(emptyList()) }
+        assertTrue(firstFailure.isFailure)
+        val initStateAfterFailure = WorktreeRunConfigurationMigrator(fixture.pathManager, fixture.store, mock()).readInitState()
+        assertEquals(RunConfigurationInitStatus.MIGRATED, initStateAfterFailure?.status)
+        assertFalse(initStateAfterFailure?.ideaAdopted ?: true)
+
+        // Retry succeeds and adopts the already-migrated store configuration without pruning it.
+        shouldFailCreate = false
+        fixture.manager.reconcileActiveBuildVariants(listOf(suggestion("app", "debug")))
+        assertEquals(1, activeSettings.size)
+        assertEquals(migratedConfig.id, (activeSettings.single().configuration as JuggRunConfiguration).state?.cliRunConfigurationId)
+        assertTrue((activeSettings.single().configuration as JuggRunConfiguration).state!!.enableAndroidTest)
+        assertEquals(migratedConfig.id, fixture.store.loadCurrent()?.id)
+        assertTrue(WorktreeRunConfigurationMigrator(fixture.pathManager, fixture.store, mock()).readInitState()?.ideaAdopted == true)
+    }
+
+    private fun initGitRepo(name: String): File {
+        val dir = temporaryFolder.newFolder(name)
+        runGit(dir, "init")
+        runGit(dir, "config", "user.email", "test@example.com")
+        runGit(dir, "config", "user.name", "Test")
+        File(dir, "README.md").writeText("init\n")
+        runGit(dir, "add", ".")
+        runGit(dir, "commit", "-m", "initial")
+        return dir
+    }
+
+    private fun addWorktree(mainRepo: File, dirName: String, branchName: String): File {
+        val wtDir = File(temporaryFolder.root, dirName)
+        runGit(mainRepo, "worktree", "add", "-b", branchName, wtDir.absolutePath)
+        return wtDir
+    }
+
+    private fun runGit(workingDir: File, vararg args: String) {
+        val process = ProcessBuilder(listOf("git") + args)
+            .directory(workingDir)
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().readText()
+        assertEquals("git ${args.joinToString(" ")} failed: $output", 0, process.waitFor())
+    }
+
+    private fun fixtureAt(
+        projectDir: File,
         appVariant: String = "debug",
         includePaid: Boolean = true,
         suppliedProjectInfo: JuggProjectInfo? = null,
         moduleType: ModuleInfo.Type = ModuleInfo.Type.Application,
     ): Fixture {
         TestGlobal.init()
-        val projectDir = temporaryFolder.newFolder(name)
         val pathManager = JuggPathManager(projectDir)
         val runManager = mock<RunManager>()
         val compileContextManager = mock<CompileContextManager>()
@@ -1335,6 +1596,16 @@ class IdeaCliRunConfigurationFlowTest {
             store,
             IdeaCliRunConfigurationManager(runManager, compileContextManager, store, mock()),
         )
+    }
+
+    private fun fixture(
+        name: String,
+        appVariant: String = "debug",
+        includePaid: Boolean = true,
+        suppliedProjectInfo: JuggProjectInfo? = null,
+        moduleType: ModuleInfo.Type = ModuleInfo.Type.Application,
+    ): Fixture {
+        return fixtureAt(temporaryFolder.newFolder(name), appVariant, includePaid, suppliedProjectInfo, moduleType)
     }
 
     private fun juggSettings(name: String, options: JuggRunConfigurationOptions): RunnerAndConfigurationSettings {

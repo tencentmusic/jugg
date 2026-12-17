@@ -126,6 +126,7 @@ class SyncFileCommand(
             // Windows rsync engines cannot reliably dereference links outside the transfer tree.
             return listOf("-av", "--delete") + (if (isWindows) emptyList() else listOf("--copy-unsafe-links")) + listOf(
                 "--include=$dotGradlePath/", "--include=$dotGradlePath/jugg/",
+                "--exclude=$dotGradlePath/jugg/${JuggPathManager.RUN_CONFIGURATION_INIT_FILE_NAME}",
                 "--include=$dotGradlePath/jugg/**", "--exclude=$dotGradlePath/**",
                 "--include=$buildDirPath/", "--include=$buildDirPath/jugg/",
                 "--include=$buildDirPath/jugg/config/", "--include=$buildDirPath/jugg/config/**",

@@ -12,6 +12,7 @@ import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.ObjectLoader
 import org.eclipse.jgit.revwalk.RevCommit
 import org.eclipse.jgit.revwalk.RevWalk
+import org.eclipse.jgit.storage.file.FileBasedConfig
 import org.eclipse.jgit.submodule.SubmoduleWalk
 import org.eclipse.jgit.treewalk.AbstractTreeIterator
 import org.eclipse.jgit.treewalk.CanonicalTreeParser
@@ -19,6 +20,7 @@ import org.eclipse.jgit.treewalk.FileTreeIterator
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.treewalk.filter.PathFilter
 import org.eclipse.jgit.treewalk.filter.PathFilterGroup
+import org.eclipse.jgit.util.FS
 import java.io.File
 import java.io.IOException
 import java.nio.charset.Charset
@@ -44,13 +46,84 @@ class GitManager (
     private val isWorkTree: Boolean get() = File(targetGitDir, "commondir").exists()
 
     private val gitDir: File get() = if (isWorkTree) {
-        File(targetGitDir, File(targetGitDir, "commondir").readText().trim())
+        val rawCommonDir = File(targetGitDir, "commondir").readText(Charsets.UTF_8).trim()
+        if (File(rawCommonDir).isAbsolute) File(rawCommonDir) else File(targetGitDir, rawCommonDir)
     } else {
         targetGitDir
     }
 
     /** Canonical common `.git` directory shared by the main working tree and all linked worktrees. */
-    val commonGitDir: File get() = runCatching { gitDir.canonicalFile }.getOrElse { gitDir.absoluteFile.normalize() }
+    val commonGitDir: File get() = runCatching {
+        canonicalOrNormalized(gitDir)
+    }.getOrElse {
+        File(rootDir, ".git").absoluteFile.normalize()
+    }
+
+    /**
+     * Returns true only when [rootDir] is a linked Git worktree managed under `<commonGitDir>/worktrees/`.
+     * Excludes regular repositories and Git submodules whose `.git` file points into `.git/modules/`.
+     */
+    val isLinkedWorktree: Boolean get() = runCatching {
+        val dotGit = File(rootDir, ".git")
+        if (!dotGit.isFile) return@runCatching false
+        val target = canonicalOrNormalized(targetGitDir)
+        val common = commonGitDir
+        if (!File(target, "commondir").isFile || !File(target, "gitdir").isFile) return@runCatching false
+        val worktreesDir = canonicalOrNormalized(File(common, "worktrees"))
+        target.parentFile == worktreesDir
+    }.getOrDefault(false)
+
+    /**
+     * Lists existing sibling checkouts (main working tree plus other linked worktrees) sharing [commonGitDir],
+     * excluding [rootDir] itself and any bare or missing working trees.
+     */
+    fun listSiblingWorktrees(): List<GitWorktreeEntry> {
+        if (!hasInitGit) return emptyList()
+        val common = commonGitDir
+        if (!common.isDirectory) return emptyList()
+        val currentRoot = canonicalOrNormalized(rootDir)
+        val siblings = LinkedHashMap<String, GitWorktreeEntry>()
+
+        if (!isBareRepository(common) && common.name == ".git") {
+            val mainRoot = common.parentFile?.let(::canonicalOrNormalized)
+            if (mainRoot != null && mainRoot.isDirectory && File(mainRoot, ".git").isDirectory && mainRoot != currentRoot) {
+                siblings[mainRoot.path] = GitWorktreeEntry(mainRoot, isMain = true)
+            }
+        }
+
+        val worktreesDir = File(common, "worktrees")
+        worktreesDir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.forEach { entryDir ->
+            runCatching {
+                val gitdirFile = File(entryDir, "gitdir")
+                if (!gitdirFile.isFile) return@runCatching
+                val rawGitPath = gitdirFile.readText(Charsets.UTF_8).trim()
+                    .takeIf { it.isNotEmpty() } ?: return@runCatching
+                val dotGitFile = if (File(rawGitPath).isAbsolute) File(rawGitPath) else File(entryDir, rawGitPath)
+                val wtRoot = dotGitFile.parentFile?.let(::canonicalOrNormalized) ?: return@runCatching
+                if (!wtRoot.isDirectory || !File(wtRoot, ".git").exists() || wtRoot == currentRoot) return@runCatching
+                if (wtRoot.path in siblings) return@runCatching
+                val candidateManager = GitManager(wtRoot)
+                if (!candidateManager.hasInitGit || candidateManager.commonGitDir != common) return@runCatching
+                siblings[wtRoot.path] = GitWorktreeEntry(wtRoot, isMain = false)
+            }
+        }
+
+        return siblings.values.toList()
+    }
+
+    private fun isBareRepository(commonDir: File): Boolean {
+        return runCatching {
+            val configFile = File(commonDir, "config")
+            if (!configFile.isFile) return@runCatching false
+            val config = FileBasedConfig(configFile, FS.DETECTED)
+            config.load()
+            config.getBoolean("core", "bare", false)
+        }.getOrDefault(false)
+    }
+
+    private fun canonicalOrNormalized(file: File): File {
+        return runCatching { file.canonicalFile }.getOrElse { file.absoluteFile.normalize() }
+    }
 
     /** Returns the full local branch name (preserving slashes), or null for detached HEAD or unavailable Git state. */
     fun getCurrentBranchName(): String? {
@@ -421,3 +494,9 @@ class GitManager (
         }
     }
 }
+
+/** Represents a sibling Git working tree discovered from a shared common `.git` directory. */
+data class GitWorktreeEntry(
+    val rootDir: File,
+    val isMain: Boolean,
+)

@@ -157,6 +157,9 @@ internal class StandaloneConfigurationRunner(
         } catch (_: IllegalAccessException) {
             // Project logger may be unregistered during shutdown or in isolated tests.
         }
+        initialization.migrationSummary?.takeIf { it.isNotBlank() }?.let { summary ->
+            services.logger.info(summary)
+        }
         var invocation: JuggRunInvocationResult? = null
         try {
             services.onBuildStarted(LastCompileProjectRegistry.INSTANCE.detectSwitch(options.projectRootPath))
