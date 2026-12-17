@@ -176,9 +176,12 @@ class CommonConfirmDialog(
                                checkBoxText: String? = null,
                                checkBoxSelectionAction: ((Boolean) -> Unit)? = null,
         ): ConfirmResult {
-            IdeE2eServer.consumeDialogResult()?.let { overrideResult ->
-                checkBoxSelectionAction?.invoke(false)
-                return overrideResult
+            IdeE2eServer.consumeDialogChoice(title, content)?.let { choice ->
+                if (choice.checkBoxSelected) {
+                    doNotAskAction?.invoke()
+                }
+                checkBoxSelectionAction?.invoke(choice.result == ConfirmResult.POSITIVE && choice.checkBoxSelected)
+                return choice.result
             }
             var result: ConfirmResult = ConfirmResult.NEGATIVE
             ApplicationManager.getApplication().invokeAndWait {

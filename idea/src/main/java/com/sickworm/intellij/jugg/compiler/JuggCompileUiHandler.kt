@@ -147,8 +147,8 @@ open class JuggCompileUiHandler(
             okButtonText = "Back up and continue",
             negativeButtonText = "Continue without backup",
             leftButtonText = "Cancel",
+            doNotAskAction = { rememberChoice = true },
             checkBoxText = "Remember my choice (can be changed in Settings)",
-            checkBoxSelectionAction = { rememberChoice = it },
         )
         recordConfirm("Back up cache on compile command change", confirm)
         val result = when (confirm) {

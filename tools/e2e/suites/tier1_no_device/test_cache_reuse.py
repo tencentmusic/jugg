@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from typing import List, Optional, Tuple
 
 from tools.e2e.harness import (
     ArtifactCollector,
     CliResult,
+    CliRunConfigurationHelper,
     E2eTestCase,
     IsolatedWorker,
     JuggClient,
@@ -26,6 +28,7 @@ ABC_JAVA_REL = "app/src/main/java/com/example/myapplication/ABC.java"
 MAIN_ACTIVITY_REL = "app/src/main/java/com/example/myapplication/MainActivity.kt"
 JAVA_PROBE_REL = "app/src/main/java/com/sickworm/jugg/demo/testcase/e2e/E2eJavaProbe.java"
 KOTLIN_PROBE_REL = "app/src/main/java/com/sickworm/jugg/demo/testcase/e2e/E2eKotlinProbe.kt"
+PRO_STRINGS_XML_REL = "app/src/pro/res/values/strings.xml"
 APP_BUILD_GRADLE_REL = "app/build.gradle"
 
 
@@ -771,3 +774,188 @@ class TestCacheReuse(E2eTestCase):
             self.assertIs(survived_compile.data.get("runResult", {}).get("isGradleCompile"), False)
         finally:
             self._remove_linked_worktrees(wt_parent, created)
+
+    def test_07_same_branch_multi_command_slots_targeted_restore_and_no_cli_auto_backup(self) -> None:
+        """T1-07: Same-variant distinct compile commands keep separate default slots, no-arg restore targets current config, and CLI never auto-backs up."""
+        wt_parent = Path(tempfile.mkdtemp(prefix="jugg_e2e_t107_"))
+        created: List[Tuple[Path, str]] = []
+        iso_worker = self.create_worker(name="t107_multi_cmd_slots")
+        gradlew = "gradlew.bat" if sys.platform == "win32" else "./gradlew"
+        try:
+            wt = self._create_linked_worktree(wt_parent, "wt_t107", "e2e/t107-multi-cmd")
+            created.append((wt, "e2e/t107-multi-cmd"))
+            wt_client = JuggClient(iso_worker, project_dir=wt)
+
+            # Invalid policy value must be rejected without mutating settings.
+            bad_policy = wt_client.settings(
+                "set", "cacheBackupOnCompileCommandChange", "always", "--confirm", "true", timeout=60
+            )
+            self.assertFalse(bad_policy.ok, f"Expected invalid policy to fail: {bad_policy.stdout}")
+
+            # Even when IDE policy is set to auto, CLI/MCP compile must never create implicit backups.
+            set_auto = wt_client.settings(
+                "set", "cacheBackupOnCompileCommandChange", "auto", "--confirm", "true", timeout=60
+            )
+            self.assert_cli_ok(set_auto, "set cacheBackupOnCompileCommandChange=auto")
+
+            rc_helper = CliRunConfigurationHelper(wt)
+            cfg_env1 = rc_helper.default_config(
+                module_name="app",
+                variant="debug",
+                compile_command=f"{gradlew} :app:assembleDebug -PjuggTag=env1",
+                output_apk_name="build/app/outputs/apk/debug/*.apk",
+                name="app debug env1",
+            )
+            cfg_env2 = rc_helper.default_config(
+                module_name="app",
+                variant="debug",
+                compile_command=f"{gradlew} :app:assembleDebug -PjuggTag=env2",
+                output_apk_name="build/app/outputs/apk/debug/*.apk",
+                name="app debug env2",
+            )
+            rc_helper.save_and_select(cfg_env2)
+            rc_helper.save_and_select(cfg_env1)
+
+            # 1. Full compile env1, incremental edit, then save default snapshot S1.
+            env1_full = wt_client.compile(timeout=600, env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL})
+            self.assert_cli_ok(env1_full, "env1 full compile")
+            self.assertIs(env1_full.data.get("runResult", {}).get("isGradleCompile"), True)
+
+            _replace_in_file(wt / JAVA_PROBE_REL, 'return "java_v1";', 'return "java_t107_env1";')
+            env1_inc = wt_client.compile(timeout=240)
+            self.assert_cli_ok(env1_inc, "env1 incremental compile")
+            self.assertIs(env1_inc.data.get("runResult", {}).get("isGradleCompile"), False)
+
+            save_env1 = wt_client.cache("save", timeout=300)
+            self.assert_cli_ok(save_env1, "save env1 snapshot")
+            s1_id = save_env1.data.get("snapshotId")
+            self.assertTrue(isinstance(s1_id, str) and s1_id.startswith("snap_"), save_env1.stdout)
+
+            # Revert Java edit, switch to env2, and verify CLI compile does NOT implicitly save another snapshot.
+            _run_git(wt, "checkout", "--", JAVA_PROBE_REL)
+            rc_helper.save_and_select(cfg_env2)
+            env2_full = wt_client.compile(timeout=600, env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL})
+            self.assert_cli_ok(env2_full, "env2 full compile")
+            self.assertIs(env2_full.data.get("runResult", {}).get("isGradleCompile"), True)
+
+            listed_before_env2_save = wt_client.cache("list", timeout=60)
+            self.assert_cli_ok(listed_before_env2_save, "cache list after CLI switch to env2")
+            self.assertEqual(
+                listed_before_env2_save.data.get("count"),
+                1,
+                f"CLI compile must not auto-backup even when policy=auto: {listed_before_env2_save.stdout}",
+            )
+
+            # 2. Save env2 default snapshot S2 -> must occupy a separate default slot from S1.
+            _replace_in_file(wt / KOTLIN_PROBE_REL, '= "kotlin_v1"', '= "kotlin_t107_env2"')
+            env2_inc = wt_client.compile(timeout=240)
+            self.assert_cli_ok(env2_inc, "env2 incremental compile")
+            self.assertIs(env2_inc.data.get("runResult", {}).get("isGradleCompile"), False)
+
+            save_env2 = wt_client.cache("save", timeout=300)
+            self.assert_cli_ok(save_env2, "save env2 snapshot")
+            s2_id = save_env2.data.get("snapshotId")
+            self.assertTrue(isinstance(s2_id, str) and s2_id.startswith("snap_"), save_env2.stdout)
+            self.assertNotEqual(s1_id, s2_id)
+
+            listed_both = wt_client.cache("list", timeout=60)
+            self.assert_cli_ok(listed_both, "cache list with env1 and env2")
+            self.assertEqual(listed_both.data.get("count"), 2, listed_both.stdout)
+
+            # 3. Select env1 again and call no-argument restore -> must choose S1 (not newer S2).
+            _run_git(wt, "checkout", "--", KOTLIN_PROBE_REL)
+            rc_helper.save_and_select(cfg_env1)
+            restored = wt_client.cache("restore", timeout=300)
+            self.assert_cli_ok(restored, "no-arg restore for selected env1")
+            self.assertEqual(restored.data.get("snapshotId"), s1_id, restored.stdout)
+
+            _replace_in_file(wt / JAVA_PROBE_REL, 'return "java_v1";', 'return "java_t107_env1_after_restore";')
+            env1_after = wt_client.compile(timeout=240)
+            self.assert_cli_ok(env1_after, "incremental compile after targeted restore")
+            self.assertIs(env1_after.data.get("runResult", {}).get("isGradleCompile"), False)
+            _, java_bytes = _read_compiled_class_bytes(wt, "E2eJavaProbe.class")
+            self.assertIn(b"java_t107_env1_after_restore", java_bytes)
+        finally:
+            self._remove_linked_worktrees(wt_parent, created)
+
+    def test_08_multi_flavor_roundtrip_auto_recovery_and_isolation(self) -> None:
+        """T1-08: Multi-flavor (freeDebug <-> proDebug) cache snapshots auto-recover on compile without Gradle or leakage."""
+        ws = self.create_demo_workspace()
+        ws.append_text("gradle.properties", "\njuggFlavorFixture=true\n")
+        ws.commit("Enable product flavor fixture for T1-08")
+
+        iso_worker = self.create_worker(name="t108_multi_flavor")
+        client = JuggClient(iso_worker, project_dir=ws.project_dir)
+        gradlew = "gradlew.bat" if sys.platform == "win32" else "./gradlew"
+        rc_helper = CliRunConfigurationHelper(ws.project_dir)
+        cfg_free = rc_helper.default_config(
+            module_name="app",
+            variant="freeDebug",
+            compile_command=f"{gradlew} :app:assembleFreeDebug",
+            output_apk_name="build/app/outputs/apk/free/debug/*.apk",
+            name="app freeDebug",
+        )
+        cfg_pro = rc_helper.default_config(
+            module_name="app",
+            variant="proDebug",
+            compile_command=f"{gradlew} :app:assembleProDebug",
+            output_apk_name="build/app/outputs/apk/pro/debug/*.apk",
+            name="app proDebug",
+        )
+        rc_helper.save_and_select(cfg_pro)
+        rc_helper.save_and_select(cfg_free)
+
+        # 1. Build freeDebug baseline, apply incremental Java edit, and save freeDebug snapshot.
+        free_full = client.compile(timeout=600, env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL})
+        self.assert_cli_ok(free_full, "T1-08 freeDebug full compile")
+        self.assertIs(free_full.data.get("runResult", {}).get("isGradleCompile"), True)
+
+        ws.replace_text(JAVA_PROBE_REL, 'return "java_v1";', 'return "java_free_t108";')
+        free_inc = client.compile(timeout=240)
+        self.assert_cli_ok(free_inc, "T1-08 freeDebug incremental compile")
+        self.assertIs(free_inc.data.get("runResult", {}).get("isGradleCompile"), False)
+
+        save_free = client.cache("save", timeout=300)
+        self.assert_cli_ok(save_free, "T1-08 save freeDebug snapshot")
+        self.assertEqual(save_free.data.get("variant"), "freeDebug", save_free.stdout)
+
+        # 2. Switch to proDebug, full compile, apply flavor resource + Kotlin edit, and save proDebug snapshot.
+        ws.restore_sources()
+        rc_helper.save_and_select(cfg_pro)
+        pro_full = client.compile(timeout=600, env_overrides={"ANDROID_SERIAL": NO_DEVICE_SERIAL})
+        self.assert_cli_ok(pro_full, "T1-08 proDebug full compile")
+        self.assertIs(pro_full.data.get("runResult", {}).get("isGradleCompile"), True)
+
+        ws.replace_text(KOTLIN_PROBE_REL, '= "kotlin_v1"', '= "kotlin_pro_t108"')
+        ws.replace_text(PRO_STRINGS_XML_REL, ">pro_flavor_string_v1<", ">pro_flavor_t108<")
+        pro_inc = client.compile(timeout=240)
+        self.assert_cli_ok(pro_inc, "T1-08 proDebug incremental compile")
+        self.assertIs(pro_inc.data.get("runResult", {}).get("isGradleCompile"), False)
+
+        save_pro = client.cache("save", timeout=300)
+        self.assert_cli_ok(save_pro, "T1-08 save proDebug snapshot")
+        self.assertEqual(save_pro.data.get("variant"), "proDebug", save_pro.stdout)
+
+        # 3. Switch back to freeDebug without manual restore -> auto-recovers and compiles incrementally.
+        ws.restore_sources()
+        rc_helper.save_and_select(cfg_free)
+        ws.replace_text(KOTLIN_PROBE_REL, '= "kotlin_v1"', '= "kotlin_free_recovered"')
+        free_recovered = client.compile(timeout=240)
+        self.assert_cli_ok(free_recovered, "T1-08 return to freeDebug auto-recovery")
+        self.assertIs(free_recovered.is_compile_success, True)
+        self.assertIs(free_recovered.data.get("runResult", {}).get("isGradleCompile"), False)
+        _, kt_free_bytes = _read_compiled_class_bytes(ws.project_dir, "E2eKotlinProbe.class")
+        self.assertIn(b"kotlin_free_recovered", kt_free_bytes)
+        self.assertNotIn(b"kotlin_pro_t108", kt_free_bytes)
+
+        # 4. Switch back to proDebug without manual restore -> auto-recovers and compiles incrementally.
+        ws.restore_sources()
+        rc_helper.save_and_select(cfg_pro)
+        ws.replace_text(JAVA_PROBE_REL, 'return "java_v1";', 'return "java_pro_recovered";')
+        pro_recovered = client.compile(timeout=240)
+        self.assert_cli_ok(pro_recovered, "T1-08 return to proDebug auto-recovery")
+        self.assertIs(pro_recovered.is_compile_success, True)
+        self.assertIs(pro_recovered.data.get("runResult", {}).get("isGradleCompile"), False)
+        _, java_pro_bytes = _read_compiled_class_bytes(ws.project_dir, "E2eJavaProbe.class")
+        self.assertIn(b"java_pro_recovered", java_pro_bytes)
+        self.assertNotIn(b"java_free_t108", java_pro_bytes)

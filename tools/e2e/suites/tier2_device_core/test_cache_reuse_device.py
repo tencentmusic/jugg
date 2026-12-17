@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from typing import List, Optional, Tuple
 
@@ -13,6 +14,7 @@ from tools.e2e.harness import (
     AdbDevice,
     ArtifactCollector,
     CliResult,
+    CliRunConfigurationHelper,
     DeviceManager,
     E2eTestCase,
     IsolatedWorker,
@@ -30,6 +32,7 @@ from tools.e2e.suites.tier2_device_core._helpers import (
 JAVA_PROBE_REL = "app/src/main/java/com/sickworm/jugg/demo/testcase/e2e/E2eJavaProbe.java"
 KOTLIN_PROBE_REL = "app/src/main/java/com/sickworm/jugg/demo/testcase/e2e/E2eKotlinProbe.kt"
 STRINGS_XML_REL = "app/src/main/res/values/strings.xml"
+PRO_STRINGS_XML_REL = "app/src/pro/res/values/strings.xml"
 
 
 def _run_git(project_dir: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -261,3 +264,98 @@ class TestCacheReuseDeviceE2e(E2eTestCase):
         finally:
             self.workspace.restore_sources()
             self._cleanup_worktrees(wt_parent, created)
+
+    def test_03_t204_multi_flavor_roundtrip_cache_recovery_on_device(self) -> None:
+        """T2-04: Multi-flavor (freeDebug <-> proDebug) round-trip deploys on one device reuse snapshots without Gradle."""
+        ws = self.create_demo_workspace()
+        ws.append_text("gradle.properties", "\njuggFlavorFixture=true\n")
+        ws.commit("Enable product flavor fixture for T2-04")
+
+        worker = self.create_worker(name="t204_multi_flavor_device")
+        client = JuggClient(worker, project_dir=ws.project_dir, default_serial=self.device.serial)
+        gradlew = "gradlew.bat" if sys.platform == "win32" else "./gradlew"
+        rc_helper = CliRunConfigurationHelper(ws.project_dir)
+        cfg_free = rc_helper.default_config(
+            module_name="app",
+            variant="freeDebug",
+            compile_command=f"{gradlew} :app:assembleFreeDebug",
+            output_apk_name="build/app/outputs/apk/free/debug/*.apk",
+            name="app freeDebug",
+        )
+        cfg_pro = rc_helper.default_config(
+            module_name="app",
+            variant="proDebug",
+            compile_command=f"{gradlew} :app:assembleProDebug",
+            output_apk_name="build/app/outputs/apk/pro/debug/*.apk",
+            name="app proDebug",
+        )
+        rc_helper.save_and_select(cfg_pro)
+        rc_helper.save_and_select(cfg_free)
+
+        self.device.uninstall(APP_PACKAGE)
+
+        # 1. Full build + incremental hot-fix on freeDebug, verify device probe, then save snapshot.
+        free_base = client.gradle_build(timeout=600)
+        self.assert_cli_ok(free_base, "T2-04 freeDebug baseline gradle-build")
+        self.assertIs(free_base.is_deploy_success, True)
+
+        ws.replace_text(KOTLIN_PROBE_REL, '= "kotlin_v1"', '= "kotlin_free_t204"')
+        free_inc = client.deploy(timeout=240)
+        assert_incremental_deploy_ok(
+            self,
+            free_inc,
+            expected_filenames=("E2eKotlinProbe.kt",),
+            context="T2-04 freeDebug incremental deploy",
+        )
+        snap_free1 = launch_probe_and_read_snapshot(self.device)
+        self.assertEqual(snap_free1.get("string"), "string_v1", snap_free1)
+        self.assertEqual(snap_free1.get("kotlin"), "kotlin_free_t204", snap_free1)
+
+        save_free = client.cache("save", timeout=300)
+        self.assert_cli_ok(save_free, "T2-04 save freeDebug snapshot")
+
+        # 2. Switch to proDebug -> falls back to Gradle (first time), verify pro flavor resources, then save snapshot.
+        rc_helper.save_and_select(cfg_pro)
+        pro_base = client.deploy(timeout=600)
+        self.assert_cli_ok(pro_base, "T2-04 proDebug first deploy (Gradle fallback)")
+        self.assertIs(pro_base.data.get("runResult", {}).get("isGradleCompile"), True)
+        self.assertIs(pro_base.is_deploy_success, True)
+
+        snap_pro1 = launch_probe_and_read_snapshot(self.device)
+        self.assertEqual(snap_pro1.get("string"), "pro_flavor_string_v1", snap_pro1)
+        self.assertEqual(snap_pro1.get("kotlin"), "kotlin_free_t204", snap_pro1)
+
+        save_pro = client.cache("save", timeout=300)
+        self.assert_cli_ok(save_pro, "T2-04 save proDebug snapshot")
+
+        # 3. Edit Java probe, switch back to freeDebug -> auto-recovers snapshot without Gradle,
+        #    reinstalls freeDebug APK from snapshot, and deploys Java change without pro leakage.
+        ws.replace_text(JAVA_PROBE_REL, 'return "java_v1";', 'return "java_roundtrip_t204";')
+        rc_helper.save_and_select(cfg_free)
+        free_back = client.deploy(timeout=240)
+        assert_incremental_deploy_ok(
+            self,
+            free_back,
+            expected_filenames=("E2eJavaProbe.java",),
+            context="T2-04 return to freeDebug auto-recovery deploy",
+        )
+        snap_free2 = launch_probe_and_read_snapshot(self.device)
+        self.assertEqual(snap_free2.get("string"), "string_v1", f"pro flavor leaked into freeDebug: {snap_free2}")
+        self.assertEqual(snap_free2.get("java"), "java_roundtrip_t204", snap_free2)
+        self.assertEqual(snap_free2.get("kotlin"), "kotlin_free_t204", snap_free2)
+
+        # 4. Edit pro flavor string resource, switch back to proDebug -> auto-recovers proDebug snapshot
+        #    and picks up both the Java change made on freeDebug and the new pro flavor resource incrementally.
+        ws.replace_text(PRO_STRINGS_XML_REL, ">pro_flavor_string_v1<", ">pro_flavor_string_t204<")
+        rc_helper.save_and_select(cfg_pro)
+        pro_back = client.deploy(timeout=240)
+        assert_incremental_deploy_ok(
+            self,
+            pro_back,
+            expected_filenames=("E2eJavaProbe.java", "strings.xml"),
+            context="T2-04 return to proDebug auto-recovery deploy",
+        )
+        snap_pro2 = launch_probe_and_read_snapshot(self.device)
+        self.assertEqual(snap_pro2.get("string"), "pro_flavor_string_t204", snap_pro2)
+        self.assertEqual(snap_pro2.get("java"), "java_roundtrip_t204", snap_pro2)
+        self.assertEqual(snap_pro2.get("kotlin"), "kotlin_free_t204", snap_pro2)

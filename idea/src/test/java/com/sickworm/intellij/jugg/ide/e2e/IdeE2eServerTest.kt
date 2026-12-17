@@ -175,6 +175,41 @@ class IdeE2eServerTest {
         assertEquals(200, directDialogResp.status)
         assertEquals("LEFT:checkbox=false", directDialogResp.json.get("result").asString)
         assertNull(IdeE2eServer.consumeDialogResult())
+
+        // 8. Async one-shot dialog queue works across threads, triggers doNotAskAction, and captures dialog title/content
+        val queueResp = postInvoke(
+            port,
+            """{"target":"${IdeE2eServer::class.java.name}","method":"queueDialogResult","args":["NEGATIVE",true]}""",
+        )
+        assertEquals(200, queueResp.status)
+        assertTrue(queueResp.json.get("result").asBoolean)
+
+        var rememberTriggered = false
+        var checkboxChecked = false
+        val workerResult = java.util.concurrent.CompletableFuture.supplyAsync {
+            CommonConfirmDialog.showAndGetOrCancel(
+                title = "Back up compilation cache before switching",
+                content = "<html>Quota reached (2/2)</html>",
+                doNotAskAction = { rememberTriggered = true },
+                checkBoxText = "Remember",
+                checkBoxSelectionAction = { checkboxChecked = it },
+            )
+        }.get()
+        assertEquals(ConfirmResult.NEGATIVE, workerResult)
+        assertTrue("doNotAskAction must fire when queued checkBoxSelected=true even on NEGATIVE", rememberTriggered)
+        assertFalse("checkBoxSelectionAction stays POSITIVE-only", checkboxChecked)
+
+        val capturedResp = postInvoke(
+            port,
+            """{"target":"${IdeE2eServer::class.java.name}","method":"lastInterceptedDialog","args":[]}""",
+        )
+        assertEquals(200, capturedResp.status)
+        val captured = capturedResp.json.getAsJsonObject("result")
+        assertEquals("Back up compilation cache before switching", captured.get("title").asString)
+        assertEquals("<html>Quota reached (2/2)</html>", captured.get("content").asString)
+        assertEquals("NEGATIVE", captured.get("result").asString)
+        assertTrue(captured.get("checkBoxSelected").asBoolean)
+        assertNull("Queued choice must be consumed once", IdeE2eServer.consumeDialogChoice("x", "y"))
     }
 
     @Test

@@ -44,6 +44,7 @@ import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -71,9 +72,24 @@ object IdeE2eServer {
 
     private class BadRequestException(message: String) : IllegalArgumentException(message)
 
+    data class DialogChoice(
+        val result: ConfirmResult,
+        val checkBoxSelected: Boolean = false,
+    )
+
+    data class CapturedDialog(
+        val title: String,
+        val content: String,
+        val result: String,
+        val checkBoxSelected: Boolean,
+    )
+
     private val logger = JuggLogger.getGlobalLogger("IdeE2eServer")
     private val projects = ConcurrentHashMap<String, RegisteredProject>()
     private val pendingDialogResult = ThreadLocal<ConfirmResult?>()
+    private val queuedDialogChoices = ConcurrentLinkedQueue<DialogChoice>()
+    @Volatile
+    private var lastCapturedDialog: CapturedDialog? = null
 
     @Volatile
     private var enabled: Boolean = false
@@ -98,6 +114,40 @@ object IdeE2eServer {
         return result
     }
 
+    /**
+     * Enqueues a one-shot dialog choice consumed by the next [com.sickworm.intellij.jugg.ide.ui.CommonConfirmDialog]
+     * even when raised asynchronously from a background Run task. Active only when IdeE2eServer is enabled.
+     */
+    fun queueDialogResult(result: String, checkBoxSelected: Boolean = false): Boolean {
+        if (!enabled) return false
+        val parsed = ConfirmResult.valueOf(result.trim().uppercase(Locale.ROOT))
+        queuedDialogChoices.add(DialogChoice(parsed, checkBoxSelected))
+        return true
+    }
+
+    fun clearQueuedDialogResults() {
+        queuedDialogChoices.clear()
+        lastCapturedDialog = null
+    }
+
+    fun lastInterceptedDialog(): CapturedDialog? = if (enabled) lastCapturedDialog else null
+
+    fun consumeDialogChoice(title: String, content: String): DialogChoice? {
+        if (!enabled) return null
+        val threadChoice = pendingDialogResult.get()?.let {
+            pendingDialogResult.remove()
+            DialogChoice(it, checkBoxSelected = false)
+        }
+        val choice = threadChoice ?: queuedDialogChoices.poll() ?: return null
+        lastCapturedDialog = CapturedDialog(
+            title = title,
+            content = content,
+            result = choice.result.name,
+            checkBoxSelected = choice.checkBoxSelected,
+        )
+        return choice
+    }
+
     fun register(project: Project, manager: JuggManager, panel: JuggControlPanelController) {
         val port = resolvePort() ?: return
         val key = normalizeProjectKey(project)
@@ -116,6 +166,8 @@ object IdeE2eServer {
             projects.remove(key)
             projects.entries.removeIf { it.value.project === project }
             if (projects.isEmpty() && server != null) {
+                queuedDialogChoices.clear()
+                lastCapturedDialog = null
                 stopServer()
             }
         }

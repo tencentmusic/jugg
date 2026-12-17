@@ -2079,7 +2079,6 @@ class CompileCacheCopier(
         sb.append("cmd=").append(fullBuildInfo.compileCommand).append('\n')
         sb.append("target=").append(fullBuildInfo.buildTarget.name).append('\n')
         sb.append("createdAt=").append(fullBuildInfo.createdAt).append('\n')
-        sb.append("incDeployTimes=").append(deployHistoryData.incDeployTimes).append('\n')
         sb.append("fullCommit=").append(deployHistoryData.fullCompileGitCommitHash).append('\n')
         deployHistoryData.changedFiles.orEmpty().toSortedMap().forEach { (k, v) ->
             sb.append("changed=").append(k).append(':').append(v).append('\n')
