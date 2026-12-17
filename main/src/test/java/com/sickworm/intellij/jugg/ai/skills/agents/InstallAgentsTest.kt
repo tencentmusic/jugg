@@ -240,9 +240,26 @@ class InstallAgentsTest {
             ?.let { File(it) }
             ?: File(userHome, ".gemini")
 
-        val target = GeminiAgentInstaller.resolveHookTargets(userHome).first()
+        val targets = GeminiAgentInstaller.resolveHookTargets(userHome)
+        assertEquals(File(geminiHome, "settings.json"), targets.first().settingsFile)
 
-        assertEquals(File(geminiHome, "settings.json"), target.settingsFile)
+        val defaultGeminiHome = File(userHome, ".gemini")
+        val sameHome = geminiHome.absoluteFile.normalize() == defaultGeminiHome.absoluteFile.normalize()
+        if (!sameHome && File(defaultGeminiHome, "skills/jugg-android-dev-loop").exists()) {
+            assertTrue(GeminiAgentInstaller.resolveInternalSkillHomes(userHome).contains(defaultGeminiHome))
+        }
+        if (!sameHome && File(defaultGeminiHome, "settings.json").exists()) {
+            assertTrue(targets.any { it.settingsFile == File(defaultGeminiHome, "settings.json") })
+        }
+    }
+
+    @Test
+    fun geminiAgentInstaller_shouldNotDuplicateDefaultGeminiHomeForCustomUserHome() {
+        val userHome = Files.createTempDirectory("jugg-home-gemini-no-dup").toFile()
+        File(userHome, ".gemini/skills/jugg-android-dev-loop").mkdirs()
+
+        val internals = GeminiAgentInstaller.resolveInternalSkillHomes(userHome)
+        assertTrue(internals.none { it.absoluteFile.normalize() == File(userHome, ".gemini").absoluteFile.normalize() })
     }
 
     @Test

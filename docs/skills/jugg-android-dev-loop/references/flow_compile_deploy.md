@@ -43,6 +43,7 @@ Evaluate baseline reuse **before** running the first `compile` or `deploy` (appl
 6. **Return to B for the user's actual request.** Run the user's `compile`, `deploy`, or verification in B (all device operations happen in B). If A fails due to an A-only issue or copy reports `incompatible`, fall back to B's normal allowed flow without looping between A and B. Report separately: whether A ran Gradle, the `cache copy` outcome, B's actual compile mode, and verification results.
 
 ```bash
+git worktree list --porcelain
 python3 {SKILL_DIR}/scripts/jugg.py --project-dir "$B" --console=json status --refresh-changes false
 python3 {SKILL_DIR}/scripts/jugg.py --project-dir "$A" --console=json status --refresh-changes false
 # Only when A also needs a compatible full build and Gradle is allowed:

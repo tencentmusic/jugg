@@ -125,6 +125,39 @@ class DeployStateManager(
         return state
     }
 
+    /**
+     * Refreshes cached baseline readiness without probing ADB or connected devices.
+     * Prevents lock-busy read-only status snapshots immediately after initialization or cache
+     * reload from returning the constructor sentinel ("jugg not initialized").
+     */
+    fun updateBaselineDeployState(): JuggDeployState {
+        val hostState = IdeDeployState.deviceNotConnected
+        val state = when {
+            !deployHistoryManager.hasBeenFullCompiled -> JuggDeployState(
+                JuggDeployState.State.READY_FULL_COMPILE,
+                "not gradle compile yet",
+                hostState,
+            )
+            deployHistoryManager.isLastFullCompileFailed -> JuggDeployState(
+                JuggDeployState.State.READY_FULL_COMPILE,
+                "last gradle compile not success",
+                hostState,
+            )
+            isBuildFileChanged -> JuggDeployState(
+                JuggDeployState.State.READY_FULL_COMPILE,
+                "$whatBuildFileChanged changed",
+                hostState,
+            )
+            else -> JuggDeployState(
+                JuggDeployState.State.READY_INCREMENTAL_COMPILE,
+                "ready for incremental compile",
+                hostState,
+            )
+        }
+        deployState = state
+        return state
+    }
+
     private fun getNewDeployState(): JuggDeployState {
         deployStateMap = deployTargetManager.getSelectedDevices().associate {
             it.serialNumber to getNewDeployState(it)

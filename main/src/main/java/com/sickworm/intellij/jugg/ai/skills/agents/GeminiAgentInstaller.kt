@@ -19,7 +19,14 @@ object GeminiAgentInstaller : IAgentInstaller {
     }
 
     override fun resolveInternalSkillHomes(userHome: File): List<File> {
+        val primaryHome = resolveGeminiHome(userHome)
+        val defaultGeminiHome = File(userHome, ".gemini")
+        val existingDefaultHome = defaultGeminiHome.takeIf {
+            !samePath(primaryHome, defaultGeminiHome) &&
+                File(defaultGeminiHome, "skills/jugg-android-dev-loop").exists()
+        }
         return listOfNotNull(
+            existingDefaultHome,
             File(userHome, ".gemini-internal"),
             resolveAntigravityHome(userHome),
         )
@@ -27,9 +34,11 @@ object GeminiAgentInstaller : IAgentInstaller {
 
     override fun resolveHookTargets(userHome: File): List<AgentHookTarget> {
         // https://geminicli.com/docs/hooks/
+        val primaryHome = resolveGeminiHome(userHome)
+        val defaultGeminiHome = File(userHome, ".gemini")
         val targets = mutableListOf(
             AgentHookTarget(
-                settingsFile = File(resolveGeminiHome(userHome), "settings.json"),
+                settingsFile = File(primaryHome, "settings.json"),
                 style = AgentHookConfigStyle.NESTED_EVENT_HOOKS,
                 startEventName = "BeforeAgent",
                 stopEventName = "AfterAgent",
@@ -40,6 +49,19 @@ object GeminiAgentInstaller : IAgentInstaller {
                 commandMatcher = "run_shell_command",
             ),
         )
+        if (!samePath(primaryHome, defaultGeminiHome) && File(defaultGeminiHome, "settings.json").exists()) {
+            targets += AgentHookTarget(
+                settingsFile = File(defaultGeminiHome, "settings.json"),
+                style = AgentHookConfigStyle.NESTED_EVENT_HOOKS,
+                startEventName = "BeforeAgent",
+                stopEventName = "AfterAgent",
+                clientArgument = client.cliName,
+                editEventName = "AfterTool",
+                commandEventName = "BeforeTool",
+                editMatcher = "write_file|replace",
+                commandMatcher = "run_shell_command",
+            )
+        }
         listOf(File(userHome, ".gemini-internal"))
             .filter { it.exists() }
             .forEach { internalHome ->
@@ -75,6 +97,10 @@ object GeminiAgentInstaller : IAgentInstaller {
 
     private fun resolveAntigravityHome(userHome: File): File? {
         return File(userHome, ".gemini/config").takeIf { it.exists() }
+    }
+
+    private fun samePath(first: File, second: File): Boolean {
+        return first.absoluteFile.normalize() == second.absoluteFile.normalize()
     }
 
     private fun File.isDefaultUserHome(): Boolean {

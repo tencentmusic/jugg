@@ -73,4 +73,36 @@ class DeployStateManagerTest {
         assertFalse(outcome.isTimeout)
         assertEquals(0, outcome.pendingCount)
     }
+
+    @Test
+    fun `updateBaselineDeployState should reflect persisted baseline without querying devices`() {
+        val targetManager: IDeployTargetManager = mock()
+        val historyManager: IDeployHistoryManager = mock()
+        val hostResolver: IHostDeployStateResolver = mock()
+        val manager = DeployStateManager(
+            deployTargetManager = targetManager,
+            deployHistoryManager = historyManager,
+            hostDeployStateResolver = hostResolver,
+            logger = Logger.getInstance("DeployStateManagerTest"),
+        )
+
+        whenever(historyManager.hasBeenFullCompiled).thenReturn(false)
+        val uncompiled = manager.updateBaselineDeployState()
+        assertEquals(JuggDeployState.State.READY_FULL_COMPILE, uncompiled.state)
+        assertEquals("not gradle compile yet", uncompiled.msg)
+        assertEquals(uncompiled, manager.deployState)
+
+        whenever(historyManager.hasBeenFullCompiled).thenReturn(true)
+        whenever(historyManager.isLastFullCompileFailed).thenReturn(false)
+        val readyInc = manager.updateBaselineDeployState()
+        assertEquals(JuggDeployState.State.READY_INCREMENTAL_COMPILE, readyInc.state)
+        assertTrue(readyInc.isReadyIncCompile)
+        assertEquals(readyInc, manager.deployState)
+
+        manager.isBuildFileChanged = true
+        manager.whatBuildFileChanged = "app/build.gradle"
+        val buildChanged = manager.updateBaselineDeployState()
+        assertEquals(JuggDeployState.State.READY_FULL_COMPILE, buildChanged.state)
+        assertEquals("app/build.gradle changed", buildChanged.msg)
+    }
 }

@@ -1,6 +1,6 @@
 ---
 name: jugg-android-dev-loop
-version: 1.0.62
+version: 1.0.63
 date: 2026-12-17
 description: >-
   Use when editing source files (Java/Kotlin/XML/layout/AndroidManifest/Gradle)
@@ -64,6 +64,7 @@ else:
 |----------|-------------------|---------------------------|
 | install jugg CLI | `references/guide_install_cli.md` | — |
 | androidTest / instrumented unit tests | `references/flow_android_test.md` | `references/error_patterns.md`, `references/cli_manual.md` |
+| cache management (`copy`/`save`/`restore`/`list`/`drop`) | `references/cli_manual.md` | `references/flow_compile_deploy.md`, `references/error_patterns.md` |
 | compile/deploy | `references/flow_compile_deploy.md` | `references/error_patterns.md`, `references/policy_incremental_compile_limits.md`, `references/special_build_environments.md` |
 | verify with auto-run entry | `references/flow_with_auto_run.md` | `references/guide_write_auto_run_entry_code.md`, `references/error_patterns.md` |
 
@@ -115,6 +116,7 @@ python3 {SKILL_DIR}/scripts/jugg.py compile
 python3 {SKILL_DIR}/scripts/jugg.py deploy [--always-restart-app false]
 python3 {SKILL_DIR}/scripts/jugg.py gradle-build
 python3 {SKILL_DIR}/scripts/jugg.py clean-reinstall
+python3 {SKILL_DIR}/scripts/jugg.py cache [copy --from <dir>|save [--name <label>]|restore [--name <label>]|list [--all]|drop <id>]
 ```
 
 ```

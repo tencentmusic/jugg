@@ -95,9 +95,10 @@ internal class StandaloneProjectServices(
     private val deployHistoryManager: IDeployHistoryManager = DeployHistoryManager(pathManager, fileChangesHandler, logger)
     private val deployTargetManagerInside = StandaloneDeployTargetManager(::getDeviceManager, ::deployEnvironment, logger)
     private val juggServer = JuggServer(projectDir.name, pathManager, scope, runtimeInfo, logger)
-    val deployStateManager: IDeployStateManager = DeployStateManager(
+    private val deployStateManagerInside = DeployStateManager(
         deployTargetManagerInside, deployHistoryManager, StandaloneHostDeployStateResolver(::deployEnvironment, logger), logger,
     )
+    val deployStateManager: IDeployStateManager get() = deployStateManagerInside
     private val taskRunnerManager = TaskRunnerManager(
         logger, deployStateManager, juggServer, ImmediateHostTaskExecutor, pathManager,
         runtimeInfo.runtimeType, runtimeInfo.runtimeVersion, scope,
@@ -247,6 +248,7 @@ internal class StandaloneProjectServices(
                 deploymentService.preInit(logger)
                 JuggSettingsProjectEffects(pathManager, deployHistoryManager).apply()
                 recoverDeployContext()
+                deployStateManagerInside.updateBaselineDeployState()
             }
         } finally {
             activity.endProjectWrite()
@@ -386,6 +388,7 @@ internal class StandaloneProjectServices(
             copyGeneratedSourceHelper.copy(projectInfo.modules)
         }
         initCompile(contextInfo, emptyList(), startCompileTime)
+        deployStateManagerInside.updateBaselineDeployState()
     }
 
     private fun recoverDeployContext(reloadProjectModel: Boolean = false): Boolean {
@@ -439,6 +442,7 @@ internal class StandaloneProjectServices(
                 forcedRecompileRelativePaths.map { File(pathManager.projectDir, it) }
             )
         }
+        deployStateManagerInside.updateBaselineDeployState()
         return recovered
     }
 
@@ -449,6 +453,7 @@ internal class StandaloneProjectServices(
         runningTaskStatusManager.resetHasRun()
         deploymentService.invalidateMemoryCache()
         deployHistoryManager.invalidateCache()
+        deployStateManagerInside.updateBaselineDeployState()
     }
 
     private fun recoverAfterOwnerChange(change: RuntimeOwnerChangeEvent?) {
@@ -468,6 +473,7 @@ internal class StandaloneProjectServices(
             runningTaskStatusManager.resetHasRun()
             refreshChangedFiles()
         }
+        deployStateManagerInside.updateBaselineDeployState()
     }
 
     private fun initCompile(
