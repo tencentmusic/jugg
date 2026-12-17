@@ -1,6 +1,6 @@
 ---
 title: 快速开始
-description: 30 秒了解 Jugg 旁路增量构建机制，完成 Android Studio 插件安装与首次运行。
+description: 30 秒了解 Jugg 旁路增量构建机制，完成独立 CLI 与 Agent Skills 或 Android Studio 插件安装。
 status: active
 tags:
   - onboarding
@@ -9,9 +9,9 @@ tags:
 
 # 快速开始
 
-Jugg 是 Android Studio 上的 Android 增量构建与即时热更插件，核心目标是大幅减少日常编码调试时的完整 Gradle 构建耗时。它无需修改工程代码或 `build.gradle` 脚本，也无需引入任何 SDK。在 Android Studio 中选择 Jugg 运行配置并点击 Run，少量代码与资源修改通常可在 3 秒内直接生效到测试设备。
+Jugg 为 Android 工程提供快速增量编译与即时热更能力，大幅减少日常编码调试时的完整 Gradle 构建耗时。它同时支持 **独立 CLI + AI Agent Skills（无需 Android Studio）** 与 **Android Studio 插件** 两种使用方式，无需修改工程代码或 `build.gradle` 脚本，也无需引入任何 SDK。少量代码与资源修改通常可在 3 秒内生效到测试设备。
 
-Jugg Run Configuration 与原生 App Run Configuration 相互独立共存。需要回到原生 Gradle 构建时，直接在下拉框切回原生 App 配置即可，两者完全解耦。
+在 Android Studio 中，Jugg Run Configuration 与原生 App Run Configuration 相互独立共存，随时可切回原生配置执行标准 Gradle 构建。在终端或 AI 编程助手中运行 `jugg` 时，若 Android Studio 已打开目标工程会自动复用 IDEA Runtime，未打开 IDE 时自动通过 Standalone Runtime 执行。
 
 ## 开发效率对比
 
@@ -22,18 +22,28 @@ Jugg Run Configuration 与原生 App Run Configuration 相互独立共存。需�
 | **工程侵入性** | 默认依赖原生 Gradle 脚本 | **零侵入**：不改 Gradle、不加 SDK |
 | **失败兜底** | 无 | 超出增量范围时**自动回退 Gradle** 并刷新基线 |
 
-## 两步快速上手
+## 选择你的接入方式
 
-第一次接入 Jugg 仅需两步：
+### 路径 A：AI Agent / CLI 优先（推荐，无需 IDE）
 
-1. **[安装 Jugg 插件](./installation.md)**：下载插件 `.zip` 包并在 Android Studio 本地磁盘安装，确认运行配置下拉列表自动生成 `jugg:app`。
+一条命令安装独立 `jugg` CLI，并自动为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 skills 和 hooks：
+
+```bash
+# macOS / Linux
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+```
+
+```powershell
+# Windows (PowerShell)
+$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+```
+
+随后在 Android 工程目录下运行 `jugg compile` 或 `jugg deploy`（若尚未建立基线，首次会自动通过 Gradle 建立）。通道选择、镜像加速与 AI Agent 安装 Prompt 见 [安装](./installation.md)。
+
+### 路径 B：安装 Android Studio 插件
+
+1. **[安装 Jugg 插件](./installation.md)**：通过 JetBrains Marketplace 或本地 ZIP 安装到 Android Studio，确认运行配置下拉列表自动生成 `jugg:app`。
 2. **[首次运行与建立基线](./first-run.md)**：选中 Jugg 配置点击 Run，跑通一次以自动捕获 Gradle 产物并建立增量基线。
-
-> [!TIP]
-> 如果已接入 Jugg CLI，日常修改后也可以直接在终端触发增量编译并部署：
-> ```bash
-> jugg deploy
-> ```
 
 ## 核心能力与打包机制导航
 
@@ -61,6 +71,6 @@ Jugg Run Configuration 与原生 App Run Configuration 相互独立共存。需�
 
 ## 下一步指引
 
-完成概念了解后，立即开始安装插件：
+完成概念了解后，立即开始安装 CLI 或插件：
 
-👉 **[前往安装 Jugg 插件](./installation.md)**
+👉 **[前往安装](./installation.md)**

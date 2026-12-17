@@ -1,6 +1,6 @@
 ---
 title: Get started
-description: Understand Jugg's bypass incremental build mechanics in 30 seconds, and complete Android Studio plugin installation and first run.
+description: Understand Jugg's bypass incremental build mechanics in 30 seconds, then install the standalone CLI & Agent Skills or Android Studio plugin.
 status: active
 tags:
   - onboarding
@@ -9,9 +9,9 @@ tags:
 
 # Get started
 
-Jugg is an Android Studio plugin designed for fast incremental compilation and instant hot reload, dramatically cutting down the time spent waiting for full Gradle builds during everyday development. It does not require modifying project code or `build.gradle` scripts, nor does it require any SDK integration. Simply select the Jugg Run Configuration and click Run in Android Studio—small code and resource changes typically become visible on your connected test device within 3 seconds.
+Jugg provides fast incremental compilation and instant hot reload for Android projects, dramatically cutting down the time spent waiting for full Gradle builds during everyday development. It works both as a **standalone CLI + AI Agent Skills** (no Android Studio required) and as an **Android Studio plugin**, without modifying project code, `build.gradle` scripts, or integrating any SDK. Small code and resource changes typically become visible on your connected test device within 3 seconds.
 
-The Jugg Run Configuration and the native App Run Configuration coexist independently. Whenever you need standard Gradle builds, simply switch back to the native App configuration in the run selector—the two flows are completely decoupled.
+In Android Studio, the Jugg Run Configuration and the native App Run Configuration coexist independently—switch back to the native App configuration whenever you want a standard Gradle run. From a terminal or AI coding assistant, `jugg` automatically reuses an initialized IDEA runtime when Android Studio is open, or runs through the standalone runtime when it is not.
 
 ## Development efficiency comparison
 
@@ -22,18 +22,28 @@ The Jugg Run Configuration and the native App Run Configuration coexist independ
 | **Intrusiveness** | Depends on Gradle build scripts | **Zero intrusiveness**: no Gradle edits, no SDK |
 | **Safety fallback** | None | **Automatic Gradle fallback** when changes exceed incremental scope |
 
-## Quick start in 2 steps
+## Choose your onboarding path
 
-Getting started with Jugg takes just two steps:
+### Path A: AI Agent / CLI first (Recommended, no IDE required)
 
-1. **[Install Jugg plugin](./installation.md)**: Download the `.zip` archive, install it from disk in Android Studio, and confirm that `jugg:app` is generated in the run configuration dropdown.
+Install the standalone `jugg` CLI together with skills and hooks for your installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, Cursor):
+
+```bash
+# macOS / Linux
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+```
+
+```powershell
+# Windows (PowerShell)
+$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+```
+
+Then run `jugg compile` or `jugg deploy` inside your Android project (the first run establishes a Gradle baseline if none exists yet). See [Installation](./installation.md) for channel options, mirrors, and an AI Agent setup prompt.
+
+### Path B: Android Studio plugin
+
+1. **[Install Jugg plugin](./installation.md)**: Install from JetBrains Marketplace or disk in Android Studio, and confirm that `jugg:app` appears in the run configuration dropdown.
 2. **[First run and establish baseline](./first-run.md)**: Select the Jugg configuration and click Run once to capture Gradle build outputs and establish an incremental baseline.
-
-> [!TIP]
-> If you have installed the Jugg CLI, you can also trigger incremental compilation and deployment directly from your terminal:
-> ```bash
-> jugg deploy
-> ```
 
 ## Capabilities and packaging navigation
 
@@ -61,6 +71,6 @@ Quickly diagnose issues by symptom without reading through all docs:
 
 ## Next steps
 
-Now that you understand the core workflow, install the plugin:
+Now that you understand the core workflow, install the CLI or plugin:
 
 👉 **[Go to Installation](./installation.md)**

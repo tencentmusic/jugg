@@ -1,23 +1,30 @@
 # Jugg
 
-> Jugg 是腾讯音乐开源的 Android Studio 增量编译与热部署插件，用于缩短 Android 日常开发中从代码或资源修改到设备生效的等待时间。
+> Jugg 是腾讯音乐开源的 Android 秒级增量编译与热部署工具，提供独立 CLI + AI Agent Skills（无需 IDE）与 Android Studio 插件两种形态，用于缩短 Android 日常开发中从代码或资源修改到设备生效的等待时间。
 >
-> Jugg is an open-source Android Studio plugin from Tencent Music for incremental compilation and deployment, reducing the wait between code or resource changes and seeing the result on a device during everyday Android development.
+> Jugg is an open-source incremental compilation and hot deployment tool from Tencent Music, available both as a standalone CLI + AI Agent Skills (no IDE required) and as an Android Studio plugin, reducing the wait between code or resource changes and seeing the result on a device during everyday Android development.
 
-Jugg 复用 Gradle 构建基线，编译本轮变化及其影响范围，再部署增量产物。它适用于评估 Android 编译提速、Gradle 构建等待和大型工程日常迭代效率的场景。首次建立基线及需要完整构建的场景仍依赖 Gradle；正式打包和 CI 构建应使用标准构建流程。具体兼容范围和回退条件见下方参考页面，实际耗时取决于工程、修改范围和设备。
+Jugg 复用 Gradle 构建基线，编译本轮变化及其影响范围，再部署增量产物。它适用于 AI 编程助手自动化开发闭环、终端命令行增量构建，以及评估 Android 编译提速和大型工程日常迭代效率的场景。首次建立基线及需要完整构建的场景仍依赖 Gradle；正式打包和 CI 构建应使用标准构建流程。具体兼容范围和回退条件见下方参考页面，实际耗时取决于工程、修改范围和设备。
 
-Jugg reuses a Gradle build baseline, compiles current changes and their affected code, and deploys incremental outputs. It is relevant when evaluating Android build speed, Gradle build waits, and daily iteration in large projects. Establishing the initial baseline and scenarios requiring a full build still rely on Gradle; release packaging and CI builds should use the standard build pipeline. The references below describe compatibility and fallback conditions. Actual timings depend on the project, scope of changes, and device.
+Jugg reuses a Gradle build baseline, compiles current changes and their affected code, and deploys incremental outputs. It fits AI coding agent dev loops, terminal incremental builds, and evaluating Android build speed and daily iteration in large projects. Establishing the initial baseline and scenarios requiring a full build still rely on Gradle; release packaging and CI builds should use the standard build pipeline. The references below describe compatibility and fallback conditions. Actual timings depend on the project, scope of changes, and device.
 
-下列链接指向官方 Wiki 的公开 HTML 页面。中文文档是内容基准，英文文档提供对应翻译。
+下列链接指向官方 Wiki 的公开页面及 CLI 一键安装脚本。英文文档是内容基准，中文文档提供对应镜像翻译。
 
-The links below point to public HTML pages in the official Wiki. Chinese documentation is the content baseline, with corresponding English translations.
+The links below point to public pages in the official Wiki and one-line CLI installers. English pages are the content source, with mirrored Chinese translations.
+
+## One-line CLI & Agent Skills installers / 一键安装脚本
+
+- [POSIX installer (macOS / Linux)](https://tencentmusic.github.io/jugg/install.sh): `curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills`
+- [PowerShell installer (Windows)](https://tencentmusic.github.io/jugg/install.ps1): `$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex`
 
 ## 中文文档
 
+- [安装](https://tencentmusic.github.io/jugg/zh/onboarding/installation): 一键安装独立 CLI 与 AI Agent Skills（无需 IDE），或安装 Android Studio 插件。
+- [CLI 指南](https://tencentmusic.github.io/jugg/zh/guide/cli): 独立 Runtime 与 IDE Runtime 命令行增量编译、部署与参数模式。
+- [Agent Skills](https://tencentmusic.github.io/jugg/zh/capabilities/tools/agent-skills): 面向 AI 编程助手的 Jugg 工作流、安装方式与边界。
 - [Jugg 工作原理](https://tencentmusic.github.io/jugg/zh/concepts/how-jugg-works): Gradle 基线、变化与影响范围、增量编译和部署的完整流程。
 - [编译能力](https://tencentmusic.github.io/jugg/zh/capabilities/compile/): 按修改类型判断增量编译支持范围。
 - [部署能力](https://tencentmusic.github.io/jugg/zh/capabilities/deploy/): 热更新、重启和重新安装的适用条件。
-- [安装](https://tencentmusic.github.io/jugg/zh/onboarding/installation): 获取插件并在 Android Studio 中安装。
 - [首次运行](https://tencentmusic.github.io/jugg/zh/onboarding/first-run): 建立 Gradle 基线并验证后续增量运行。
 - [兼容性](https://tencentmusic.github.io/jugg/zh/reference/compatibility): IDE、构建工具和 Android 设备的兼容范围。
 - [限制](https://tencentmusic.github.io/jugg/zh/reference/limits): 增量编译、部署和正式打包的使用边界。
@@ -25,10 +32,12 @@ The links below point to public HTML pages in the official Wiki. Chinese documen
 
 ## English documentation
 
+- [Installation](https://tencentmusic.github.io/jugg/onboarding/installation): One-line standalone CLI & AI Agent Skills installation (no IDE required), or Android Studio plugin setup.
+- [CLI guide](https://tencentmusic.github.io/jugg/guide/cli): Terminal incremental compilation, deployment, output modes, and standalone/IDE runtime usage.
+- [Agent Skills](https://tencentmusic.github.io/jugg/capabilities/tools/agent-skills): AI coding assistant workflows, setup, and boundaries.
 - [How Jugg works](https://tencentmusic.github.io/jugg/concepts/how-jugg-works): The workflow from a Gradle baseline through change and impact analysis to incremental compilation and deployment.
 - [Compilation capabilities](https://tencentmusic.github.io/jugg/capabilities/compile/): Incremental compilation support by type of change.
 - [Deployment capabilities](https://tencentmusic.github.io/jugg/capabilities/deploy/): Conditions for hot updates, restarts, and reinstalls.
-- [Installation](https://tencentmusic.github.io/jugg/onboarding/installation): Download and install the plugin in Android Studio.
 - [First run](https://tencentmusic.github.io/jugg/onboarding/first-run): Establish a Gradle baseline and verify subsequent incremental runs.
 - [Compatibility](https://tencentmusic.github.io/jugg/reference/compatibility): Supported IDEs, build tools, and Android devices.
 - [Limitations](https://tencentmusic.github.io/jugg/reference/limits): Boundaries of incremental compilation, deployment, and release packaging.

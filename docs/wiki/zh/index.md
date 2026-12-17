@@ -1,7 +1,7 @@
 ---
-title: Jugg：Android Studio 增量编译与即时热更
+title: Jugg：Android 秒级增量编译、CLI 与 Agent Skills
 titleTemplate: false
-description: 让大规模 Android 工程的日常修改在 3 秒内看到效果。
+description: 让大规模 Android 工程的日常修改在 3 秒内看到效果——支持 AI 编程助手、终端 CLI 与 Android Studio。
 layout: page
 ---
 
@@ -10,17 +10,17 @@ layout: page
     <div class="jugg-hero-copy">
       <div class="jugg-product-mark">
         <img src="/assets/run_configuration.svg" alt="" width="28" height="28">
-        <span>Android Studio plugin</span>
+        <span>CLI &amp; Agent Skills · Android Studio 插件</span>
       </div>
       <h1 id="jugg-home-title">Jugg</h1>
       <p class="jugg-hero-statement">大规模 Android 工程<br><strong>3 秒看到修改效果</strong></p>
       <p class="jugg-hero-detail">
-        Jugg 复用 Gradle 可信产物，只编译本轮变化及其影响范围，再让代码和资源快速生效。
+        Jugg 复用 Gradle 可信产物，只编译本轮变化及其影响范围，让代码和资源快速生效——支持 AI 编程助手、终端 CLI 或 Android Studio。
       </p>
-      <p class="jugg-hero-facts">仅需 IDE 插件 · 不改 Gradle 脚本 · 不修改工程文件</p>
+      <p class="jugg-hero-facts">独立 CLI 与 Agent Skills · IDE 插件可选 · 不改 Gradle 与工程文件</p>
       <div class="jugg-actions">
-        <a class="jugg-button primary" href="./onboarding/">开始接入 <span aria-hidden="true">→</span></a>
-        <a class="jugg-button secondary" href="./reference/compatibility">查看兼容范围</a>
+        <a class="jugg-button primary" href="./onboarding/installation">安装 CLI 与 Skills <span aria-hidden="true">→</span></a>
+        <a class="jugg-button secondary" href="./onboarding/">开始接入</a>
       </div>
     </div>
     <div class="jugg-run-scene" aria-label="一次典型的 Jugg Run 模拟日志">
@@ -86,7 +86,7 @@ layout: page
   <section class="jugg-compat" aria-labelledby="jugg-compat-title">
     <header class="jugg-compat-head">
       <p class="jugg-eyebrow">Compatibility</p>
-      <h2 id="jugg-compat-title">一套插件，覆盖新旧 Android 工程</h2>
+      <h2 id="jugg-compat-title">一套工具链，覆盖新旧 Android 工程</h2>
       <p>开源前接入的工程均使用同一套通用实现，没有业务定制逻辑。</p>
     </header>
     <dl class="jugg-compat-list">
@@ -133,28 +133,28 @@ layout: page
     <header class="jugg-section-head">
       <p class="jugg-eyebrow">First run</p>
       <h2>三步完成第一次增量 Run</h2>
-      <p>先建立可信基线，再把日常小改动交给 Jugg。</p>
+      <p>面向 AI Agent 与终端直接安装独立 CLI，或安装 Android Studio 插件。</p>
     </header>
     <ol class="jugg-step-list">
       <li>
         <span>01</span>
         <div>
-          <strong>安装插件</strong>
-          <p>在 Android Studio 中安装 Jugg，并打开现有 Android 工程。</p>
+          <strong>安装 CLI 与 Agent Skills（或 IDE 插件）</strong>
+          <p>执行 <code>curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills</code>，或在 Android Studio 中安装 Jugg。</p>
         </div>
       </li>
       <li>
         <span>02</span>
         <div>
           <strong>建立 Gradle 基线</strong>
-          <p>首次运行完成完整构建，收集后续增量所需的可信产物。</p>
+          <p>首次运行 <code>jugg compile</code> / <code>jugg deploy</code> 或 IDE Run 完成完整构建，收集后续增量所需的可信产物。</p>
         </div>
       </li>
       <li>
         <span>03</span>
         <div>
-          <strong>继续日常开发</strong>
-          <p>修改源码或资源，再次点击 Run 查看本轮增量决策。</p>
+          <strong>秒级持续迭代</strong>
+          <p>让 AI Agent 或终端运行 <code>jugg compile</code> / <code>jugg deploy</code>，或在 Android Studio 中点击 Run。</p>
         </div>
       </li>
     </ol>
@@ -167,7 +167,7 @@ layout: page
       <h2>从你现在要做的事继续</h2>
     </header>
     <nav class="jugg-path-grid" aria-label="文档入口">
-      <a href="./onboarding/"><strong>开始接入</strong><span>安装插件并完成第一次增量 Run</span></a>
+      <a href="./onboarding/"><strong>开始接入</strong><span>安装 CLI 与 Agent Skills 或 IDE 插件，完成首次增量运行</span></a>
       <a href="./guide/run"><strong>运行 App</strong><span>日常 Run、取消与可见结果</span></a>
       <a href="./concepts/how-jugg-works"><strong>理解工作原理</strong><span>基线、影响分析与部署决策</span></a>
       <a href="./capabilities/"><strong>检查能力范围</strong><span>源码、资源、部署与测试支持</span></a>

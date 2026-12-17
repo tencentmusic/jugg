@@ -12,10 +12,11 @@
 
 **Life is short, Jugg it!**
 
-Jugg is an open-source incremental build and deployment tool from the Tencent Music engineering team, designed to bring changes in large Android codebases on screen within seconds. Delivered as an Android Studio / IntelliJ IDEA plugin, it reuses trusted outputs from the latest Gradle build, compiles only the current changes and the code affected by them, and quickly deploys code and resources to a device. Small day-to-day changes can typically become visible within 3 seconds.
+Jugg is an open-source incremental build and deployment tool from the Tencent Music engineering team, designed to bring changes in large Android codebases on screen within seconds. Available both as a **standalone CLI + AI Agent Skills** (no IDE required) and as an **Android Studio / IntelliJ IDEA plugin**, it reuses trusted outputs from the latest Gradle build, compiles only the current changes and the code affected by them, and quickly deploys code and resources to a device. Small day-to-day changes can typically become visible within 3 seconds.
 
-Jugg only requires an IDE plugin. It does not modify Gradle scripts or require an SDK integration. A Jugg Run Configuration coexists with the native App Run Configuration: select Jugg for incremental compilation and deployment, or switch back to the native App configuration at any time to use the original Android Studio / Gradle build, installation, and launch flow. Jugg does not take over that native Run. Select the Jugg configuration again to resume the incremental flow; when a project change falls outside the incremental path, Jugg itself can also fall back to Gradle and establish a new baseline.
+Jugg requires no Gradle script edits and no SDK integration. You can drive the full edit -> compile -> deploy -> verify loop directly from an AI coding agent or terminal with `jugg`, or use the Jugg Run Configuration inside Android Studio alongside the native App Run Configuration. Switch back to the native Gradle flow at any time; when a project change falls outside the incremental path, Jugg automatically falls back to Gradle and establishes a new baseline.
 
+- [Install CLI & Agent Skills (One-Line Script)](#quick-start)
 - [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/34099-jugg)
 - [Download the latest stable release](https://github.com/tencentmusic/jugg/releases/latest)
 - [Technical overview](https://juejin.cn/post/7680996030843125796)
@@ -84,6 +85,45 @@ Versions outside these ranges may still work, but they can contain compatibility
 
 ## Quick start
 
+### Option 1: Standalone CLI & AI Agent Skills (Recommended, no IDE required)
+
+Requires Python 3.7+ and JDK 11+. Installs the `jugg` standalone CLI along with skills and hooks for installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, Cursor):
+
+**macOS / Linux:**
+
+```shell
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+```
+
+**Or paste this prompt directly to your AI coding agent:**
+
+```text
+Install Jugg CLI and configure skills/hooks for my installed AI coding agents:
+1. Run the official installer (requires Python 3.7+ and JDK 11+):
+   - macOS / Linux: curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+   - Windows (PowerShell): $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+2. Ensure ~/.local/bin (or %USERPROFILE%\.jugg\bin on Windows) is on PATH.
+3. Verify with `jugg version` and `jugg install-skills --list` and summarize the result.
+```
+
+> By default, the installer selects the latest `4.0+` stable GitHub release and automatically falls back to `canary-nightly` while the latest stable release is `< 4.0`. Pass `--channel canary|dev` or `--version <ver>` (`$env:JUGG_CHANNEL` / `$env:JUGG_VERSION` on Windows) to override. Omit `--install-skills` if you only want the CLI.
+
+Then run inside any Android project:
+
+```shell
+jugg status
+jugg compile   # first run establishes a Gradle baseline if needed; later runs compile incrementally
+jugg deploy    # hot-swap or deploy changes to a connected device
+```
+
+### Option 2: Android Studio / IntelliJ IDEA plugin
+
 1. In Android Studio, open **Settings/Preferences -> Plugins -> Marketplace**, search for `Jugg`, and install it. Alternatively, download a ZIP from [Releases](https://github.com/tencentmusic/jugg/releases/latest) and use **Install Plugin from Disk...**.
 2. Open an existing Android project and create or select a Jugg Run Configuration.
 3. The first Run uses Gradle to establish a trusted baseline. After that, modify source code or resources and click Run again to see the incremental result.
@@ -94,11 +134,10 @@ See [Getting started](https://tencentmusic.github.io/jugg/onboarding/) for the c
 
 Jugg provides the `jugg-android-dev-loop` Agent Skill and the `jugg` CLI so AI coding assistants, terminal users, and scripts can use the same build, deployment, testing, runtime inspection, and UI automation capabilities as the IDE plugin. The Skill guides an agent through the complete **edit -> incremental compile -> deploy -> verify -> iterate** workflow, while the CLI wraps the local Jugg MCP service with project discovery, asynchronous task polling, and stable terminal output.
 
-The installer currently supports Codex, Claude Code, Gemini (including Anti-gravity when its configuration directory exists), CodeBuddy, and Cursor:
+The installer supports Codex, Claude Code, Gemini (including Anti-gravity when its configuration directory exists), CodeBuddy, and Cursor:
 
-1. Open the Android project in Android Studio and initialize Jugg.
-2. Open Search Everywhere and run `Install Jugg CLI`, or select **Jugg panel -> More Options -> Tools -> Install Jugg CLI**.
-3. Select the Agent Skills, CLI, and optional hooks to install.
+- **Standalone (no IDE required)**: run the one-line installer above with `--install-skills` (or run `jugg install-skills` anytime after installing CLI).
+- **From Android Studio**: open Search Everywhere and run `Install Jugg CLI`, or select **Jugg panel -> More Options -> Tools -> Install Jugg CLI**, then choose the Agent Skills, CLI, and optional hooks to install.
 
 Common commands:
 
@@ -110,7 +149,7 @@ jugg instrument --source-path app/src/androidTest/java/com/example/FooTest.kt
 jugg layout-dump
 ```
 
-The CLI uses the initialized IDEA runtime while the project is open; the standalone runtime can also compile and deploy without Android Studio. See the [CLI guide](https://tencentmusic.github.io/jugg/guide/cli) and [Agent Skills](https://tencentmusic.github.io/jugg/capabilities/tools/agent-skills) for installation details, command modes, and workflow boundaries.
+The CLI uses the initialized IDEA runtime while the project is open in Android Studio, and automatically runs on the standalone runtime when Android Studio is not open. See the [CLI guide](https://tencentmusic.github.io/jugg/guide/cli) and [Agent Skills](https://tencentmusic.github.io/jugg/capabilities/tools/agent-skills) for installation details, command modes, and workflow boundaries.
 
 ## Network and diagnostic privacy
 

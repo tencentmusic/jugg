@@ -1,7 +1,7 @@
 ---
-title: 'Jugg: Android Studio incremental compilation and hot reload'
+title: 'Jugg: Android incremental compilation, CLI & Agent Skills'
 titleTemplate: false
-description: See everyday changes in large Android projects take effect in 3 seconds.
+description: See everyday changes in large Android projects take effect in 3 seconds—from AI coding agents, terminal CLI, or Android Studio.
 layout: page
 ---
 
@@ -10,17 +10,17 @@ layout: page
     <div class="jugg-hero-copy">
       <div class="jugg-product-mark">
         <img src="/assets/run_configuration.svg" alt="" width="28" height="28">
-        <span>Android Studio plugin</span>
+        <span>CLI &amp; Agent Skills · Android Studio plugin</span>
       </div>
       <h1 id="jugg-home-title">Jugg</h1>
       <p class="jugg-hero-statement">Large Android projects.<br><strong>See changes in 3 seconds.</strong></p>
       <p class="jugg-hero-detail">
-        Jugg reuses trusted Gradle output, compiles only the current change and its impact, then makes code and resources take effect fast.
+        Jugg reuses trusted Gradle output, compiles only the current change and its impact, and makes code and resources take effect fast—from AI coding agents, terminal CLI, or Android Studio.
       </p>
-      <p class="jugg-hero-facts">IDE plugin only · no Gradle script changes · no project file changes</p>
+      <p class="jugg-hero-facts">Standalone CLI &amp; Agent Skills · IDE plugin optional · no Gradle or project edits</p>
       <div class="jugg-actions">
-        <a class="jugg-button primary" href="./onboarding/">Get started <span aria-hidden="true">→</span></a>
-        <a class="jugg-button secondary" href="./reference/compatibility">Check compatibility</a>
+        <a class="jugg-button primary" href="./onboarding/installation">Install CLI &amp; Skills <span aria-hidden="true">→</span></a>
+        <a class="jugg-button secondary" href="./onboarding/">Get started</a>
       </div>
     </div>
     <div class="jugg-run-scene" aria-label="A simulated log for a typical Jugg Run">
@@ -80,7 +80,7 @@ layout: page
   </section>
 
   <section class="jugg-compat" aria-labelledby="jugg-compat-title">
-    <header class="jugg-compat-head"><p class="jugg-eyebrow">Compatibility</p><h2 id="jugg-compat-title">One plugin across old and new Android stacks</h2><p>All projects integrated before open sourcing used the same general implementation, without business-specific logic.</p></header>
+    <header class="jugg-compat-head"><p class="jugg-eyebrow">Compatibility</p><h2 id="jugg-compat-title">One toolchain across old and new Android stacks</h2><p>All projects integrated before open sourcing used the same general implementation, without business-specific logic.</p></header>
     <dl class="jugg-compat-list">
       <div><dt>Android Studio</dt><dd>2021–Current</dd></div>
       <div><dt>AGP</dt><dd>3.4–9.1</dd></div>
@@ -102,11 +102,11 @@ layout: page
   </section>
 
   <section class="jugg-start jugg-band">
-    <header class="jugg-section-head"><p class="jugg-eyebrow">First run</p><h2>Your first incremental Run in three steps</h2><p>Establish a trusted baseline, then hand everyday changes to Jugg.</p></header>
+    <header class="jugg-section-head"><p class="jugg-eyebrow">First run</p><h2>Your first incremental Run in three steps</h2><p>Start with the standalone CLI for AI agents and terminals, or install the Android Studio plugin.</p></header>
     <ol class="jugg-step-list">
-      <li><span>01</span><div><strong>Install the plugin</strong><p>Install Jugg in Android Studio and open an existing Android project.</p></div></li>
-      <li><span>02</span><div><strong>Establish the Gradle baseline</strong><p>The first Run performs a full build and collects trusted output for later deltas.</p></div></li>
-      <li><span>03</span><div><strong>Continue everyday development</strong><p>Change source or resources, then Run again to see the current decision.</p></div></li>
+      <li><span>01</span><div><strong>Install CLI &amp; Agent Skills (or IDE plugin)</strong><p>Run <code>curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills</code>, or install Jugg in Android Studio.</p></div></li>
+      <li><span>02</span><div><strong>Establish the Gradle baseline</strong><p>The first <code>jugg compile</code> / <code>jugg deploy</code> or IDE Run builds a trusted baseline for later deltas.</p></div></li>
+      <li><span>03</span><div><strong>Iterate in seconds</strong><p>Let your AI agent or terminal run <code>jugg compile</code> / <code>jugg deploy</code>—or click Run in Android Studio.</p></div></li>
     </ol>
     <a class="jugg-text-link" href="./onboarding/">Open the complete onboarding guide <span aria-hidden="true">→</span></a>
   </section>
@@ -114,7 +114,7 @@ layout: page
   <section class="jugg-paths jugg-band">
     <header class="jugg-section-head"><p class="jugg-eyebrow">Explore</p><h2>Continue from the task in front of you</h2></header>
     <nav class="jugg-path-grid" aria-label="Documentation entry points">
-      <a href="./onboarding/"><strong>Get started</strong><span>Install the plugin and complete the first incremental Run</span></a>
+      <a href="./onboarding/"><strong>Get started</strong><span>Install the CLI &amp; Agent Skills or IDE plugin and run incrementally</span></a>
       <a href="./guide/run"><strong>Run an app</strong><span>Everyday Run, cancellation, and visible results</span></a>
       <a href="./concepts/how-jugg-works"><strong>Understand Jugg</strong><span>Baselines, impact analysis, and deploy decisions</span></a>
       <a href="./capabilities/"><strong>Check capabilities</strong><span>Source, resources, deploy, and test support</span></a>

@@ -10,7 +10,23 @@ tags:
 
 # Agent Skills
 
-Agent Skills 是面向 AI 代码助手的 Jugg 工作流入口。它把 Android 项目里的“修改代码 -> 编译 -> 部署 -> 验证 -> 继续迭代”固定成可执行流程，并通过 Jugg CLI 调用 IDE 插件里的编译、部署、测试和运行时观察能力。
+Agent Skills 是面向 AI 代码助手的 Jugg 工作流入口。它把 Android 项目里的“修改代码 -> 编译 -> 部署 -> 验证 -> 继续迭代”固定成可执行流程，并通过 Jugg CLI 驱动 Standalone Runtime（无需 Android Studio）或已打开的 IDE 插件运行时完成编译、部署、测试和运行时观察。
+
+## 快速安装（无需 IDE）
+
+一条命令安装 Jugg CLI 并为检测到的 AI 客户端（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 skills 和 hooks：
+
+```bash
+# macOS / Linux
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+```
+
+```powershell
+# Windows (PowerShell)
+$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+```
+
+若已安装 CLI，运行 `jugg install-skills` 即可刷新 skills 和 hooks，也可以在 Android Studio 中执行 `Install Jugg CLI`。通道与客户端参数见 [安装](../../onboarding/installation.md)。
 
 ## 可完成的任务
 

@@ -98,11 +98,27 @@ jobs:
       - name: Build plugin
         run: ./gradlew :idea:buildPlugin --no-daemon
 
+      - name: Generate release checksums
+        shell: bash
+        run: |
+          shopt -s nullglob
+          cd idea/build/distributions
+          zips=(*.zip)
+          if [[ ${#zips[@]} -eq 0 ]]; then
+            echo "No plugin zip found in idea/build/distributions." >&2
+            exit 1
+          fi
+          for zip_file in "${zips[@]}"; do
+            sha256sum "$zip_file" > "${zip_file}.sha256"
+          done
+
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v7
         with:
           name: jugg-${{ github.ref_name }}
-          path: idea/build/distributions/*.zip
+          path: |
+            idea/build/distributions/*.zip
+            idea/build/distributions/*.zip.sha256
           if-no-files-found: error
 
       - name: Publish GitHub release
@@ -117,7 +133,10 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
               --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
-          gh release upload "$GITHUB_REF_NAME" idea/build/distributions/*.zip --clobber
+          gh release upload "$GITHUB_REF_NAME" \
+            idea/build/distributions/*.zip \
+            idea/build/distributions/*.zip.sha256 \
+            --clobber
 
       - name: Publish to JetBrains Marketplace
         env:

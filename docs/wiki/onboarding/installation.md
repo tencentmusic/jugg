@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Download and install the Jugg Android Studio plugin, environment compatibility requirements, and Jugg Run Configuration verification.
+description: Install Jugg standalone CLI and AI Agent Skills with one command, or install the Android Studio plugin and verify Jugg Run Configuration.
 status: active
 tags:
   - onboarding
@@ -9,31 +9,97 @@ tags:
 
 # Installation
 
-Jugg is distributed as an Android Studio plugin and requires no modifications to existing project code or `build.gradle` scripts. After installing and restarting the IDE, Jugg automatically creates a Jugg Run Configuration for each Android App module once Gradle Sync completes.
+Jugg can be installed either as a **standalone CLI + AI Agent Skills** (no Android Studio required) or as an **Android Studio plugin**. Neither option modifies your project code or `build.gradle` scripts.
 
-## 1. Environment requirements & compatibility matrix
+## Environment requirements & compatibility matrix
 
 Before installing, ensure your development environment meets the following requirements:
 
 | Item | Minimum Requirement | Supported / Recommended Versions |
 |---|---|---|
 | **Operating System** | macOS / Linux / Windows | macOS (Apple Silicon / Intel), Linux, Windows 10/11 |
-| **Android Studio** | Android Studio Bumblebee (2021.1.1)+ | Bumblebee through Rabbit |
-| **Gradle / AGP** | AGP 3.4+ | AGP 3.4–9.1; Gradle 5.4.1–9.2.1 |
 | **Java Development Kit** | JDK 11+ | JDK 17 / JDK 21 |
+| **Python (for CLI & Agent hooks)** | Python 3.7+ | Python 3.9+ (`python3`, `python`, or `py -3` on Windows) |
+| **Android Studio (optional for CLI)** | Android Studio Bumblebee (2021.1.1)+ | Bumblebee through Rabbit |
+| **Gradle / AGP** | AGP 3.4+ | AGP 3.4–9.1; Gradle 5.4.1–9.2.1 |
 | **Target Test Device** | Android 8.0 (API 26)+ | Physical devices or emulators with USB debugging enabled |
 
-## 2. Download the plugin package
+---
 
-Download the plugin package (`.zip` format) from GitHub Releases:
+## 1. Install standalone CLI & AI Agent Skills (Recommended, no IDE required)
 
-- **[Latest stable release](https://github.com/tencentmusic/jugg/releases/latest)**: Recommended for everyday team development.
-- **[Latest Canary build](https://github.com/tencentmusic/jugg/releases/download/canary-nightly/jugg-canary-nightly.zip)**: Built when a maintainer manually runs the workflow, with features from the branch selected for the most recent release.
+The one-line installer downloads a Jugg 4.0+ distribution from GitHub Releases, extracts the standalone runtime to `~/.jugg/`, links `jugg` onto your PATH, and optionally configures `jugg-android-dev-loop` skills and hooks for installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, and Cursor).
+
+### macOS / Linux
+
+```bash
+# Install Jugg CLI + AI Agent skills and hooks
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+
+# Or install CLI only
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh
+```
+
+### Windows (PowerShell)
+
+```powershell
+# Install Jugg CLI + AI Agent skills and hooks
+$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+
+# Or install CLI only
+irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+```
+
+### Or let your AI coding agent install it
+
+Paste this prompt into Claude Code, Codex, Anti-gravity, Cursor, or CodeBuddy:
+
+```text
+Install Jugg CLI and configure skills/hooks for my installed AI coding agents:
+1. Run the official installer (requires Python 3.7+ and JDK 11+):
+   - macOS / Linux: curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+   - Windows (PowerShell): $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+2. Ensure ~/.local/bin (or %USERPROFILE%\.jugg\bin on Windows) is on PATH.
+3. Verify with `jugg version` and `jugg install-skills --list` and summarize the result.
+```
+
+### Release channel selection and options
+
+| Option / Env var | Behavior |
+|---|---|
+| Default (`--channel auto`) | Checks GitHub `releases/latest` (via redirect, without GitHub REST API rate limits). Uses the latest `4.0+` stable release when available, and automatically falls back to `canary-nightly` while `releases/latest` is `< 4.0`. |
+| `--channel stable` (`JUGG_CHANNEL=stable`) | Requires a `4.0+` stable release; fails instead of falling back to prereleases. |
+| `--channel canary` (`JUGG_CHANNEL=canary`) | Installs the rolling `canary-nightly` build (potentially unverified prerelease). |
+| `--channel dev` (`JUGG_CHANNEL=dev`) | Installs the rolling `dev-latest` build from `main` (unverified). |
+| `--version <ver>` (`JUGG_VERSION=<ver>`) | Installs a specific `4.0+` tagged release (for example `4.0.7`). |
+| `--install-skills [args...]` (`JUGG_INSTALL_SKILLS=1`) | Runs `jugg install-skills` after installation; any trailing flags (such as `--agents claude,codex --no-hooks`) are forwarded. On Windows, pass extra arguments via `JUGG_INSTALL_SKILLS_ARGS`. |
+| `JUGG_GITHUB_BASE` | Replaces `https://github.com` with a custom mirror prefix when direct GitHub access is slow. |
+
+### Verify the CLI installation
+
+Open a terminal (or reload your shell if `~/.local/bin` was just added to `PATH`) and run:
+
+```bash
+jugg version
+jugg install-skills --list
+```
+
+---
+
+## 2. Install the Android Studio plugin
+
+If you also want Android Studio Run Configurations, the Jugg Control Panel, and IDE Debug attach, install the plugin alongside or instead of the standalone installer.
+
+### Download or install from Marketplace
+
+- **JetBrains Marketplace (recommended)**: Open **Settings/Preferences -> Plugins -> Marketplace**, search for `Jugg`, and click **Install**.
+- **[Latest stable release](https://github.com/tencentmusic/jugg/releases/latest)**: Download the `.zip` archive from GitHub Releases for manual offline installation.
+- **[Latest Canary build](https://github.com/tencentmusic/jugg/releases/download/canary-nightly/jugg-canary-nightly.zip)**: Built when a maintainer manually runs the workflow; may be unverified and includes recent experimental features.
 
 > [!NOTE]
 > If your organization uses an internal distribution portal, follow your team's versioning and staged rollout policy.
 
-## 3. Install from disk in Android Studio
+### Install from disk in Android Studio
 
 1. Open Android Studio.
 2. Open Settings:
@@ -44,7 +110,7 @@ Download the plugin package (`.zip` format) from GitHub Releases:
 5. Select the downloaded `jugg-*.zip` plugin package.
 6. Click **OK**, then click **Restart IDE** when prompted to restart Android Studio.
 
-## 4. Confirm the run configuration
+### Confirm the run configuration
 
 After Android Studio restarts and the background Gradle Sync finishes, open the run configuration dropdown in the top toolbar. You should see an entry like:
 
@@ -63,7 +129,7 @@ If no Jugg configuration appears, check the following points:
 | **IDE Restart** | Ensure Android Studio was fully restarted after installing the zip |
 | **Reload Project** | Try `File -> Invalidate Caches / Restart` to reload the project |
 
-## 5. Optional: Adjust compile command and parameters
+### Optional: Adjust compile command and parameters
 
 Most projects automatically infer the correct Gradle build task and APK output path after Sync. If you need to fine-tune settings for custom build variants, select **Edit Configurations...** from the run configuration dropdown:
 
@@ -76,6 +142,7 @@ Most projects automatically infer the correct Gradle build task and APK output p
 
 ## Next steps
 
-Once the plugin is installed and the run configuration is verified, proceed to your first run to establish the build baseline:
+Once the CLI or plugin is installed, establish your first build baseline:
 
-👉 **[Proceed to First run and establish baseline](./first-run.md)**
+- 👉 **[Proceed to First run and establish baseline](./first-run.md)**
+- 📖 **[Read the CLI guide](../guide/cli.md)**

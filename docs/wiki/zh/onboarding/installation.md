@@ -1,6 +1,6 @@
 ---
 title: 安装
-description: 下载并安装 Jugg Android Studio 插件，环境兼容性要求与自动生成 Jugg Run Configuration 验证。
+description: 通过一条命令安装 Jugg 独立 CLI 与 AI Agent Skills，或安装 Android Studio 插件并验证 Jugg Run Configuration。
 status: active
 tags:
   - onboarding
@@ -9,31 +9,97 @@ tags:
 
 # 安装
 
-Jugg 以 Android Studio 插件形式提供，无需修改工程现有代码或 `build.gradle` 配置。安装并重启 IDE 后，在 Gradle Sync 完成时会自动为工程中的 Android App 模块生成 Jugg 运行配置。
+Jugg 支持以 **独立 CLI + AI Agent Skills（无需 Android Studio）** 或 **Android Studio 插件** 两种方式安装。无论哪种方式，均无需修改工程现有代码或 `build.gradle` 配置。
 
-## 1. 环境准备与兼容性要求
+## 环境准备与兼容性要求
 
 在安装前，请确认你的本地开发环境符合以下要求：
 
 | 项目 | 最低要求 | 推荐与支持版本 |
 |---|---|---|
 | **操作系统** | macOS / Linux / Windows | macOS (Apple Silicon / Intel), Linux, Windows 10/11 |
-| **Android Studio** | Android Studio Bumblebee (2021.1.1)+ | Bumblebee 至 Rabbit |
-| **Gradle / AGP** | AGP 3.4+ | AGP 3.4–9.1; Gradle 5.4.1–9.2.1 |
 | **Java 开发环境** | JDK 11+ | JDK 17 / JDK 21 |
+| **Python（CLI 与 Agent hooks）** | Python 3.7+ | Python 3.9+（`python3`、`python`，Windows 下亦支持 `py -3`） |
+| **Android Studio（CLI 模式下可选）** | Android Studio Bumblebee (2021.1.1)+ | Bumblebee 至 Rabbit |
+| **Gradle / AGP** | AGP 3.4+ | AGP 3.4–9.1; Gradle 5.4.1–9.2.1 |
 | **目标测试设备** | Android 8.0 (API 26)+ | 物理机或模拟器均可，开启 USB 调试 |
 
-## 2. 获取 Jugg 插件安装包
+---
 
-可以从官方 GitHub Releases 获取插件包（通常为 `.zip` 格式）：
+## 1. 独立安装 CLI 与 AI Agent Skills（推荐，无需 IDE）
 
-- **[最新稳定版 Releases](https://github.com/tencentmusic/jugg/releases/latest)**：推荐日常团队开发使用。
-- **[最新 Canary 构建](https://github.com/tencentmusic/jugg/releases/download/canary-nightly/jugg-canary-nightly.zip)**：由维护者手动触发构建，包含最近一次发布时所选分支的功能。
+一键安装脚本会从 GitHub Releases 下载 Jugg 4.0+ 发行包，解压独立运行时到 `~/.jugg/`，将 `jugg` 链接到 PATH，并可选地为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 `jugg-android-dev-loop` skills 与 hooks。
+
+### macOS / Linux
+
+```bash
+# 安装 Jugg CLI + AI Agent skills 与 hooks
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+
+# 或仅安装 CLI
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh
+```
+
+### Windows (PowerShell)
+
+```powershell
+# 安装 Jugg CLI + AI Agent skills 与 hooks
+$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+
+# 或仅安装 CLI
+irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+```
+
+### 或者让 AI 编程助手帮你自动安装
+
+直接将下面这段 Prompt 粘贴给 Claude Code、Codex、Anti-gravity、Cursor 或 CodeBuddy：
+
+```text
+请帮我安装 Jugg CLI 并配置本机已安装 AI 编程助手的 skills 和 hooks：
+1. 根据当前操作系统执行官方安装脚本（需要 Python 3.7+ 和 JDK 11+）：
+   - macOS / Linux: curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+   - Windows (PowerShell): $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+2. 确保 ~/.local/bin（Windows 下为 %USERPROFILE%\.jugg\bin）已加入 PATH。
+3. 执行 `jugg version` 和 `jugg install-skills --list` 验证安装结果并汇总输出。
+```
+
+### 版本通道选择与参数说明
+
+| 参数 / 环境变量 | 行为说明 |
+|---|---|
+| 默认（`--channel auto`） | 通过重定向检查 GitHub `releases/latest`（不消耗 GitHub REST API 限流配额）。当存在 `4.0+` 稳定版时优先安装；当 `releases/latest` 仍 `< 4.0` 时自动回退到 `canary-nightly`。 |
+| `--channel stable`（`JUGG_CHANNEL=stable`） | 严格要求 `4.0+` 稳定版；若尚无 4.0+ 正式版则报错退出，不回退预览版。 |
+| `--channel canary`（`JUGG_CHANNEL=canary`） | 安装滚动 `canary-nightly` 构建（可能未经完整验证的预览版）。 |
+| `--channel dev`（`JUGG_CHANNEL=dev`） | 安装 `main` 分支滚动 `dev-latest` 构建（未验证）。 |
+| `--version <ver>`（`JUGG_VERSION=<ver>`） | 安装指定的 `4.0+` 正式发布版本（如 `4.0.7`）。 |
+| `--install-skills [args...]`（`JUGG_INSTALL_SKILLS=1`） | 安装完成后执行 `jugg install-skills`，后续参数（如 `--agents claude,codex --no-hooks`）原样透传。Windows 下可通过 `JUGG_INSTALL_SKILLS_ARGS` 传递额外参数。 |
+| `JUGG_GITHUB_BASE` | 将默认的 `https://github.com` 替换为自定义镜像前缀，用于直连 GitHub 较慢的环境。 |
+
+### 验证 CLI 安装
+
+打开终端（若刚将 `~/.local/bin` 加入 `PATH`，先重新加载 shell）并执行：
+
+```bash
+jugg version
+jugg install-skills --list
+```
+
+---
+
+## 2. 安装 Android Studio 插件
+
+如果你同时需要 Android Studio 运行配置、Jugg 控制面板和 IDE Debug 附加，可以配合或单独安装 IDE 插件。
+
+### 从 Marketplace 安装或下载插件包
+
+- **JetBrains Marketplace（推荐）**：打开 **Settings/Preferences -> Plugins -> Marketplace**，搜索 `Jugg` 并点击 **Install**。
+- **[最新稳定版 Releases](https://github.com/tencentmusic/jugg/releases/latest)**：从 GitHub Releases 下载 `.zip` 包用于手动离线安装。
+- **[最新 Canary 构建](https://github.com/tencentmusic/jugg/releases/download/canary-nightly/jugg-canary-nightly.zip)**：由维护者手动触发构建，可能未经完整验证，包含最新实验性功能。
 
 > [!NOTE]
 > 企业内网或特定团队如果部署了内部私有分发渠道，优先遵循团队内部版本指引。
 
-## 3. 在 Android Studio 中本地安装
+### 在 Android Studio 中本地安装
 
 1. 打开 Android Studio。
 2. 打开设置面板：
@@ -41,10 +107,10 @@ Jugg 以 Android Studio 插件形式提供，无需修改工程现有代码或 `
    - Windows / Linux: `File -> Settings...`（快捷键 `Ctrl + Alt + S`）
 3. 在左侧导航中选择 **Plugins**。
 4. 点击顶部齿轮图标 ⚙️，在下拉菜单中选择 **Install Plugin from Disk...**。
-5. 选择第 2 步下载的 `jugg-*.zip` 插件压缩包。
+5. 选择下载的 `jugg-*.zip` 插件压缩包。
 6. 点击 **OK**，并在弹出提示框中点击 **Restart IDE** 重启 Android Studio。
 
-## 4. 验证 Jugg 运行配置生成
+### 验证 Jugg 运行配置生成
 
 IDE 重启并等待底部的 Gradle Sync 完成后，打开顶部工具栏的运行配置下拉框，确认自动出现了类似如下命名的运行配置：
 
@@ -63,7 +129,7 @@ jugg:app
 | **重启确认** | 确认安装插件后已完整重启 IDE |
 | **重新加载工程** | 尝试 `File -> Invalidate Caches / Restart` 重新加载工程 |
 
-## 5. 可选：调整编译命令与参数
+### 可选：调整编译命令与参数
 
 绝大多数工程在 Sync 后能自动推导正确的 Gradle 构建任务与 APK 产物路径。如需针对自定义 build variant 进行微调，可点击运行配置下拉框选择 **Edit Configurations...**：
 
@@ -76,6 +142,7 @@ jugg:app
 
 ## 下一步指引
 
-安装并确认运行配置生成后，即可开始首次运行建立构建基线：
+完成 CLI 或插件安装后，即可开始首次运行建立构建基线：
 
-👉 **[前往首次运行与建立基线](./first-run.md)**
+- 👉 **[前往首次运行与建立基线](./first-run.md)**
+- 📖 **[阅读 CLI 使用指南](../guide/cli.md)**

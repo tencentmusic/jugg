@@ -58,7 +58,7 @@ After successful Pages deployment, `submit-indexnow.mjs` validates the public ke
 
 ## 10. Crawl and AI index publication
 
-public/robots.txt and public/llms.txt copy unchanged to build root. Root hosting serves /robots.txt and /llms.txt; GitHub Pages project hosting serves /jugg/robots.txt and /jugg/llms.txt. Crawlers read only host-root robots, so a project copy cannot govern tencentmusic.github.io; host-root maintainers must merge rules without overriding other projects. Root backend hosting can use the file directly. Public docs/assets remain crawlable; dev paths cover root and /jugg prefixes and production srcExclude still removes dev pages.
+public/robots.txt, public/llms.txt, public/install.sh, and public/install.ps1 copy unchanged to build root. Root hosting serves /robots.txt, /llms.txt, /install.sh, and /install.ps1; GitHub Pages project hosting serves them under /jugg/ (for example /jugg/install.sh and /jugg/install.ps1). Crawlers read only host-root robots, so a project copy cannot govern tencentmusic.github.io; host-root maintainers must merge rules without overriding other projects. Root backend hosting can use the file directly. Public docs/assets remain crawlable; dev paths cover root and /jugg prefixes and production srcExclude still removes dev pages.
 
 llms.txt is a concise Markdown retrieval index with paired English/Chinese public HTML routes, product summary/boundaries and optional external entries. It is not access control, indexing/recommendation proof, or a copy of version/performance tables. rel=describedby follows JUGG_WIKI_BASE; index links align with existing GitHub Pages canonical/sitemap routes. Check paired order/meaning, real targets, root and /jugg builds.
 

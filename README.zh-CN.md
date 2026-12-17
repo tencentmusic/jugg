@@ -12,10 +12,11 @@
 
 **Life is short, Jugg it! 人生苦短，Jugg 一下。**
 
-Jugg 是腾讯音乐技术团队开源的 Android 秒级增量编译与部署工具，以 Android Studio / IntelliJ IDEA 插件形式提供。它复用最近一次 Gradle 构建留下的可信产物，只编译本轮变化及其影响范围，再将代码和资源快速部署到设备。少量日常修改通常可以在 3 秒内看到效果。
+Jugg 是腾讯音乐技术团队开源的 Android 秒级增量编译与部署工具，同时提供 **独立 CLI + AI Agent Skills（无需 IDE）** 与 **Android Studio / IntelliJ IDEA 插件** 两种使用形态。它复用最近一次 Gradle 构建留下的可信产物，只编译本轮变化及其影响范围，再将代码和资源快速部署到设备。少量日常修改通常可以在 3 秒内看到效果。
 
-Jugg 仅需安装 IDE 插件，不修改 Gradle 脚本，也不要求工程接入 SDK。Jugg Run Configuration 与原生 App Run Configuration 同时保留：选择 Jugg 配置时使用增量编译与部署；需要原来的 Android Studio / Gradle 构建、安装和启动流程时，随时切回原生 App 配置即可，Jugg 不会接管该次 Run。重新选择 Jugg 配置即可恢复增量流程；当工程变化超出增量路径的处理范围时，Jugg 自身也会回退 Gradle 构建并重新建立基线。
+Jugg 不修改 Gradle 脚本，也不要求工程接入 SDK。你可以直接通过 AI 编程助手或终端运行 `jugg` 完成「修改 -> 增量编译 -> 部署 -> 验证」闭环，也可以在 Android Studio 中使用与原生 App Run Configuration 并存的 Jugg Run Configuration；需要原生 Gradle 流程时可随时切回，当工程变化超出增量路径的处理范围时，Jugg 也会自动回退 Gradle 构建并重新建立基线。
 
+- [一键安装 CLI 与 Agent Skills](#快速开始)
 - [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/34099-jugg)
 - [下载最新稳定版](https://github.com/tencentmusic/jugg/releases/latest)
 - [技术方案介绍](https://juejin.cn/post/7680996030843125796)
@@ -84,6 +85,45 @@ Jugg 的速度来自只处理必要输入；结果的可信度来自影响扩散
 
 ## 快速开始
 
+### 方式一：独立安装 CLI 与 AI Agent Skills（推荐，无需 IDE）
+
+环境要求：Python 3.7+ 和 JDK 11+。一条命令即可安装 `jugg` 独立 CLI，并自动为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 skills 和 hooks：
+
+**macOS / Linux：**
+
+```shell
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+```
+
+**Windows (PowerShell)：**
+
+```powershell
+$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+```
+
+**或者直接将下面这段 Prompt 发给你的 AI 编程助手自动完成安装：**
+
+```text
+请帮我安装 Jugg CLI 并配置本机已安装 AI 编程助手的 skills 和 hooks：
+1. 根据当前操作系统执行官方安装脚本（需要 Python 3.7+ 和 JDK 11+）：
+   - macOS / Linux: curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+   - Windows (PowerShell): $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+2. 确保 ~/.local/bin（Windows 下为 %USERPROFILE%\.jugg\bin）已加入 PATH。
+3. 执行 `jugg version` 和 `jugg install-skills --list` 验证安装结果并汇总输出。
+```
+
+> 默认优先选择最新的 `4.0+` 稳定版 GitHub Release；在稳定版尚未发布 `4.0+` 时，自动回退到 `canary-nightly`。可通过 `--channel canary|dev` 或 `--version <ver>`（Windows 下设置 `$env:JUGG_CHANNEL` / `$env:JUGG_VERSION`）显式指定；若只需安装 CLI，去掉 `--install-skills` 即可。
+
+安装完成后，在任意 Android 工程目录下直接运行：
+
+```shell
+jugg status
+jugg compile   # 首次无基线时自动执行 Gradle 建立基线，后续秒级增量编译
+jugg deploy    # 热更或部署改动到已连接设备
+```
+
+### 方式二：安装 Android Studio / IntelliJ IDEA 插件
+
 1. 在 Android Studio 中打开 **Settings/Preferences -> Plugins -> Marketplace**，搜索 `Jugg` 并安装；也可从 [Releases](https://github.com/tencentmusic/jugg/releases/latest) 下载 ZIP，通过 **Install Plugin from Disk...** 安装。
 2. 打开现有 Android 工程，创建或选择 Jugg Run Configuration。
 3. 首次 Run 通过 Gradle 建立可信基线；之后修改源码或资源，再次点击 Run 查看增量结果。
@@ -94,11 +134,10 @@ Jugg 的速度来自只处理必要输入；结果的可信度来自影响扩散
 
 Jugg 提供 `jugg-android-dev-loop` Agent Skill 和 `jugg` CLI，让 AI 编码助手、终端用户及脚本使用与 IDE 插件相同的构建、部署、测试、运行时检查和 UI 自动化能力。Skill 引导 Agent 完成完整的 **修改 -> 增量编译 -> 部署 -> 验证 -> 继续迭代** 工作流；CLI 则封装本地 Jugg MCP 服务，负责工程发现、异步任务轮询和稳定的终端输出。
 
-安装器目前支持 Codex、Claude Code、Gemini（配置目录存在时包含 Anti-gravity）、CodeBuddy 和 Cursor：
+安装器支持 Codex、Claude Code、Gemini（配置目录存在时包含 Anti-gravity）、CodeBuddy 和 Cursor：
 
-1. 在 Android Studio 中打开 Android 工程并完成 Jugg 初始化。
-2. 打开 Search Everywhere，执行 `Install Jugg CLI`；也可以选择 **Jugg 面板 -> More Options -> Tools -> Install Jugg CLI**。
-3. 选择需要安装的 Agent Skills、CLI 和可选 hooks。
+- **独立安装（无需 IDE）**：直接执行上方一键安装命令并附带 `--install-skills`（或装完 CLI 后运行 `jugg install-skills`）。
+- **在 Android Studio 中安装**：打开 Search Everywhere 执行 `Install Jugg CLI`，或选择 **Jugg 面板 -> More Options -> Tools -> Install Jugg CLI**，勾选需要的 Agent Skills、CLI 和可选 hooks。
 
 常用命令：
 
@@ -110,7 +149,7 @@ jugg instrument --source-path app/src/androidTest/java/com/example/FooTest.kt
 jugg layout-dump
 ```
 
-工程在 IDE 中打开并完成初始化时，CLI 使用 IDEA Runtime；Standalone Runtime 也支持不依赖 Android Studio 执行编译和部署。安装细节、输出模式和工作流边界见 [CLI 使用指南](https://tencentmusic.github.io/jugg/zh/guide/cli) 与 [Agent Skills](https://tencentmusic.github.io/jugg/zh/capabilities/tools/agent-skills)。
+工程在 Android Studio 中打开并完成初始化时，CLI 使用 IDEA Runtime；未打开 IDE 时自动通过 Standalone Runtime 完成编译与部署。安装细节、输出模式和工作流边界见 [CLI 使用指南](https://tencentmusic.github.io/jugg/zh/guide/cli) 与 [Agent Skills](https://tencentmusic.github.io/jugg/zh/capabilities/tools/agent-skills)。
 
 ## 网络与诊断隐私
 

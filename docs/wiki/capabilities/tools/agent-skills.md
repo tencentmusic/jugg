@@ -10,7 +10,23 @@ tags:
 
 # Agent Skills
 
-Agent Skills are Jugg workflow entry points for AI coding assistants. They turn “change code -> compile -> deploy -> verify -> continue iterating” in an Android project into an executable process and use Jugg CLI to call compilation, deployment, testing, and runtime observation capabilities inside the IDE plugin.
+Agent Skills are Jugg workflow entry points for AI coding assistants. They turn “change code -> compile -> deploy -> verify -> continue iterating” in an Android project into an executable process and use Jugg CLI to drive compilation, deployment, testing, and runtime observation through either the standalone runtime (without Android Studio) or an open IDE plugin runtime.
+
+## Quick setup (no IDE required)
+
+Install the Jugg CLI together with skills and hooks for detected AI clients (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, Cursor):
+
+```bash
+# macOS / Linux
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+```
+
+```powershell
+# Windows (PowerShell)
+$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+```
+
+If you already installed the CLI, run `jugg install-skills` to refresh skills and hooks, or use `Install Jugg CLI` inside Android Studio. See [Installation](../../onboarding/installation.md) for channel and client options.
 
 ## Supported tasks
 

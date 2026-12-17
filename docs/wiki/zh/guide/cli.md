@@ -10,17 +10,33 @@ tags:
 
 # CLI
 
-Jugg CLI 提供了在终端（Terminal）、CI 脚本或 AI Coding Agent 中直接调用 Jugg 增量构建与热更能力的命令行接口。它通过 Android Studio 中运行的 Jugg 守护服务完成通信，让你无需切换到 IDE 界面即可秒级触发增量编译与设备部署。
+Jugg CLI 提供了在终端（Terminal）、CI 脚本或 AI Coding Agent 中直接调用 Jugg 增量构建与热更能力的命令行接口。工程在 Android Studio 中打开时，CLI 与 IDE 守护服务通信；未打开 Android Studio 时，CLI 会自动启动并使用 Standalone Runtime，无需打开 IDE 即可完成编译、部署、测试和 UI 检查。
 
 ## 1. 安装 Jugg CLI 与 Agent Skills
 
-CLI 推荐直接通过 Android Studio 界面进行安装与环境配置：
+### 方式 A：独立一键安装（推荐，无需 IDE）
+
+环境要求：Python 3.7+ 和 JDK 11+：
+
+```bash
+# macOS / Linux（同时安装 CLI 与 AI Agent skills 和 hooks）
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+```
+
+```powershell
+# Windows PowerShell（同时安装 CLI 与 AI Agent skills 和 hooks）
+$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+```
+
+若仅安装 CLI，去掉 `--install-skills`（或 `$env:JUGG_INSTALL_SKILLS="1"`）即可，之后随时可运行 `jugg install-skills` 配置 AI Agent。`--channel`、`--version` 与镜像参数见 [安装](../onboarding/installation.md)。
+
+### 方式 B：在 Android Studio 中安装
 
 1. 在 Android Studio 中双击 `Shift` 打开 **Search Everywhere**。
 2. 输入并搜索 `Install Jugg CLI`。
 3. 在弹出的配置窗口中勾选需要的项：
    - **Install CLI to `$PATH`**：将 `jugg` 可执行脚本链接到系统 PATH（如 `~/.jugg/bin`）。
-   - **当前已安装的 Agent**：自动将 `jugg-android-dev-loop` skill 注入到 Claude Code / Antigravity 等 AI 编程助手。
+   - **当前已安装的 Agent**：自动将 `jugg-android-dev-loop` skill 注入到 Claude Code、Codex、Anti-gravity 等 AI 编程助手。
    - **Install agent hooks**：在 Agent 修改源码时自动提示调用增量验证。
 4. 点击 **Install** 完成环境注入。
 
@@ -122,7 +138,7 @@ jugg cache drop <snapshot-id>
 
 ## 4. 多工程与跨目录调用 (--project-dir)
 
-在目标 Android 工程根目录或任意子目录下执行时，CLI 会自动根据当前工作目录匹配已打开的工程。
+在目标 Android 工程根目录或任意子目录下执行时，CLI 会自动匹配 Android Studio 中已打开的工程；未打开 Android Studio 时则自动使用 Standalone Runtime 初始化该工程。
 
 若需要在其他路径下跨目录调用，可显式指定项目绝对路径：
 
@@ -147,7 +163,7 @@ jugg --if-compiling interrupt deploy
 
 ## 6. AI Agent 自动化集成建议
 
-若你在日常开发中搭配 AI 编码助手（如 Claude Code、Cursor、Antigravity 等）：
+若你在日常开发中搭配 AI 编码助手（如 Claude Code、Codex、Cursor、Anti-gravity 等）：
 
 1. **优先使用 compile 验证**：指导 Agent 在修改代码后先执行 `jugg --console=plain compile`，验证无语法与类型错误。
 2. **谨慎让 Agent 自动 deploy**：只有当明确要求进行设备端运行或 UI 验证时，再让 Agent 调用 `jugg deploy`。
@@ -157,8 +173,8 @@ jugg --if-compiling interrupt deploy
 
 | 异常现象 | 核心根因 | 解决步骤 |
 |---|---|---|
-| **`CLI 找不到项目`** | Android Studio 未打开对应工程，或未初始化 Jugg | 确认 IDE 中已打开目标项目并完成首次 Sync，或传 `--project-dir` |
-| **`连接端口失败`** | IDE 插件守护端口未就绪（默认范围 `12320-12329`） | 确认 Android Studio 仍在运行，且 Jugg 插件已正常启动 |
+| **`CLI 找不到项目`** | 未在 Android 工程目录内执行（或 IDE 内项目尚未完成 Sync） | 切换到目标 Android 工程目录执行，或显式传 `--project-dir` |
+| **`连接端口失败`** | Standalone Runtime 与 IDE 守护服务均不可达（默认范围 `12320-12329`） | 检查 Standalone 所需的 JDK 11+ / `JAVA_HOME`，或确认 Android Studio 与 Jugg 插件运行正常 |
 | **命令一直处于 Waiting 状态** | 存在卡住的后台构建任务 | 执行 `jugg status` 观察状态，必要时传 `--if-compiling interrupt` |
 | **Windows 提示 Python 找不到** | 系统 PATH 中缺少 Python 3.7+ 解释器 | 检查 `python3 --version`，确保已安装 Python 并加入系统环境变量 |
 

@@ -10,17 +10,33 @@ tags:
 
 # CLI
 
-The Jugg CLI provides a unified command-line interface to invoke Jugg's bypass incremental compilation and instant hot reload capabilities from your terminal, CI scripts, or AI Coding Agents. It communicates directly with the background daemon hosted in Android Studio, enabling second-level build and deployment workflows without switching to the IDE window.
+The Jugg CLI provides a unified command-line interface to invoke Jugg's bypass incremental compilation and instant hot reload capabilities from your terminal, CI scripts, or AI Coding Agents. When the project is open in Android Studio, the CLI communicates with the IDE daemon; when Android Studio is not open, it automatically starts and uses the standalone runtime so you can compile, deploy, test, and inspect UI without opening an IDE.
 
 ## 1. Install Jugg CLI and Agent Skills
 
-Installing directly through Android Studio's UI is recommended:
+### Option A: One-line standalone install (Recommended, no IDE required)
+
+Requires Python 3.7+ and JDK 11+:
+
+```bash
+# macOS / Linux (installs CLI + AI Agent skills and hooks)
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+```
+
+```powershell
+# Windows PowerShell (installs CLI + AI Agent skills and hooks)
+$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+```
+
+To install only the CLI, omit `--install-skills` (or `$env:JUGG_INSTALL_SKILLS="1"`), and run `jugg install-skills` later whenever you want to configure AI agents. See [Installation](../onboarding/installation.md) for `--channel`, `--version`, and mirror options.
+
+### Option B: Install from Android Studio
 
 1. Press `Shift` twice in Android Studio to open **Search Everywhere**.
 2. Type and select `Install Jugg CLI`.
 3. In the setup modal, check the components you need:
    - **Install CLI to `$PATH`**: Symlinks the executable `jugg` command into your system PATH (e.g., `~/.jugg/bin`).
-   - **Currently installed agents**: Automatically registers the `jugg-android-dev-loop` skill with AI assistants like Claude Code and Antigravity.
+   - **Currently installed agents**: Automatically registers the `jugg-android-dev-loop` skill with AI assistants like Claude Code, Codex, and Anti-gravity.
    - **Install agent hooks**: Prompts agents to run incremental verification whenever Android source files are modified.
 4. Click **Install** to complete the environment setup.
 
@@ -122,7 +138,7 @@ When you switch back to a branch with a saved snapshot and run `jugg compile` or
 
 ## 4. Multi-project and cross-directory calls (--project-dir)
 
-When run from the project root or any subfolder, the CLI automatically matches the active project in Android Studio.
+When run from the project root or any subfolder, the CLI automatically matches the active project in Android Studio, or initializes the standalone runtime for that project when Android Studio is not open.
 
 To execute from outside the project directory, specify the absolute path explicitly:
 
@@ -147,7 +163,7 @@ jugg --if-compiling interrupt deploy
 
 ## 6. AI Agent integration best practices
 
-When pairing with AI coding agents (such as Claude Code, Cursor, or Antigravity):
+When pairing with AI coding agents (such as Claude Code, Codex, Cursor, or Anti-gravity):
 
 1. **Default to compile checks**: Instruct the agent to run `jugg --console=plain compile` first to catch compiler and type errors.
 2. **Restrict automatic deployment**: Require explicit user intent before letting the agent call `jugg deploy` or device-level UI inspection.
@@ -157,8 +173,8 @@ When pairing with AI coding agents (such as Claude Code, Cursor, or Antigravity)
 
 | Symptom | Probable Cause | Recommended Resolution |
 |---|---|---|
-| **`CLI cannot find project`** | Android Studio hasn't opened the project or finished Jugg init | Confirm project is open in IDE with Sync complete, or pass `--project-dir` |
-| **`Port connection refused`** | Daemon port not listening (default scan range `12320–12329`) | Verify Android Studio is running and Jugg plugin is initialized |
+| **`CLI cannot find project`** | Command ran outside an Android project directory (or IDE project has not finished Sync) | Run from the Android project root/subfolder, or pass `--project-dir` |
+| **`Port connection refused`** | Neither the standalone runtime nor the IDE daemon is reachable (default scan range `12320–12329`) | Check JDK 11+ / `JAVA_HOME` for standalone startup, or verify Android Studio and the Jugg plugin are running |
 | **Command hangs in waiting state** | A previous background build task is stalled | Run `jugg status` to inspect state; use `--if-compiling interrupt` if needed |
 | **Windows: Python not found** | Python 3.7+ is not present in system PATH | Verify `python3 --version` and ensure Python is added to environment PATH |
 
