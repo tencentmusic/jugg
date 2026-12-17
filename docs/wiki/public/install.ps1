@@ -378,30 +378,33 @@ with zipfile.ZipFile(plugin_zip_path, "r") as outer:
     }
 
     $juggBin = Join-Path $env:USERPROFILE ".jugg\bin"
+    $juggCmd = Join-Path $juggBin "jugg.cmd"
+    if (-not (Test-Path $juggCmd)) {
+        throw "jugg-cli: installation finished without creating $juggCmd."
+    }
+
     $normalizedJuggBin = $juggBin.TrimEnd('\')
-    if (Test-Path (Join-Path $juggBin "jugg.cmd")) {
-        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-        $entries = if ($userPath) { @($userPath.Split(';') | Where-Object { $_ -ne "" }) } else { @() }
-        if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $normalizedJuggBin })) {
-            $trimmedUserPath = if ($userPath) { $userPath.TrimEnd(';') } else { "" }
-            $newPath = if ($trimmedUserPath) { "$trimmedUserPath;$juggBin" } else { $juggBin }
-            [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
-            Write-Host "Added $juggBin to your User PATH. Restart your terminal to use 'jugg'."
-        }
-        $currentEntries = if ($env:Path) { @($env:Path.Split(';') | Where-Object { $_ -ne "" }) } else { @() }
-        if (-not ($currentEntries | Where-Object { $_.TrimEnd('\') -ieq $normalizedJuggBin })) {
-            $env:Path = if ($env:Path) { "$juggBin;$env:Path" } else { $juggBin }
-        }
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $entries = if ($userPath) { @($userPath.Split(';') | Where-Object { $_ -ne "" }) } else { @() }
+    if (-not ($entries | Where-Object { $_.TrimEnd('\') -ieq $normalizedJuggBin })) {
+        $trimmedUserPath = if ($userPath) { $userPath.TrimEnd(';') } else { "" }
+        $newPath = if ($trimmedUserPath) { "$trimmedUserPath;$juggBin" } else { $juggBin }
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        Write-Host "Added $juggBin to your User PATH. Restart your terminal to use 'jugg'."
+    }
+    $currentEntries = if ($env:Path) { @($env:Path.Split(';') | Where-Object { $_ -ne "" }) } else { @() }
+    if (-not ($currentEntries | Where-Object { $_.TrimEnd('\') -ieq $normalizedJuggBin })) {
+        $env:Path = if ($env:Path) { "$juggBin;$env:Path" } else { $juggBin }
     }
 
     Write-Host "Jugg CLI $resolvedVersion installed successfully."
-    if ($env:JUGG_INSTALL_SKILLS -eq "1" -and (Test-Path (Join-Path $juggBin "jugg.cmd"))) {
+    if ($env:JUGG_INSTALL_SKILLS -eq "1") {
         Write-Host "Installing Jugg skills and agent hooks..."
         $skillArgs = @()
         if ($env:JUGG_INSTALL_SKILLS_ARGS) {
             $skillArgs = @($env:JUGG_INSTALL_SKILLS_ARGS -split '\s+' | Where-Object { $_ -ne "" })
         }
-        & (Join-Path $juggBin "jugg.cmd") install-skills @skillArgs
+        & $juggCmd install-skills @skillArgs
         if ($LASTEXITCODE -ne 0) {
             throw "jugg install-skills exited with code $LASTEXITCODE."
         }

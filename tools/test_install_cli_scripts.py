@@ -64,6 +64,7 @@ def build_fake_plugin_zip(version: str) -> bytes:
         'test -f "$DIR/bootstrap/' + bootstrap_name + '"\n'
         'mkdir -p "$HOME/.jugg/bin"\n'
         'printf "%s\\n" "$*" > "$HOME/.jugg/install_sh_args.txt"\n'
+        'printf "%s\\n" "${JAVA_TOOL_OPTIONS:-}" > "$HOME/.jugg/java_tool_options.txt"\n'
         'cat <<\'EOF\' > "$HOME/.jugg/bin/jugg"\n'
         "#!/bin/sh\n"
         'if [ "${1:-}" = "install-skills" ]; then\n'
@@ -238,6 +239,10 @@ class InstallCliScriptsTest(unittest.TestCase):
 
         symlink_path = self.fake_home / ".local" / "bin" / "jugg"
         self.assertTrue(symlink_path.is_symlink())
+        self.assertIn(
+            f"-Duser.home={self.fake_home}",
+            (self.fake_home / ".jugg" / "java_tool_options.txt").read_text(encoding="utf-8"),
+        )
         self.assertEqual(
             (self.fake_home / ".jugg" / "install_skills_args.txt").read_text(encoding="utf-8").strip(),
             "--agents claude,codex --no-hooks",
@@ -370,6 +375,33 @@ class InstallCliScriptsTest(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("required SHA-256 checksum", proc.stderr)
             self.assertFalse((self.fake_home / ".jugg" / "bin" / "jugg").exists())
+
+    def test_missing_jugg_binary_after_bundle_install_fails(self) -> None:
+        inner_buf = io.BytesIO()
+        manifest = {
+            "schemaVersion": 1,
+            "targetVersion": "4.0.7-release",
+            "jarFileNames": [],
+            "jarSha256": {},
+            "bootstrapFileNames": [],
+            "bootstrapSha256": {},
+        }
+        with zipfile.ZipFile(inner_buf, "w", compression=zipfile.ZIP_DEFLATED) as inner:
+            inner.writestr("standalone_bundle_manifest.json", json.dumps(manifest))
+            inner.writestr("install.sh", "#!/bin/sh\nexit 0\n")
+        outer_buf = io.BytesIO()
+        with zipfile.ZipFile(outer_buf, "w", compression=zipfile.ZIP_DEFLATED) as outer:
+            outer.writestr("jugg/standalone/jugg-standalone-4.0.7-release.zip", inner_buf.getvalue())
+        assets = {
+            "/tencentmusic/jugg/releases/download/4.0.7/jugg-4.0.7-release.zip": outer_buf.getvalue(),
+        }
+        with _MockGitHubServer(latest_tag="4.0.7", assets=assets) as server:
+            proc = self._run_install_sh(
+                ["--install-skills"],
+                {"JUGG_GITHUB_BASE": server.base_url},
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("without creating executable", proc.stderr)
 
     def test_powershell_script_has_matching_channel_and_verification_contract(self) -> None:
         self.assertTrue(INSTALL_PS1.is_file(), f"Missing {INSTALL_PS1}")

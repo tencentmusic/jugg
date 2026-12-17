@@ -481,33 +481,41 @@ PYEOF
   chmod +x "$BUNDLE_DIR/install.sh"
 
   echo "Installing Jugg CLI ${RESOLVED_VERSION}..."
-  if [ -n "$MANAGED_BY_ARG" ]; then
-    sh "$BUNDLE_DIR/install.sh" "$MANAGED_BY_ARG"
-  elif [ "$INSTALL_SKILLS" = "1" ]; then
-    sh "$BUNDLE_DIR/install.sh"
+  if [ -n "${HOME:-}" ]; then
+    INSTALL_JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:+${JAVA_TOOL_OPTIONS} }-Duser.home=${HOME}"
   else
-    sh "$BUNDLE_DIR/install.sh" "$@"
+    INSTALL_JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-}"
+  fi
+  if [ -n "$MANAGED_BY_ARG" ]; then
+    JAVA_TOOL_OPTIONS="$INSTALL_JAVA_TOOL_OPTIONS" sh "$BUNDLE_DIR/install.sh" "$MANAGED_BY_ARG"
+  elif [ "$INSTALL_SKILLS" = "1" ]; then
+    JAVA_TOOL_OPTIONS="$INSTALL_JAVA_TOOL_OPTIONS" sh "$BUNDLE_DIR/install.sh"
+  else
+    JAVA_TOOL_OPTIONS="$INSTALL_JAVA_TOOL_OPTIONS" sh "$BUNDLE_DIR/install.sh" "$@"
   fi
 
   JUGG_BIN="$HOME/.jugg/bin/jugg"
-  if [ -x "$JUGG_BIN" ]; then
-    mkdir -p "$HOME/.local/bin"
-    if [ -d "$HOME/.local/bin/jugg" ] && [ ! -L "$HOME/.local/bin/jugg" ]; then
-      rm -rf "$HOME/.local/bin/jugg"
-    fi
-    ln -sf "$JUGG_BIN" "$HOME/.local/bin/jugg"
-    echo "Linked $HOME/.local/bin/jugg -> $JUGG_BIN"
-    case ":${PATH:-}:" in
-      *":$HOME/.local/bin:"*) ;;
-      *)
-        echo "Add ~/.local/bin to your PATH to run 'jugg' directly:"
-        echo '  export PATH="$HOME/.local/bin:$PATH"'
-        ;;
-    esac
+  if [ ! -x "$JUGG_BIN" ]; then
+    echo "jugg-cli: installation finished without creating executable $JUGG_BIN." >&2
+    exit 1
   fi
 
+  mkdir -p "$HOME/.local/bin"
+  if [ -d "$HOME/.local/bin/jugg" ] && [ ! -L "$HOME/.local/bin/jugg" ]; then
+    rm -rf "$HOME/.local/bin/jugg"
+  fi
+  ln -sf "$JUGG_BIN" "$HOME/.local/bin/jugg"
+  echo "Linked $HOME/.local/bin/jugg -> $JUGG_BIN"
+  case ":${PATH:-}:" in
+    *":$HOME/.local/bin:"*) ;;
+    *)
+      echo "Add ~/.local/bin to your PATH to run 'jugg' directly:"
+      echo '  export PATH="$HOME/.local/bin:$PATH"'
+      ;;
+  esac
+
   echo "Jugg CLI ${RESOLVED_VERSION} installed successfully."
-  if [ "$INSTALL_SKILLS" = "1" ] && [ -x "$JUGG_BIN" ]; then
+  if [ "$INSTALL_SKILLS" = "1" ]; then
     echo "Installing Jugg skills and agent hooks..."
     "$JUGG_BIN" install-skills "$@"
   else
