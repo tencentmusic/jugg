@@ -1,13 +1,16 @@
 <script setup>
-import { useData } from 'vitepress'
+import { inBrowser, useData } from 'vitepress'
 import { onMounted, ref } from 'vue'
 import { resolveRedirect } from '../../scripts/redirect-rules.mjs'
 
 const GA_ID = 'G-GNEQK6VECM'
 
 const { site } = useData()
-const redirecting = ref(false)
-const targetUrl = ref('')
+const initialTarget = inBrowser
+  ? resolveRedirect(window.location.pathname, site.value.base, { stripTrailingSlash: true })
+  : null
+const redirecting = ref(Boolean(initialTarget))
+const targetUrl = ref(initialTarget || '')
 
 onMounted(() => {
   const currentPath = window.location.pathname

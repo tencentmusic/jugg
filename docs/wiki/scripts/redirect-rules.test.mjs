@@ -3,7 +3,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { STATIC_REDIRECTS, resolveRedirect } from './redirect-rules.mjs'
+import vm from 'node:vm'
+import {
+  STATIC_REDIRECTS,
+  buildInlineNotFoundRedirectScript,
+  resolveRedirect
+} from './redirect-rules.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const wikiRoot = path.resolve(__dirname, '..')
@@ -58,4 +63,52 @@ test('strips trailing slash only in 404 context so valid directory pages never l
   assert.equal(resolveRedirect('/jugg/does-not-exist/', '/jugg/', { stripTrailingSlash: true }), '/jugg/does-not-exist')
   assert.equal(resolveRedirect('/jugg/does-not-exist', '/jugg/', { stripTrailingSlash: true }), null)
   assert.equal(resolveRedirect('/jugg/', '/jugg/', { stripTrailingSlash: true }), null)
+})
+
+test('inline 404 head script redirects dynamic patterns before body paint and leaves real 404 visible', () => {
+  const script = buildInlineNotFoundRedirectScript('/jugg/')
+
+  function runAt(pathname, search = '', hash = '') {
+    let replacedWith = null
+    const docStyle = { visibility: '' }
+    const sandbox = {
+      location: {
+        pathname,
+        search,
+        hash,
+        replace(url) {
+          replacedWith = url
+        }
+      },
+      document: { documentElement: { style: docStyle } },
+      setTimeout() {}
+    }
+    vm.runInNewContext(script, sandbox)
+    return { replacedWith, visibility: docStyle.visibility }
+  }
+
+  assert.deepEqual(runAt('/jugg/guide/run/', '?a=1', '#top'), {
+    replacedWith: '/jugg/guide/run?a=1#top',
+    visibility: 'hidden'
+  })
+  assert.deepEqual(runAt('/jugg/guide/run.md'), {
+    replacedWith: '/jugg/guide/run',
+    visibility: 'hidden'
+  })
+  assert.deepEqual(runAt('/jugg/guide/index.md'), {
+    replacedWith: '/jugg/guide/',
+    visibility: 'hidden'
+  })
+  assert.deepEqual(runAt('/jugg/en/guide/run'), {
+    replacedWith: '/jugg/guide/run',
+    visibility: 'hidden'
+  })
+  assert.deepEqual(runAt('/jugg/does-not-exist'), {
+    replacedWith: null,
+    visibility: ''
+  })
+  assert.deepEqual(runAt('/jugg/'), {
+    replacedWith: null,
+    visibility: ''
+  })
 })

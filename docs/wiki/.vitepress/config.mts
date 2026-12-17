@@ -1,4 +1,5 @@
 import { defineConfig, type HeadConfig } from 'vitepress'
+import { buildInlineNotFoundRedirectScript } from '../scripts/redirect-rules.mjs'
 
 const GA_ID = 'G-GNEQK6VECM'
 const isWikiDev = process.env.JUGG_WIKI_DEV === 'true' || process.argv.includes('dev')
@@ -684,7 +685,7 @@ if (document.title !== '404 | Jugg Wiki') {
   },
   transformHead({ pageData }) {
     if (pageData.isNotFound) {
-      return []
+      return [['script', {}, buildInlineNotFoundRedirectScript(wikiBase)]]
     }
     const head: HeadConfig[] = []
     const siteUrl = 'https://tencentmusic.github.io/jugg'
