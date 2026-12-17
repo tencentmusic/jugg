@@ -30,6 +30,20 @@ class JuggPluginActionRegistrationTest {
     }
 
     @Test
+    fun pluginXml_shouldRegisterInstallSkillAction() {
+        val action = pluginAction("jugg.InstallSkillAction")
+
+        assertNotNull(action)
+        assertEquals("com.sickworm.intellij.jugg.ide.ui.InstallSkillAction", action.getAttribute("class"))
+        assertEquals("Install Jugg CLI", action.getAttribute("text"))
+        assertEquals(
+            "Install Jugg CLI and skills for AI clients (Codex / Claude Code / Gemini)",
+            action.getAttribute("description"),
+        )
+        Class.forName(action.getAttribute("class"))
+    }
+
+    @Test
     fun pluginXml_shouldRegisterJuggControlPanel() {
         val toolWindow = pluginExtension("toolWindow", "id", "Jugg Running Panel")
         assertEquals("com.sickworm.intellij.jugg.ide.ui.JuggToolWindowFactory", toolWindow.getAttribute("factoryClass"))

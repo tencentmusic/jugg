@@ -107,8 +107,8 @@
 
         <action id="jugg.InstallSkillAction"
                 class="com.sickworm.intellij.jugg.ide.ui.InstallSkillAction"
-                text="Install Jugg skills"
-                description="Install Jugg skills for AI clients (Codex / Claude Code / Gemini)"
+                text="Install Jugg CLI"
+                description="Install Jugg CLI and skills for AI clients (Codex / Claude Code / Gemini)"
         >
         </action>
 

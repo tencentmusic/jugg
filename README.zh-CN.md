@@ -97,7 +97,7 @@ Jugg 提供 `jugg-android-dev-loop` Agent Skill 和 `jugg` CLI，让 AI 编码�
 安装器目前支持 Codex、Claude Code、Gemini（配置目录存在时包含 Anti-gravity）、CodeBuddy 和 Cursor：
 
 1. 在 Android Studio 中打开 Android 工程并完成 Jugg 初始化。
-2. 打开 Search Everywhere，执行 `Install Jugg Skills`；也可以选择 **Jugg 面板 -> More Options -> Tools -> Install Jugg Skills**。
+2. 打开 Search Everywhere，执行 `Install Jugg CLI`；也可以选择 **Jugg 面板 -> More Options -> Tools -> Install Jugg CLI**。
 3. 选择需要安装的 Agent Skills、CLI 和可选 hooks。
 
 常用命令：

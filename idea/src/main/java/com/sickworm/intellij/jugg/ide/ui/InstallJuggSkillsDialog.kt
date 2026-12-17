@@ -57,7 +57,7 @@ class InstallJuggSkillsDialog(
     private val panel = JPanel(GridBagLayout())
 
     init {
-        title = "Install Jugg skills"
+        title = "Install Jugg CLI"
 
         val constraints = GridBagConstraints().apply {
             gridx = 0
@@ -252,7 +252,7 @@ class InstallJuggSkillsDialog(
             if (options.isEmpty) {
                 return
             }
-            taskRunnerManager.runTaskSafe("Install Jugg skills", {
+            taskRunnerManager.runTaskSafe("Install Jugg CLI", {
                 try {
                     val shouldInstallCli = options.requiresCli
                     val runtimeSummary = installRuntimeComponents(options, logger)
@@ -287,7 +287,7 @@ class InstallJuggSkillsDialog(
                         }
                     }
                 } catch (error: Throwable) {
-                    logger.warn("[Install Jugg Skills] failed", error)
+                    logger.warn("[Install Jugg CLI] failed", error)
                     ApplicationManager.getApplication().invokeLater {
                         val message = error.message?.takeIf(String::isNotBlank) ?: error.javaClass.simpleName
                         Messages.showErrorDialog(project, message, "Install Failed")
