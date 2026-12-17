@@ -309,6 +309,9 @@ class JuggClient:
     def version(self, **kwargs: Any) -> CliResult:
         return self.run("version", **kwargs)
 
+    def cache(self, *args: str, **kwargs: Any) -> CliResult:
+        return self.run("cache", *args, **kwargs)
+
     def status(
         self,
         refresh_changes: Optional[bool] = None,

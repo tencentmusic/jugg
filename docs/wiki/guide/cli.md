@@ -103,6 +103,23 @@ jugg settings set maxCompileSourceModules 30
 
 Review the returned prompt before retrying a guarded edit with `--confirm true`. No project or device is required. See [Global settings](../reference/cli-commands.md#global-settings).
 
+### Recipe F: Reuse baselines across Git worktrees and branches (`jugg cache`)
+
+```bash
+# Copy an existing compilation baseline from another local checkout/worktree
+jugg cache copy --from /path/to/main-worktree
+
+# Save the current branch baseline before switching branches
+jugg cache save
+jugg cache save --name release-base
+
+# Inspect saved snapshots and remove unwanted entries
+jugg cache list
+jugg cache drop <snapshot-id>
+```
+
+When you switch back to a branch with a saved snapshot and run `jugg compile` or `jugg deploy`, Jugg automatically tries once to restore the matching snapshot before falling back to Gradle. Named snapshots (`--name`) are protected from automatic eviction; adjust quotas with `jugg settings set maxCacheSnapshotsPerProject <N>` and `jugg settings set maxCacheSnapshotSizeGiB <GiB>`. See [Compilation cache reuse and snapshots](../reference/cli-commands.md#compilation-cache-reuse-and-snapshots).
+
 ## 4. Multi-project and cross-directory calls (--project-dir)
 
 When run from the project root or any subfolder, the CLI automatically matches the active project in Android Studio.

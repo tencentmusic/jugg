@@ -17,10 +17,13 @@ class JuggPathManager(
     val constRefSharedDbFile: File = File(constRefDir, "const_ref_shared.db")
     val repoFingerprintDbFile: File = File(constRefDir, "repo_fingerprint.db")
     val libraryTestBuildRecordDir: File = File(globalJuggRootDir, "library_test_build_records")
+    val cacheSnapshotsDir: File = File(globalJuggRootDir, "cache-snapshots")
 
     val compileRootDir = File(juggRootDir, "build")
     val stagingDir = File(compileRootDir, "staging")
     val databaseDir = File(juggRootDir, "database")
+    val cacheImportTempDir = File(juggRootDir, ".cache_import_tmp")
+    val cacheImportTransactionFile = File(juggRootDir, ".cache_import_tx.json")
     val logDir = File(globalJuggRootDir, "log/${projectDir.name}_${projectPathHash(projectDir)}")
     val investigationDir = File(globalJuggRootDir, "investigations/${projectDir.name}_${projectPathHash(projectDir)}")
     val legacyLogDir = File(juggRootDir, "log")

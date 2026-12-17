@@ -61,6 +61,9 @@ object JuggGlobalPathManager {
     /** Shared global-resource lock for the active Jugg root. */
     val globalLockFile: File = File(rootDir, "locks/global.lock")
 
+    /** Managed compilation cache snapshots stored outside project source and build trees. */
+    val cacheSnapshotsDir: File = File(rootDir, "cache-snapshots")
+
     private fun readConfiguredRootDir(userHome: File): File {
         return try {
             val text = Files.newBufferedReader(File(userHome, ".juggdir").toPath()).use { it.readText() }.trim()

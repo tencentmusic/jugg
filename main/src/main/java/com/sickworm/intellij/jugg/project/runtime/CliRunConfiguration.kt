@@ -91,7 +91,7 @@ object CliRunConfigurationGenerator {
     ): CliRunConfiguration {
         val variant = module.buildVariant.ifBlank { ModuleInfo.DEFAULT_BUILD_VARIANT }
         val outputPrefix = runCatching {
-            module.buildPathInfo.buildDir.relativeTo(module.projectRootDir).invariantSeparatorsPath.trimEnd('/') + "/"
+            module.buildPathInfo.buildDir.relativeTo(module.buildPathInfo.projectRootDir).invariantSeparatorsPath.trimEnd('/') + "/"
         }.getOrElse {
             module.moduleStdPath.takeIf { path -> path.isNotEmpty() }?.plus("/build/") ?: "build/"
         }

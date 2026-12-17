@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.cmdline.standalone
 
 import com.sickworm.intellij.jugg.ai.mcp.McpToolRegistry
+import com.sickworm.intellij.jugg.project.runtime.ILiveCacheSourceHost
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import java.io.File
 
@@ -9,11 +10,12 @@ class StandaloneJuggRuntimeAssembler(
     private val runtimeInfo: RuntimeInfo,
     private val activity: StandaloneDaemonActivity,
     private val toolRegistry: McpToolRegistry,
+    private val findLiveSourceHost: (File) -> ILiveCacheSourceHost? = { null },
 ) {
     fun create(projectDir: File): StandaloneProjectRuntime {
         val resources = StandaloneProjectResources()
         return try {
-            StandaloneProjectRuntime(projectDir, runtimeInfo, activity, toolRegistry, resources)
+            StandaloneProjectRuntime(projectDir, runtimeInfo, activity, toolRegistry, resources, findLiveSourceHost)
         } catch (error: Throwable) {
             resources.cleanup().forEach(error::addSuppressed)
             throw error

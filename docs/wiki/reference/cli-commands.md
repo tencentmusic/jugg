@@ -38,6 +38,7 @@ Camel-case global options such as `--projectDir` and `--ifCompiling` are normali
 |---|---|
 | `settings` | Lists, reads, sets, or resets global settings. |
 | `run-config` | Lists, inspects, selects, creates, updates, or deletes project run configurations (including remote compile). |
+| `cache` | Copies a compilation baseline from another local checkout, or saves, restores, lists, and drops bounded cache snapshots. |
 | `version` | Displays the CLI version and plugin version. |
 | `compile` | Runs Jugg compilation without deployment. |
 | `deploy` | Compiles and deploys. |
@@ -93,6 +94,23 @@ jugg run-config delete "app remote"
 `jugg run-config` defaults to `list`. It manages project-level run configurations (build command, output APK pattern, androidTest toggle, custom APK install/sign scripts, and remote compilation settings) on both Android Studio and standalone runtimes. Use `jugg run-config fields` to inspect exact camelCase keys, types, defaults, and sensitive markers. No `--confirm true` is required; `--serial` and `--if-compiling` are rejected. Mutations are rejected while compilation is running. `delete` refuses to remove the last remaining configuration and switches current to the first remaining configuration when deleting the active one.
 
 To keep SSH credentials out of shell history and agent transcripts, the CLI rejects plaintext `remoteSshPassword` in `set <key> <value>`, `--set`, and `--json`. Leave `remoteSshPassword` empty to use `~/.ssh` keys, pass a key path via `--ssh-key <path>`, or provide a password locally via `--password-env <ENV_VAR>`, `--password-stdin`, `--password-prompt` (TTY only), or `--file <local-json>` (which also accepts Android Studio's `Copy config` JSON format). Output redacts `remoteSshPassword` and `environmentVariables` to `<redacted>` and rejects writing `<redacted>` back.
+
+## Compilation cache reuse and snapshots
+
+```bash
+jugg cache copy --from <source-project-dir>
+jugg cache save [--name <name>]
+jugg cache restore [--name <name>]
+jugg cache list [--all]
+jugg cache drop <id>
+```
+
+- `copy --from <path>` copies an existing full-build baseline from another local checkout or Git worktree into the current project's private Jugg cache (`build/jugg/`) without modifying the target's Gradle `build/` directory, overwriting an already-ready baseline, or copying SSH/install/signing credentials.
+- `save` and `restore` manage bounded per-project snapshots stored under `<globalRoot>/cache-snapshots/`. Omitting `--name` uses the current Git branch slot (detached `HEAD` requires `--name`). Named snapshots are protected from automatic eviction.
+- Both `copy` and `save` capture the current incremental outputs. If the source runtime stopped before deployment, Jugg may lack the complete list of compiled files and reject the export with `sourceInvalid`. Finish the intended deployment or rebuild the source baseline before retrying. Gradle commands containing suspected credentials also block export.
+- `list` shows snapshots for the current project (`--all` includes all projects and removed directories); `drop <id>` removes a snapshot by the exact immutable ID reported by `list`.
+- `--serial` and `--if-compiling` are rejected for `cache`.
+- `maxCacheSnapshotsPerProject` defaults to `3` snapshots per project. `maxCacheSnapshotSizeGiB` defaults to `10` GiB of logical file sizes across all projects. Both accept positive integers. Lowering a limit keeps existing snapshots. When a new snapshot needs room, Jugg evicts the least recently used unprotected snapshots in that project first. If that is insufficient, the save fails with `quotaExceeded`.
 
 ## Multiple-device behavior
 

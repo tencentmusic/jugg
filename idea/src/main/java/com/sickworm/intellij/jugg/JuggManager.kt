@@ -82,9 +82,15 @@ import com.sickworm.intellij.jugg.project.dependency.create
 import com.sickworm.intellij.jugg.project.info.ProjectInfoReader
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
+import com.sickworm.intellij.jugg.project.runtime.CompileCacheCopier
+import com.sickworm.intellij.jugg.project.runtime.CompileCacheSnapshotStore
+import com.sickworm.intellij.jugg.project.runtime.ICompileCacheHostBridge
+import com.sickworm.intellij.jugg.project.runtime.ILiveCacheSourceHost
 import com.sickworm.intellij.jugg.project.runtime.IdeaCliRunConfigurationManager
 import com.sickworm.intellij.jugg.project.runtime.IdeaRunConfigManager
+import com.sickworm.intellij.jugg.project.runtime.LiveCacheSourceState
 import com.sickworm.intellij.jugg.project.runtime.ProjectCustomConfigManager
+import com.sickworm.intellij.jugg.project.runtime.ProjectDirNormalizer
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
 import com.sickworm.intellij.jugg.project.runtime.migrateLegacyJuggSettings
@@ -204,8 +210,45 @@ class JuggManager @TestOnly constructor(
         cliRunConfigurationStore,
         logger.getInstance("IdeaRunConfigManager"),
     )
+    private val cacheHostBridge = object : ICompileCacheHostBridge {
+        override val pathManager: JuggPathManager get() = this@JuggManager.pathManager
+        override val deployHistoryManager: IDeployHistoryManager get() = this@JuggManager.deployHistoryManager
+        override val deployFileManager: DeployFileManager get() = this@JuggManager.deployFileManager
+        override fun isCompiling(): Boolean = juggConfigurationRunner.isCompiling
+
+        override fun <T : Any> tryWithProjectWriteLocked(
+            command: String,
+            claimRuntimeOwner: Boolean,
+            action: () -> T,
+        ): T? = taskRunnerManager.tryRunProjectWriteLocked(command, claimRuntimeOwner) {
+            if (claimRuntimeOwner) {
+                recoverAfterRuntimeOwnerChange()
+            }
+            action()
+        }
+
+        override fun reloadAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean {
+            return reloadFromDiskAfterCacheImport(forcedRecompileRelativePaths)
+        }
+
+        override fun clearRuntimeStateAfterCacheRollback() {
+            clearStateAfterCacheRollback()
+        }
+
+        override fun findLiveSourceHost(canonicalSourceProjectDir: File): ILiveCacheSourceHost? {
+            val normalized = ProjectDirNormalizer.normalizeProjectDir(canonicalSourceProjectDir.path)
+            val manager = JuggInitializer.getManager(normalized) as? JuggManager ?: return null
+            return manager.liveCacheSourceHost()
+        }
+    }
+    private val cacheSnapshotStore = CompileCacheSnapshotStore(
+        host = cacheHostBridge,
+        logger = logger.getInstance("CompileCacheSnapshotStore"),
+    ).also { store ->
+        juggCompilerHelper.cacheSnapshotStore = store
+    }
     private val mcpInvoker: McpToolInvoker = McpToolInvoker(pathManager.projectDir.absolutePath,
-        IdeaMcpRuntime(logger.getInstance("McpRuntime"), pathManager.projectDir.absolutePath, deployTargetManager, deployStateManager, forceGradleCompileHelper, juggConfigurationRunner, deployFileManager, juggCompilerHelper, gitFileChangesDetector, taskRunnerManager, ::recoverAfterRuntimeOwnerChange, ideaRunConfigManager),
+        IdeaMcpRuntime(logger.getInstance("McpRuntime"), pathManager.projectDir.absolutePath, deployTargetManager, deployStateManager, forceGradleCompileHelper, juggConfigurationRunner, deployFileManager, juggCompilerHelper, gitFileChangesDetector, taskRunnerManager, ::recoverAfterRuntimeOwnerChange, ideaRunConfigManager, cacheSnapshotStore),
         eventModel = controlPanelController.model,
     )
     private val copyGeneratedSourceHelper = CopyGeneratedSourceHelper(taskRunnerManager, logger)
@@ -260,6 +303,7 @@ class JuggManager @TestOnly constructor(
         AsDeployerCompat.init(logger)
         IAsDeployerCompat.updateMinApi(JuggSettings.finalIsEnableCompatibleDeploymentMode)
         ProjectInfoReader(project, logger).printInfo()
+        CompileCacheCopier.recoverInterruptedTransaction(pathManager, logger)
         deployHistoryManager.checkProjectDirChanged()
         clearLegacySystemJuggDir()
         logger.info("Start jugg finished.")
@@ -432,6 +476,9 @@ class JuggManager @TestOnly constructor(
         // step 2: recover deploy files
         logger.debug("Start recover deploy history...")
         deployTargetManager.setApks(deployContextRecoverInfo.compileContextInfo.apkInfos)
+        deployFileManager.setForcedRecompilePaths(
+            deployHistoryManager.getForcedRecompilePaths().map { File(pathManager.projectDir, it) }
+        )
         // step 3: recover changed files
         handleFileChangeResult(fileChangeManager.processFileChanges(deployContextRecoverInfo.changedFiles, emptyList(), FileChangeSource.RECOVER))
 
@@ -439,10 +486,57 @@ class JuggManager @TestOnly constructor(
         return true
     }
 
+    internal fun liveCacheSourceHost(): ILiveCacheSourceHost = object : ILiveCacheSourceHost {
+        override val pathManager: JuggPathManager get() = this@JuggManager.pathManager
+        override fun isCompiling(): Boolean = juggConfigurationRunner.isCompiling
+        override fun <T : Any> tryWithReadSnapshotLocked(
+            command: String,
+            action: (LiveCacheSourceState) -> T,
+        ): T? = taskRunnerManager.tryRunProjectWriteLocked(command, claimRuntimeOwner = false) {
+            action(
+                LiveCacheSourceState(
+                    pathManager = this@JuggManager.pathManager,
+                    ownsPendingCompileLog = deployHistoryManager.ownsPendingCompileLog,
+                    compiledSinceLastDeployPaths = deployFileManager.getCompiledSinceLastDeployPaths(),
+                    forcedRecompileRelativePaths = deployHistoryManager.getForcedRecompilePaths(),
+                    hasPendingStagingOutputs = deployFileManager.getStagingFiles().isNotEmpty(),
+                )
+            )
+        }
+    }
+
+    private fun reloadFromDiskAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean {
+        gitFileChangesDetector.cancelPendingRefresh()
+        juggRunningTaskStatusManager.isProjectSwitchedThisRun = true
+        juggRunningTaskStatusManager.resetHasRun()
+        deploymentService.invalidateMemoryCache()
+        deployHistoryManager.invalidateCache()
+        deployStateManager.isBuildFileChanged = false
+        deployStateManager.whatBuildFileChanged = ""
+        val recovered = recoverDeployContextFromDisk(reloadProjectModel = true)
+        if (recovered && forcedRecompileRelativePaths.isNotEmpty()) {
+            val forcedFiles = forcedRecompileRelativePaths.map { File(pathManager.projectDir, it) }
+            deployFileManager.setForcedRecompilePaths(forcedFiles)
+        }
+        return recovered
+    }
+
+    private fun clearStateAfterCacheRollback() {
+        juggCompilerHelper.juggCompiler = null
+        deployTargetManager.setApks(emptyList())
+        deployFileManager.init(emptyList(), emptyList(), null)
+        juggRunningTaskStatusManager.resetHasRun()
+        deploymentService.invalidateMemoryCache()
+        deployHistoryManager.invalidateCache()
+    }
+
     private fun recoverAfterRuntimeOwnerChange(): Boolean {
         val change = taskRunnerManager.consumeRuntimeOwnerChange()
+        val interrupted = pathManager.cacheImportTransactionFile.isFile
+        if (interrupted) CompileCacheCopier.recoverInterruptedTransaction(pathManager, logger)
+        if (interrupted || change != null) deployHistoryManager.invalidateCache()
         val settingsChanged = JuggSettingsProjectEffects(pathManager, deployHistoryManager).apply()
-        if (change == null && !settingsChanged) return false
+        if (!interrupted && change == null && !settingsChanged) return false
         if (change != null) {
             logger.info("Recovering project state after runtime ownership changed: ${change.previousOwner.runtimeType} -> " +
                     change.currentOwner.runtimeType)

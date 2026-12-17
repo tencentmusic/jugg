@@ -12,6 +12,8 @@ import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
+import com.sickworm.intellij.jugg.project.runtime.ICompileCacheManager
+import com.sickworm.intellij.jugg.project.runtime.ILiveCacheSourceHost
 import com.sickworm.intellij.jugg.project.runtime.IRunConfigManager
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import com.sickworm.intellij.jugg.project.runtime.RuntimeOwnerChangeEvent
@@ -24,9 +26,12 @@ class StandaloneProjectRuntime internal constructor(
     activity: StandaloneDaemonActivity,
     toolRegistry: McpToolRegistry,
     resources: StandaloneProjectResources,
+    findLiveSourceHost: (File) -> ILiveCacheSourceHost? = { null },
 ) : IMcpRuntime, AutoCloseable {
-    private val services = StandaloneProjectServices(projectDirectory.canonicalFile, runtimeInfo, activity, resources)
-    private val configurationRunner = StandaloneConfigurationRunner(services, activity)
+    private val services = StandaloneProjectServices(projectDirectory.canonicalFile, runtimeInfo, activity, resources, findLiveSourceHost)
+    private val configurationRunner = StandaloneConfigurationRunner(services, activity).also { runner ->
+        services.isCompilingProvider = { runner.isCompiling }
+    }
     private val gradleCompileHelper = StandaloneForceGradleCompileHelper(
         configurationRunner,
         services.configurationStore,
@@ -44,7 +49,10 @@ class StandaloneProjectRuntime internal constructor(
     override val juggConfigurationRunner: IJuggConfigurationRunner = configurationRunner
     override val incrementalCompileFallbackChecker: IIncrementalCompileFallbackChecker = services.compilerHelper
     override val runConfigManager: IRunConfigManager = StandaloneRunConfigManager(services) { configurationRunner.isCompiling }
+    override val cacheManager: ICompileCacheManager = services.cacheSnapshotStore
     val ownerChange: RuntimeOwnerChangeEvent? = services.ownerChange
+
+    internal fun liveCacheSourceHost(): ILiveCacheSourceHost = services.liveCacheSourceHost()
 
     fun invokeMcp(request: McpJsonRpcRequest): McpJsonRpcResponse = invoker.invokeMcp(request)
 

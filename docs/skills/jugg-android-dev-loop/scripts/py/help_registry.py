@@ -126,6 +126,7 @@ COMMAND_HELP: dict[str, CommandHelp] = {
                 "wait|interrupt",
             ),
         ),
+        ("jugg compile",),
     ),
     "deploy": CommandHelp(
         "deploy",
@@ -366,6 +367,41 @@ COMMAND_HELP: dict[str, CommandHelp] = {
         (
             "jugg remote-command --command 'ls -la build/outputs' --reason 'Inspect remote build outputs'",
             "jugg remote-command --command 'ls -la build/outputs' --reason 'Inspect remote build outputs' --confirm true",
+        ),
+    ),
+    "cache": CommandHelp(
+        "cache",
+        "Copy compilation cache from another worktree, or save, restore, list, and drop bounded cache snapshots.",
+        "jugg cache copy --from <source-dir> | save [--name <name>] | restore [--name <name>] | list [--all] | drop <id>",
+        (
+            OptionHelp(
+                ("--from", "--source-project-dir", "--sourceProjectDir"),
+                "Source Gradle project root to copy the compilation cache from (required for copy).",
+                "<path>",
+                "sourceProjectDir",
+            ),
+            OptionHelp(
+                ("--name",),
+                "Named snapshot slot for save/restore. Named snapshots are protected from automatic quota eviction; default branch snapshots may be evicted on later saves. Required on detached HEAD.",
+                "<name>",
+                "name",
+            ),
+            OptionHelp(
+                ("--all",),
+                "List snapshots across all projects in the active global root, including removed directories (list only).",
+                "",
+                "all",
+            ),
+        ),
+        (
+            "jugg cache copy --from /projects/app-main",
+            "jugg cache save",
+            "jugg cache save --name before-rebase",
+            "jugg cache restore",
+            "jugg cache restore --name before-rebase",
+            "jugg cache list",
+            "jugg cache list --all",
+            "jugg cache drop snap_20261217120000_a1b2c3d4",
         ),
     ),
     "wait-logs": CommandHelp(

@@ -58,6 +58,7 @@ COMMANDS = {
     "deploy":          ("cmd_deploy",          "cmd_deploy"),
     "compile":         ("cmd_compile",         "cmd_compile"),
     "status":          ("cmd_status",          "cmd_status"),
+    "cache":           ("cmd_cache",           "cmd_cache"),
     "restart":         ("cmd_restart",         "cmd_restart"),
     "gradle-build":    ("cmd_gradle_build",    "cmd_gradle_build"),
     "clean-reinstall": ("cmd_clean_reinstall", "cmd_clean_reinstall"),
@@ -86,6 +87,7 @@ COMMAND_GROUPS = (
             "deploy",
             "compile",
             "status",
+            "cache",
             "restart",
             "gradle-build",
             "clean-reinstall",
@@ -289,7 +291,7 @@ def main() -> None:
         print(format_command_help(COMMAND_HELP[subcmd]), file=sys.stderr, end="")
         sys.exit(0)
 
-    if subcmd in ("settings", "run-config", "install-skills") and has_project_only_flag:
+    if subcmd in ("settings", "run-config", "install-skills", "cache") and has_project_only_flag:
         print(f"jugg: {subcmd} does not accept --serial or --if-compiling", file=sys.stderr)
         sys.exit(2)
 

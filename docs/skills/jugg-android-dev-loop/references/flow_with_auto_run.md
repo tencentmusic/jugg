@@ -32,7 +32,7 @@ Each step: **entry gate → action → exit checkpoint**. No advance until check
 
 ### Step 3: Deploy & Auto-Execute
 
-- **Entry**: Step 2 passed.
+- **Entry**: Step 2 passed. Before the first `deploy` in a newly created linked worktree without a baseline (or when the user asked to preserve branch caches), follow `references/flow_compile_deploy.md` § Cross-Worktree & Branch-Switch Cache Reuse.
 - **Action**: Run `deploy`. App will launches and auto-run code executes automatically.
   - On error → load `error_patterns.md`, apply Error Reviewer.
   - On `NO_DEVICE` → stop, ask user.

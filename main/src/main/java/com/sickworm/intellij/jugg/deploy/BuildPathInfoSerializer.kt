@@ -18,9 +18,14 @@ class BuildPathInfoSerializer(private val dataFile: File, private val logger: Lo
 
     @Synchronized
     fun save(modules: Map<String, ModuleInfo>) {
+        saveBuildPathInfos(modules.mapValues { (_, moduleInfo) -> moduleInfo.buildPathInfo })
+    }
+
+    @Synchronized
+    fun saveBuildPathInfos(moduleBuildPathInfos: Map<String, ModuleBuildPathInfo>) {
         dataFile.parentFile?.mkdirs()
-        val data = BuildPathInfo(VERSION, modules.mapValues { (_, moduleInfo) ->
-            BuildPathInfoArgs(moduleInfo.buildPathInfo)
+        val data = BuildPathInfo(VERSION, moduleBuildPathInfos.mapValues { (_, buildPathInfo) ->
+            BuildPathInfoArgs(buildPathInfo)
         })
         dataFile.writeText(Gson().toJson(data))
     }

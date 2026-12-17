@@ -38,6 +38,7 @@ jugg help <subcommand>
 |---|---|
 | `settings` | 列出、读取、设置或重置全局设置。 |
 | `run-config` | 列出、查看、切换、新增、修改或删除项目级运行配置（含远程编译设置）。 |
+| `cache` | 从其他本地目录复制编译基线，或保存、恢复、查看、删除有界编译缓存快照。 |
 | `version` | 显示 CLI 版本和插件版本。 |
 | `compile` | 仅执行 Jugg 编译，不部署。 |
 | `deploy` | 编译并部署。 |
@@ -93,6 +94,23 @@ jugg run-config delete "app remote"
 `jugg run-config` 无参数时等价于 `list`，用于在 Android Studio 与 standalone 运行时中管理项目级运行配置（构建命令、输出 APK 规则、androidTest 开关、自定义 APK 安装/签名脚本以及远程编译配置）。执行 `jugg run-config fields` 可查看全部 camelCase 字段名、类型、默认值与敏感标记。修改无需 `--confirm true`；拒绝 `--serial` 和 `--if-compiling`；编译运行期间拒绝写入/切换/删除。`delete` 禁止删除最后 1 份配置，删除当前生效配置时会自动切换到剩余首个配置。
 
 为避免 SSH 密码落入 shell 历史或 Agent 对话上下文，CLI 会在 `set <key> <value>`、`--set` 和 `--json` 中拒绝明文 `remoteSshPassword`。建议留空以自动使用 `~/.ssh` 密钥，或通过 `--ssh-key <path>` 指定私钥路径；确需密码认证时，请在本地终端使用 `--password-env <ENV_VAR>`、`--password-stdin`、`--password-prompt`（仅 TTY）或 `--file <local-json>`（兼容 Android Studio 的 `Copy config` JSON 格式）。输出始终将 `remoteSshPassword` 和 `environmentVariables` 脱敏为 `<redacted>`，且拒绝将 `<redacted>` 写回。
+
+## 编译缓存复用与快照
+
+```bash
+jugg cache copy --from <source-project-dir>
+jugg cache save [--name <name>]
+jugg cache restore [--name <name>]
+jugg cache list [--all]
+jugg cache drop <id>
+```
+
+- `copy --from <path>` 从同机其他本地检出目录或 Git worktree 复制已有全量编译基线到当前项目的私有 Jugg 缓存目录（`build/jugg/`），不改写目标工程的 Gradle `build/` 目录、不覆盖已有可用基线，也不复制 SSH、安装脚本或正式签名凭据。
+- `save` 与 `restore` 管理保存在 `<globalRoot>/cache-snapshots/` 下的项目快照。省略 `--name` 时按当前 Git 分支槽位存取（游离 `HEAD` 必须显式传 `--name`）。命名快照受保护，不会被自动淘汰。
+- `copy` 和 `save` 都保留当前的增量编译产物。如果源工程的运行进程在部署前退出，Jugg 可能无法确认完整的已编译文件列表，此时会拒绝导出并返回 `sourceInvalid`。完成原计划的部署或重新构建源工程基线后再试。Gradle 命令中含有疑似凭据时也会阻止导出。
+- `list` 查看当前项目的快照列表（`--all` 查看全部项目，包括已删除目录）；`drop <id>` 按 `list` 返回的不可变 ID 精确删除快照。
+- `cache` 拒绝 `--serial` 和 `--if-compiling` 参数。
+- `maxCacheSnapshotsPerProject` 默认限制每个项目保存 `3` 份快照。`maxCacheSnapshotSizeGiB` 默认限制所有项目的文件逻辑大小合计为 `10` GiB。两项设置均接受正整数。调低限额时保留已有快照。保存新快照需要腾出空间时，Jugg 优先淘汰同项目中最久未使用且未受保护的快照。若空间仍然不足，保存失败并返回 `quotaExceeded`。
 
 ## 多设备行为
 

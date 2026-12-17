@@ -33,6 +33,8 @@ import com.sickworm.intellij.jugg.project.info.ExternalBuildInfo
 import com.sickworm.intellij.jugg.project.info.ExternalBuildType
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
 import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
+import com.sickworm.intellij.jugg.project.runtime.CacheRollbackException
+import com.sickworm.intellij.jugg.project.runtime.CompileCacheSnapshotStore
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
 import com.sickworm.intellij.jugg.project.dependency.DependencyDiffResultSet
@@ -77,6 +79,9 @@ class JuggCompilerHelper(
             field?.let(Disposer::dispose)
             field = value
         }
+
+    /** Optional snapshot store used for single-shot pre-fallback cache recovery. */
+    var cacheSnapshotStore: CompileCacheSnapshotStore? = null
 
     private var allowLargeIncrementalThisCompile = false
 
@@ -408,7 +413,33 @@ class JuggCompilerHelper(
 
         // Keep the full asynchronous scan for uncommitted changes and missed IDE callbacks.
         gitChangeChecker.checkUndetectedFilesAsync(deployFileManager.getUndeployedFiles())
-        var isNoFileChangesSinceLastCompile = deployFileManager.isNoFileChanges()
+        var attemptedAutoRecovery = false
+
+        fun tryAutoRecover(reason: String): Boolean {
+            if (attemptedAutoRecovery || isLastGradleCompileFailed) {
+                return false
+            }
+            attemptedAutoRecovery = true
+            return try {
+                attemptAutoRecoverBeforeFallback(reason, options, uiHandler)
+            } catch (e: Exception) {
+                if (e is CacheRollbackException || e is java.util.concurrent.CancellationException ||
+                    e is InterruptedException || uiHandler.isCanceled
+                ) throw e
+                logger.warn("Cache recovery unavailable, retaining the original fallback decision", e)
+                false
+            }
+        }
+
+        fun finishAfterEmbeddedCheck(): CompileTaskResult? {
+            if (JuggSettings.isEmbeddedToApk) {
+                val isStillNeedEmbedded = uiHandler.confirmEmbeddedToApk()
+                if (isStillNeedEmbedded != ConfirmResult.POSITIVE) {
+                    JuggSettings.isEmbeddedToApk = false
+                }
+            }
+            return null
+        }
 
         val externalBuildSources = deployFileManager.getUncompiledFiles().filter {
             it.type == CompileFile.Type.ExternalBuildSource
@@ -421,18 +452,28 @@ class JuggCompilerHelper(
 
         // Build target switch (APP <-> ANDROID_TEST) requires a full Gradle compile to produce correct APKs.
         if (deployHistoryManager.isBuildTargetChanged(options)) {
-            logger.info("Build target changed to ${options.buildTarget}, forcing Gradle full compile.")
-            return CompileTaskResult.incrementalFailed(true, "Build target changed to ${options.buildTarget}")
+            val reason = "Build target changed to ${options.buildTarget}"
+            if (tryAutoRecover(reason)) {
+                return finishAfterEmbeddedCheck()
+            }
+            logger.info("$reason, forcing Gradle full compile.")
+            return CompileTaskResult.incrementalFailed(true, reason)
         }
 
         val lastCompileCommand = deployHistoryManager.getFullBuildInfo()?.compileCommand
         if (lastCompileCommand != null && lastCompileCommand != options.compileCommand) {
+            if (tryAutoRecover("Compile command changed")) {
+                return finishAfterEmbeddedCheck()
+            }
             logger.info("Compile command changed, forcing Gradle full compile. " +
                     "last=$lastCompileCommand current=${options.compileCommand}")
             return CompileTaskResult.incrementalFailed(true, "Compile command changed")
         }
 
         findExternalBuildFallbackReason(externalBuildSources)?.let { reason ->
+            if (externalBuildSources.all { it.file.exists() } && tryAutoRecover(reason)) {
+                return finishAfterEmbeddedCheck()
+            }
             logger.info("$reason, forcing Gradle full compile.")
             return CompileTaskResult.incrementalFailed(true, reason)
         }
@@ -444,13 +485,20 @@ class JuggCompilerHelper(
                 }
             }.distinct()
             if (lastCompileCommand == null || deriveExternalBuildCommand(lastCompileCommand, taskPaths) == null) {
+                val reason = "External build command cannot be derived"
+                if (tryAutoRecover(reason)) {
+                    return finishAfterEmbeddedCheck()
+                }
                 logger.info("External source changes require a derivable Gradle command, forcing Gradle full compile.")
-                return CompileTaskResult.incrementalFailed(true, "External build command cannot be derived")
+                return CompileTaskResult.incrementalFailed(true, reason)
             }
         }
 
-        getInitialFullCompileReason()?.let {
-            return CompileTaskResult.incrementalFailed(true, it)
+        getInitialFullCompileReason()?.let { reason ->
+            if (tryAutoRecover(reason)) {
+                return finishAfterEmbeddedCheck()
+            }
+            return CompileTaskResult.incrementalFailed(true, reason)
         }
 
         if (gradleProjectInfoLocalFetchManager.isRebuildingMissingProjectInfo &&
@@ -463,6 +511,9 @@ class JuggCompilerHelper(
         }
 
         if (!gradleProjectInfoLocalFetchManager.isIncrementalCompileAvailable) {
+            if (tryAutoRecover(GRADLE_PROJECT_INFO_UNAVAILABLE)) {
+                return finishAfterEmbeddedCheck()
+            }
             logger.info("Gradle project info unavailable, forcing Gradle full compile.")
             return CompileTaskResult.incrementalFailed(true, GRADLE_PROJECT_INFO_UNAVAILABLE)
         }
@@ -476,32 +527,117 @@ class JuggCompilerHelper(
             logger.info("Deploy state ${deployStateManager.deployState} not ready for incremental compile. Return.")
             return CompileTaskResult.incrementalFailed(true, deployState.msg)
         }
-        if (!isNoFileChangesSinceLastCompile) {
+        if (!deployFileManager.isNoFileChanges()) {
             checkFilesRollback()
+        }
+
+        // Check auto-recovery BEFORE prompting the user for too-many-changes or build-file confirmation.
+        val currentUncompiled = deployFileManager.getUncompiledFiles()
+        val tooManyChanges = TooManyChanges.evaluate(currentUncompiled)
+        if (tooManyChanges != null && tryAutoRecover("Too many file changes")) {
+            return finishAfterEmbeddedCheck()
         }
 
         checkFilesFallback(deployFileManager.getUncompiledFiles(), uiHandler = uiHandler)?.let {
             return it
         }
 
-        if (!isNoFileChangesSinceLastCompile) {
+        if (!deployFileManager.isNoFileChanges()) {
+            val changedBuildFiles = deployFileManager.getUncompiledFiles().filter { it.type == CompileFile.Type.BuildFile }
+            val isAlreadyDecided = dependencyChangeManager.changeStatus == IDependencyChangeManager.ChangeStatus.INCREMENTAL_COMPILE ||
+                dependencyChangeManager.changeStatus == IDependencyChangeManager.ChangeStatus.REBUILD
+            if (!isAlreadyDecided && JuggSettings.isEnableInjectGradleCompile && changedBuildFiles.isNotEmpty()) {
+                if (tryAutoRecover("${changedBuildFiles.first().file.name} changed")) {
+                    return finishAfterEmbeddedCheck()
+                }
+            }
             checkLibraryIncrementalCompile(options, uiHandler) // user may cancel in this step
         }
 
         val deployState = updateDeployState(uiHandler.targetDeviceSerial)
         logger.debug("Try incremental compile. Current state: $deployState")
         if (!deployState.isReadyIncCompile) {
+            if (deployState.ideDeployState.state == IdeDeployState.State.OK && tryAutoRecover(deployState.msg)) {
+                return finishAfterEmbeddedCheck()
+            }
             logger.info("Deploy state $deployState not ready for incremental compile. Return.")
             return CompileTaskResult.incrementalFailed(true, deployState.msg)
         }
 
-        if (JuggSettings.isEmbeddedToApk) {
-            val isStillNeedEmbedded = uiHandler.confirmEmbeddedToApk()
-            if (isStillNeedEmbedded != ConfirmResult.POSITIVE) {
-                JuggSettings.isEmbeddedToApk = false
-            }
+        return finishAfterEmbeddedCheck()
+    }
+
+    private fun attemptAutoRecoverBeforeFallback(
+        originalReason: String,
+        options: JuggGradleCompileOptions,
+        uiHandler: CompileUiHandler,
+    ): Boolean {
+        val store = cacheSnapshotStore ?: return false
+        if (uiHandler.isForceGradleCompile || uiHandler.isGradleCacheRefreshRequested || uiHandler.isCanceled) {
+            return false
         }
-        return null
+        val candidate = store.findAutoRecoveryCandidate(options.buildTarget, options.compileCommand)
+            ?: return false
+
+        // Isolate the candidate reload from any in-flight Git jobs scheduled for the previous baseline.
+        gitChangeChecker.cancelAsyncCheck()
+        gitFileChangesDetector.cancelPendingRefresh()
+
+        val result = store.tryAutoRecover(candidate) {
+            isPrecheckSatisfiedAfterAutoRecovery(options, uiHandler)
+        }
+        if (!uiHandler.isCanceled) {
+            gitChangeChecker.checkUndetectedFilesAsync(deployFileManager.getUndeployedFiles())
+        }
+        if (result.isRecovered) {
+            val pendingCount = deployFileManager.getUndeployedFiles().size
+            logger.info("Auto-recovered cache snapshot ${result.snapshotId} before Gradle fallback " +
+                    "(originalReason=$originalReason, pendingFiles=$pendingCount, cost=${result.costMs}ms).")
+            return true
+        }
+        logger.info("Auto-recovery from snapshot ${candidate.id} did not resolve fallback " +
+                "(originalReason=$originalReason, detail=${result.failureReason}, cost=${result.costMs}ms); keeping original fallback decision.")
+        return false
+    }
+
+    private fun isPrecheckSatisfiedAfterAutoRecovery(
+        options: JuggGradleCompileOptions,
+        uiHandler: CompileUiHandler,
+    ): Boolean {
+        if (uiHandler.isCanceled) return false
+        if (!deployHistoryManager.hasBeenFullCompiled || deployHistoryManager.isLastFullCompileFailed) return false
+        if (!gradleProjectInfoLocalFetchManager.isIncrementalCompileAvailable) return false
+        if (deployHistoryManager.isBuildTargetChanged(options)) return false
+        val restoredCommand = deployHistoryManager.getFullBuildInfo()?.compileCommand
+        if (restoredCommand != null && restoredCommand != options.compileCommand) return false
+
+        val uncompiledBeforeRollback = deployFileManager.getUncompiledFiles()
+        val externalBuildSources = uncompiledBeforeRollback.filter { it.type == CompileFile.Type.ExternalBuildSource }
+        if (externalBuildSources.isNotEmpty()) {
+            if (options.isRemoteCompile) return false
+            if (findExternalBuildFallbackReason(externalBuildSources) != null) return false
+            val taskPaths = externalBuildSources.flatMap { source ->
+                resolveExternalBuildTargets(source).flatMap { target ->
+                    matchedPrerequisites(target.buildInfo, listOf(source.file)).map { it.taskPath } +
+                            listOfNotNull(target.buildInfo.taskPath)
+                }
+            }.distinct()
+            if (restoredCommand == null || deriveExternalBuildCommand(restoredCommand, taskPaths) == null) return false
+        }
+
+        if (!deployFileManager.isNoFileChanges()) {
+            checkFilesRollback()
+        }
+        val uncompiled = deployFileManager.getUncompiledFiles()
+        if (TooManyChanges.evaluate(uncompiled) != null) return false
+        if (uncompiled.any { it.type == CompileFile.Type.BuildFile } &&
+            dependencyChangeManager.changeStatus != IDependencyChangeManager.ChangeStatus.INCREMENTAL_COMPILE
+        ) {
+            return false
+        }
+        val deployState = updateDeployState(uiHandler.targetDeviceSerial)
+        if (checkDeviceFallback(deployState) != null) return false
+        return deployState.isReadyIncCompile
     }
 
     private fun updateDeployState(targetDeviceSerial: String?): JuggDeployState {

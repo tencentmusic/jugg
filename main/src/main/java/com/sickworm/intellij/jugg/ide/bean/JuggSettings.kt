@@ -109,6 +109,12 @@ object JuggSettings {
      */
     var maxCompileSourceFilePoints by setting(180)
 
+    /** Maximum number of saved compilation cache snapshots per project (including named snapshots). */
+    var maxCacheSnapshotsPerProject by setting(3)
+
+    /** Maximum logical size in GiB across all saved compilation cache snapshots in the global root. */
+    var maxCacheSnapshotSizeGiB by setting(10)
+
     /** limit min compiler error to recreate once */
     const val minErrorToRecreateCompiler = 30
 

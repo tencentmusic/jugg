@@ -39,8 +39,9 @@ SUITE_MODULES: Dict[str, str] = {
     "upgrade": "tools.e2e.ide.test_ide_upgrade_routing_handoff",
     "deploy": "tools.e2e.ide.test_ide_deploy_debug_downgrade",
     "migration": "tools.e2e.ide.test_ide_global_migration",
+    "cache": "tools.e2e.ide.test_ide_cache_recovery",
 }
-ORDERED_SUITE_KEYS = ("upgrade", "deploy", "migration")
+ORDERED_SUITE_KEYS = ("upgrade", "deploy", "migration", "cache")
 
 
 @dataclass

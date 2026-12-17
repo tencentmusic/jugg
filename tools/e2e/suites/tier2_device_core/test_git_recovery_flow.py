@@ -363,3 +363,60 @@ class TestGitRecoveryFlowE2e(E2eTestCase):
             )
         finally:
             self._restore_and_sync_baseline("test_03_recovery_when_app_stopped")
+
+    def test_04_branch_switch_snapshot_auto_recover_and_device_verify(self) -> None:
+        """Save branch A snapshot, full-build/deploy branch B, switch back to A and auto-recover incrementally."""
+        orig_branch = _run_git(self.workspace.project_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        snap_id: Optional[str] = None
+        try:
+            save_res = self.client.cache("save", timeout=300)
+            self.assert_cli_ok(save_res, "cache save on branch A")
+            snap_id = save_res.data.get("snapshotId")
+            self.assertTrue(isinstance(snap_id, str) and snap_id.startswith("snap_"))
+
+            # Switch to branch B, edit Java probe + app/build.gradle, commit, and full-build + deploy B
+            # to overwrite active cache & device (so returning to branch A triggers BuildFile fallback).
+            _run_git(self.workspace.project_dir, "checkout", "-q", "-b", "e2e/branch-b")
+            self.workspace.replace_text(JAVA_PROBE_REL, 'return "java_v1";', 'return "java_branch_b";')
+            app_build_gradle = self.workspace.project_dir / "app" / "build.gradle"
+            app_build_gradle.write_text(
+                app_build_gradle.read_text(encoding="utf-8") + "\n// e2e branch-b build file marker\n",
+                encoding="utf-8",
+            )
+            _run_git(self.workspace.project_dir, "add", JAVA_PROBE_REL, "app/build.gradle")
+            _run_git(self.workspace.project_dir, "commit", "-q", "-m", "Branch B change")
+            res_b = self.client.gradle_build(timeout=600)
+            self.assert_cli_ok(res_b, "branch B gradle-build")
+            snap_b = launch_probe_and_read_snapshot(self.device)
+            self.assertEqual(snap_b.get("java"), "java_branch_b")
+
+            # Switch back to branch A, change Kotlin probe, and run normal deploy -> auto-recovers A without Gradle!
+            _run_git(self.workspace.project_dir, "checkout", "-q", orig_branch)
+            self.workspace.replace_text(KOTLIN_PROBE_REL, '= "kotlin_v1"', '= "kotlin_branch_a_recovered"')
+            res_a = self.client.deploy(timeout=240)
+            assert_incremental_deploy_ok(
+                self,
+                res_a,
+                expected_filenames=("E2eKotlinProbe.kt",),
+                context="branch A deploy after auto-recovery",
+            )
+            log_path = res_a.data.get("logPath")
+            self.assertTrue(isinstance(log_path, str) and Path(log_path).is_file(), f"Missing logPath: {res_a.data}")
+            log_text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+            self.assertIn(
+                f"Auto-recovered cache snapshot {snap_id}",
+                log_text,
+                "Expected pre-fallback auto-recovery log entry for branch A snapshot",
+            )
+            snap_a = launch_probe_and_read_snapshot(self.device)
+            self.assertEqual(snap_a.get("java"), "java_v1", f"Branch B patch leaked into branch A: {snap_a}")
+            self.assertEqual(snap_a.get("kotlin"), "kotlin_branch_a_recovered")
+        finally:
+            if snap_id is not None:
+                self.client.cache("drop", snap_id, timeout=60)
+            _run_git(self.workspace.project_dir, "checkout", "-q", orig_branch)
+            try:
+                _run_git(self.workspace.project_dir, "branch", "-D", "e2e/branch-b")
+            except Exception:
+                pass
+            self._restore_and_sync_baseline("test_04_branch_switch_snapshot_auto_recover")

@@ -30,7 +30,10 @@ class StandaloneProjectRegistry(
     private val closed = AtomicBoolean()
     private val actionRegistry = McpToolActionRegistry()
     private val toolRegistry = McpToolRegistry(actionRegistry, standaloneCapabilities)
-    private val assembler = StandaloneJuggRuntimeAssembler(runtimeInfo, activity, toolRegistry)
+    private val assembler = StandaloneJuggRuntimeAssembler(runtimeInfo, activity, toolRegistry) { canonicalSourceDir ->
+        val key = ProjectDirNormalizer.normalizeProjectDir(canonicalSourceDir.path)
+        runtimes[key]?.liveCacheSourceHost()
+    }
     private val resultMapper = McpResultMapper()
     private val baseInvoker = McpBaseInvoker(toolRegistry, resultMapper)
 
@@ -165,6 +168,7 @@ class StandaloneProjectRegistry(
             McpToolActionRegistry.ToolNames.VERSION,
             McpToolActionRegistry.ToolNames.SETTINGS,
             McpToolActionRegistry.ToolNames.RUN_CONFIG,
+            McpToolActionRegistry.ToolNames.CACHE,
             McpToolActionRegistry.ToolNames.LIST_PROJECTS,
             McpToolActionRegistry.ToolNames.COMPILE,
             McpToolActionRegistry.ToolNames.DEPLOY,

@@ -55,12 +55,26 @@ class GradleProjectModelSource(
     }
 }
 
+/** Resolves included-build snapshot files listed by [includeBuildsFile], locating moved snapshots by filename next to the manifest. */
+fun resolveIncludedBuildSnapshotFiles(
+    includeBuildsFile: File,
+    preferSiblingOnly: Boolean = false,
+): List<File> {
+    if (!includeBuildsFile.exists()) return emptyList()
+    return includeBuildsFile.readLines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .map { rawPath ->
+            val sibling = File(includeBuildsFile.parentFile, File(rawPath).name)
+            if (preferSiblingOnly || sibling.isFile) sibling else File(rawPath)
+        }
+}
+
 /** Creates serializers for the root Gradle snapshot and all included builds. */
 fun createGradleProjectInfoSerializers(pathManager: JuggPathManager, logger: Logger): List<ProjectInfoSerializer> {
     val serializers = mutableListOf(ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger))
-    if (pathManager.gradleIncludeBuildsFile.exists()) {
-        serializers += pathManager.gradleIncludeBuildsFile.readLines().filter { it.isNotBlank() }.map { ProjectInfoSerializer(File(it), logger) }
-    }
+    serializers += resolveIncludedBuildSnapshotFiles(pathManager.gradleIncludeBuildsFile)
+        .map { ProjectInfoSerializer(it, logger) }
     return serializers
 }
 

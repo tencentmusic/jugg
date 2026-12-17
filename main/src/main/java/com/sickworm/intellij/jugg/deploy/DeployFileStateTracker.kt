@@ -24,6 +24,10 @@ class DeployFileStateTracker(
     private val deployedFiles = mutableMapOf<String, CompileOutput>()
     private val mergedDexFilePathSet = mutableMapOf<String, Long>()
     private val handledFileSnapshots = mutableMapOf<String, FileSnapshot>()
+    // Tracks source paths compiled into module classpaths since the last deploy commit so snapshot export can preserve v1->v2->v1 inputs.
+    private val compiledSinceLastDeployPaths = linkedSetOf<String>()
+    // Absolute standardized paths imported from a snapshot that must not be dropped by Git/CRC rollback before deployment commits.
+    private val forcedRecompilePaths = linkedSetOf<String>()
 
     @Synchronized
     fun clearMergedDexFilePaths() {
@@ -135,6 +139,7 @@ class DeployFileStateTracker(
     fun updateUncompiledFiles(successFiles: List<CompileFile>, failedFiles: List<CompileFile>) {
         successFiles.forEach {
             val fileKey = it.file.stdAbsPath
+            compiledSinceLastDeployPaths.add(fileKey)
             val changedFile = uncompiledFiles[fileKey] ?: return@forEach
             changedFile.compiledTimes++
             uncompiledFiles.remove(fileKey)
@@ -148,6 +153,18 @@ class DeployFileStateTracker(
             changedFile.compiledTimes++
         }
     }
+
+    @Synchronized
+    fun getCompiledSinceLastDeployPaths(): Set<String> = compiledSinceLastDeployPaths.toSet()
+
+    @Synchronized
+    fun setForcedRecompilePaths(paths: Collection<String>) {
+        forcedRecompilePaths.clear()
+        forcedRecompilePaths.addAll(paths)
+    }
+
+    @Synchronized
+    fun getForcedRecompilePaths(): Set<String> = forcedRecompilePaths.toSet()
 
     @Synchronized
     fun getUncompiledFiles(): List<ChangedFile> {
@@ -301,6 +318,8 @@ class DeployFileStateTracker(
         deployedFiles.putAll(stagingFiles)
         stagingFiles.clear()
         compiledFiles.clear()
+        compiledSinceLastDeployPaths.clear()
+        forcedRecompilePaths.clear()
 
         val removeBuildFileFiles = uncompiledFiles.filter {
             it.value.type == CompileFile.Type.BuildFile
@@ -328,6 +347,8 @@ class DeployFileStateTracker(
         compiledFiles.clear()
         stagingFiles.clear()
         handledFileSnapshots.clear()
+        compiledSinceLastDeployPaths.clear()
+        forcedRecompilePaths.clear()
 
         if (remainUncompiledFiles.isNotEmpty()) {
             uncompiledFiles.putAll(remainUncompiledFiles)

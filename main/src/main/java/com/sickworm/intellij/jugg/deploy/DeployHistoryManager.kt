@@ -229,4 +229,19 @@ class DeployHistoryManager(
     override fun updateDontFilterIgnoredFileRules(rules: List<String>) {
         deployHistoryDb.updateDontFilterIgnoredFileRules(pathManager.projectDir, rules)
     }
+
+    override fun invalidateCache() {
+        deployHistoryDb.invalidateCache()
+        compileContextDb.invalidateCache()
+    }
+
+    override val ownsPendingCompileLog: Boolean get() = deployHistoryDb.ownsPendingCompileLog
+
+    override fun getForcedRecompilePaths(): Set<String> {
+        return deployHistoryDb.getForcedRecompilePaths()
+    }
+
+    override fun setForcedRecompilePaths(relativePaths: Collection<String>) {
+        deployHistoryDb.setForcedRecompilePaths(relativePaths)
+    }
 }

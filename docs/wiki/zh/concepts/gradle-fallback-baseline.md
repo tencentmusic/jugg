@@ -38,6 +38,8 @@ Jugg 的增量编译复用最近一次 Gradle 构建生成的 APK、classpath、
 
 这些判断发生在局部产物生成之前。进入 Gradle 后，本轮不会再同时执行一套增量编译。
 
+在弹窗提示或降级到完整 Gradle 构建前，Jugg 会先检查是否存在与当前 Git 分支、构建目标和编译命令匹配的 `jugg cache save` 快照。若命中，Jugg 会自动尝试一次恢复并重新校验增量就绪状态；若恢复后的基线仍无法继续增量，则干净回滚并保留原本的降级决策。显式 Force Gradle、`jugg status`、游离 `HEAD`、纯设备异常以及上一次 Gradle 构建失败后的恢复均不会触发自动快照恢复。对于新建的 Git worktree，也可以先执行 `jugg cache copy --from <source-dir>` 复用已有检出目录的基线。
+
 ## 构建文件变化：先分辨依赖还是工程模型
 
 修改 `build.gradle`、`settings.gradle` 或版本目录后，Jugg 需要判断变化影响的是依赖内容，还是整个工程模型。

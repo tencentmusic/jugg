@@ -7,6 +7,7 @@ import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
+import com.sickworm.intellij.jugg.project.runtime.ICompileCacheManager
 import com.sickworm.intellij.jugg.project.runtime.IRunConfigManager
 
 /**
@@ -31,6 +32,9 @@ interface IMcpRuntime {
 
     /** Project-scoped run configuration manager for CLI/MCP CRUD and selection operations. */
     val runConfigManager: IRunConfigManager? get() = null
+
+    /** Project-scoped compilation cache manager for copy, save, restore, list, and drop operations. */
+    val cacheManager: ICompileCacheManager? get() = null
 
     /**
      * Refreshes file-change state before status snapshots are read.

@@ -6,6 +6,8 @@ import com.sickworm.intellij.jugg.project.change.ChangedFile
 import com.sickworm.intellij.jugg.project.change.GitFileChangesDetector
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
 
 /**
  * Check if there are any new changed files by Git.
@@ -53,6 +55,13 @@ class GitChangesCompileChecker(
             check.result = checkUndetectedFiles(compilingFiles)
         }
         asyncCheck = check
+    }
+
+    fun cancelAsyncCheck() {
+        val check = asyncCheck
+        asyncCheck = null
+        // A running JGit scan is synchronous. Do not let it publish old inputs after a cache swap.
+        if (check != null) runBlocking { check.job.cancelAndJoin() }
     }
 
     fun getAsyncResultIfCompleted(): FoundResult? {

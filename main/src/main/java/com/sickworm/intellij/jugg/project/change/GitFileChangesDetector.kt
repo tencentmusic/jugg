@@ -200,6 +200,14 @@ class GitFileChangesDetector(
             .distinctBy { it.path }
     }
 
+    /** Cancels any pending debounced Git refresh scheduled for a previous compilation baseline. */
+    @Synchronized
+    fun cancelPendingRefresh() {
+        checkDelayJob?.cancel()
+        checkDelayJob = null
+        isWaitingFileChangesEnd = false
+    }
+
     fun startListen(listener: FileChangesListener) {
         this.listener = listener
     }

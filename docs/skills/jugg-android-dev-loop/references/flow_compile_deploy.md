@@ -31,7 +31,33 @@ Standalone build commands create the current build profile on demand before comp
 
 Check the current changes against [incremental compile limits](policy_incremental_compile_limits.md) before the first build. Apply its direct-fallback rule before selecting `compile` / `deploy`; no failed incremental attempt or retry is required. Explain the affected annotation/processor or instrumented files to the user.
 
-Only when the user asks for "no Gradle fallback": stop if the policy requires Gradle; if it does not, also check project baseline eligibility:
+### Cross-Worktree & Branch-Switch Cache Reuse (Before First Build)
+
+Evaluate baseline reuse **before** running the first `compile` or `deploy` (applies to both this flow and `flow_with_auto_run.md`):
+
+1. **Check target B first.** Skip cross-worktree copy if the user explicitly requested a full/clean build, if B's changes require full Gradle under `policy_incremental_compile_limits.md`, or if B already has a usable baseline (`status.data.hasBeenFullCompiled == true`). When the user forbids Gradle, only reuse an existing compatible cache and never trigger a Gradle build in A.
+2. **Locate source checkout A.** Prefer an explicit user-specified source path. Otherwise, only when B is a linked Git worktree without a baseline, locate the main working tree of the same Git repository using `git rev-parse --show-toplevel`, `git worktree list --porcelain` (take the first `worktree ` entry verbatim, preserving spaces), and normalized common dir, then map B's relative Gradle root path onto A. Never guess on bare repos, ambiguous layouts, or `A == B`. Always use `jugg cache copy --from "$A"`; never manually copy `build/` directories.
+3. **Verify A is compatible and worth reusing.** Check target module, variant, build target, and build-affecting configuration. Do not prepare A if B changed build scripts/dependencies or deleted inputs that A cannot cover. If A is busy, wait for A's current build to finish rather than interrupting it.
+4. **Copy directly when A already has a valid cache.** `status.data.hasBeenFullCompiled` checks only the completion marker and Git history; `jugg cache copy` validates actual artifacts. Do not rebuild A solely because `needFallback == true` (which may come from device state or pending file count).
+5. **Prepare A once when both A and B lack a baseline (and Gradle is allowed).** If B is a new linked worktree and A also needs a compatible baseline refresh (e.g. A lacks a baseline or `cache copy` reports incomplete source baseline), run a single compile-only `jugg --project-dir "$A" --console=json compile` (never `gradle-build`, which installs/launches the app). Verify terminal `status == "OK"`, `isCompileSuccess == true`, and available baseline, then copy A → B so subsequent worktrees C/D can reuse A too. If A's precheck auto-recovered a snapshot instead of running full Gradle, reuse that result and report accurately.
+6. **Return to B for the user's actual request.** Run the user's `compile`, `deploy`, or verification in B (all device operations happen in B). If A fails due to an A-only issue or copy reports `incompatible`, fall back to B's normal allowed flow without looping between A and B. Report separately: whether A ran Gradle, the `cache copy` outcome, B's actual compile mode, and verification results.
+
+```bash
+python3 {SKILL_DIR}/scripts/jugg.py --project-dir "$B" --console=json status --refresh-changes false
+python3 {SKILL_DIR}/scripts/jugg.py --project-dir "$A" --console=json status --refresh-changes false
+# Only when A also needs a compatible full build and Gradle is allowed:
+python3 {SKILL_DIR}/scripts/jugg.py --project-dir "$A" --console=json compile
+python3 {SKILL_DIR}/scripts/jugg.py --project-dir "$B" --console=json cache copy --from "$A"
+python3 {SKILL_DIR}/scripts/jugg.py --project-dir "$B" --console=json compile
+```
+
+- If `copy` or `save` returns `sourceInvalid`, check the reason. A stopped source runtime may have left compile-only outputs without a complete input record. Never deploy the source project just to make it exportable. For a new worktree, continue in B under the user's Gradle policy. If the user asked to preserve a branch, report the failed save before switching away. For sensitive Gradle arguments, avoid printing the command or values.
+- On `quotaExceeded`, show the limits and eligible snapshot IDs via `cache list --all`. Get explicit user direction before deleting snapshots or increasing limits.
+- **Same-directory branch switches:** Only run `jugg cache save` (or `jugg cache save --name <label>`) before switching away when the user explicitly asks to preserve the current branch cache or gave a save policy. Do not implicitly save on normal builds, switches, or exits, and never drop existing snapshots without user authorization. When switching back later, normal `compile`/`deploy` automatically tries one compatible snapshot before a baseline-related Gradle fallback; do not pre-run `cache list`/`cache restore` on every build.
+
+Only when the user asks for "no Gradle fallback":
+- Stop immediately and inform the user if `policy_incremental_compile_limits.md` requires a full Gradle build.
+- Otherwise, check project baseline eligibility (never trigger a Gradle build in A during cross-worktree reuse):
 
 ```bash
 python3 {SKILL_DIR}/scripts/jugg.py --console=json status | python3 -c "
@@ -42,7 +68,7 @@ print('NEEDS_GRADLE_BUILD' if data.get('needFallback', False) else 'OK')
 ```
 
 - Output `OK` → proceed to Steps below.
-- Output `NEEDS_GRADLE_BUILD` → **stop and inform the user** (see [Gradle-Build Fallback](#gradle-build-fallback)).
+- Output `NEEDS_GRADLE_BUILD` → if a saved same-branch snapshot may cover the missing baseline, you may run `jugg cache restore` once (never invokes Gradle) and re-check `status`; otherwise **stop and inform the user** (see [Gradle-Build Fallback](#gradle-build-fallback)).
 
 ---
 

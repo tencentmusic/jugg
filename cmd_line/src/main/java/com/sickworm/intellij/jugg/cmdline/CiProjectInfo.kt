@@ -4,7 +4,7 @@ import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
 import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
-import java.io.File
+import com.sickworm.intellij.jugg.project.info.resolveIncludedBuildSnapshotFiles
 
 /** Loads the primary and included-build snapshots, preserving backed-up primary modules. */
 internal fun loadCiProjectInfo(pathManager: JuggPathManager, logger: Logger, skipVersionCheck: Boolean): JuggProjectInfo {
@@ -15,9 +15,8 @@ internal fun loadCiProjectInfo(pathManager: JuggPathManager, logger: Logger, ski
     val modules = primary.modules.toMutableMap()
     val included = pathManager.gradleIncludeBuildsFile
     if (!included.exists()) return primary
-    included.readLines().filter { it.isNotBlank() }.forEach { path ->
-        // The manifest contains build-machine paths; archives retain snapshots next to the manifest.
-        val snapshot = File(included.parentFile, File(path).name)
+    // The manifest contains build-machine paths; archives retain snapshots next to the manifest.
+    resolveIncludedBuildSnapshotFiles(included, preferSiblingOnly = true).forEach { snapshot ->
         val info = ProjectInfoSerializer(snapshot, logger).loadPreservingFile(isSkipVersionCheck = skipVersionCheck)
             ?: error("Included-build project info is unavailable: $snapshot")
         info.modules.forEach { (name, module) ->

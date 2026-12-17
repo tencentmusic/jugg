@@ -49,6 +49,72 @@ class GitManager (
         targetGitDir
     }
 
+    /** Canonical common `.git` directory shared by the main working tree and all linked worktrees. */
+    val commonGitDir: File get() = runCatching { gitDir.canonicalFile }.getOrElse { gitDir.absoluteFile.normalize() }
+
+    /** Returns the full local branch name (preserving slashes), or null for detached HEAD or unavailable Git state. */
+    fun getCurrentBranchName(): String? {
+        return try {
+            val headFile = File(targetGitDir, "HEAD")
+            if (!headFile.isFile) return null
+            val content = headFile.readText(Charsets.UTF_8).trim()
+            if (content.startsWith("ref: refs/heads/")) {
+                content.removePrefix("ref: refs/heads/").trim().takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Returns true when [commitHash] resolves to an existing commit in this repository. */
+    fun isCommitResolvable(commitHash: String): Boolean {
+        if (commitHash.isBlank()) return false
+        return try {
+            repository?.use { repo ->
+                val id = repo.resolve(commitHash) ?: return false
+                RevWalk(repo).use { walk ->
+                    walk.parseCommit(id) != null
+                }
+            } == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Returns paths deleted or renamed away between [oldCommit] and [newCommit], plus uncommitted removals/missing files.
+     * Used at cache copy/restore boundaries to detect removed classes or resources that incremental overlays cannot erase.
+     */
+    fun getDeletedOrRenamedOldPaths(oldCommit: String, newCommit: String): List<File> {
+        return withGit { git ->
+            val oldCommitTree = getCanonicalTreeParser(git, oldCommit)
+            val newCommitTree = getCanonicalTreeParser(git, newCommit)
+            val diffResult = git.diff()
+                .setShowNameAndStatusOnly(true)
+                .setOldTree(oldCommitTree)
+                .setNewTree(newCommitTree)
+                .call()
+            val committedDeletedOrRenamed = diffResult.mapNotNull { entry ->
+                when (entry.changeType) {
+                    org.eclipse.jgit.diff.DiffEntry.ChangeType.DELETE,
+                    org.eclipse.jgit.diff.DiffEntry.ChangeType.RENAME -> {
+                        if (entry.oldPath != null && entry.oldPath != org.eclipse.jgit.diff.DiffEntry.DEV_NULL) {
+                            File(rootDir, entry.oldPath)
+                        } else {
+                            null
+                        }
+                    }
+                    else -> null
+                }
+            }
+            val status = diffIndex(git.repository, "HEAD")
+            val uncommittedRemoved = (status.removed + status.missing).map { File(rootDir, it) }
+            (committedDeletedOrRenamed + uncommittedRemoved).distinctBy { it.absoluteFile.normalize().path }
+        }
+    }
+
     private val repository: Repository? get() {
         // creates every time to read the newest structure
         return try {
@@ -154,8 +220,9 @@ class GitManager (
     override fun getUncommittedFiles(): List<File> {
         withGit { git ->
             val status = diffIndex(git.repository, "HEAD")
-            val uncommittedFiles = status.untracked.toList() + status.modified.toList() + status.removed.toList() + status.added.toList()
-            return uncommittedFiles.toSet().map {
+            // JGit distinguishes staged modifications (changed) from worktree edits (modified).
+            val uncommittedFiles = status.untracked + status.modified + status.removed + status.added + status.changed
+            return uncommittedFiles.map {
                 File(rootDir, it)
             }
         }

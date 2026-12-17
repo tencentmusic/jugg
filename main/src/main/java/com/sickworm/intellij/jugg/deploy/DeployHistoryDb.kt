@@ -46,6 +46,8 @@ class DeployHistoryDb(
     /** Directory to store build files, use to show diff in the future */
     private val buildFilesDir = File(dbDir, "build_files")
     private val tempBuildFilesDir = File(dbDir, ".build_files_tmp")
+    /** Relative paths imported from a cache snapshot that must be recompiled even if source CRC matches deployed history. */
+    private val forcedRecompilePathsFile = File(dbDir, "forced_recompile_paths.json")
 
     private val gitManager: IGitManager = GitManager.createGitManagerAndTrySearchParent(projectDir)
     private val crcCache = FileCrcCache(File(dbDir, "crc_cache.json"), logger)
@@ -129,10 +131,20 @@ class DeployHistoryDb(
                 changedFiles[normalizedFile.path] = normalizedFile
             }
         }
+        val forcedRelativePaths = getForcedRecompilePaths()
+        val forcedNormalizedPaths = mutableSetOf<String>()
+        forcedRelativePaths.forEach { relPath ->
+            val file = File(projectDir, relPath).absoluteFile.normalize()
+            forcedNormalizedPaths.add(file.path)
+            changedFiles[file.path] = file
+        }
         val candidates = changedFiles.values
         val undeployFiles = candidates.filter {
             if (!it.exists()) {
                 return@filter false
+            }
+            if (it.path in forcedNormalizedPaths) {
+                return@filter true
             }
             isCrcChanged(deployHistoryData, it)
         }
@@ -223,6 +235,9 @@ class DeployHistoryDb(
 
     fun deleteHistory() {
         deployHistoryFile.delete()
+        DeployHistoryData.invalidateCache(deployHistoryFile)
+        forcedRecompilePathsFile.delete()
+        ownsPendingCompileLog = false
         deployLogsDir.deleteRecursively()
         deployItemsDir.deleteRecursively()
     }
@@ -377,6 +392,10 @@ class DeployHistoryDb(
         return subModulesGitManager
     }
 
+    // A later round can overwrite the diagnostic log without accounting for earlier classpath writes.
+    var ownsPendingCompileLog = false
+        private set
+
     private var nextIncDeployHistoryData = DeployHistoryData(null, null, 0, emptyMap())
 
     fun beforeIncrementalCompile(sourceFiles: List<ChangedFile>) {
@@ -398,6 +417,7 @@ class DeployHistoryDb(
 
         // print log file
         val tempLogFile = nextIncDeployHistoryData.getDeployLogFile(true)
+        if (!tempLogFile.exists()) ownsPendingCompileLog = true
         tempLogFile.parentFile?.mkdirs()
         tempLogFile.writeText(sourceFiles.joinToString("\n") {
             it.toString()
@@ -407,6 +427,7 @@ class DeployHistoryDb(
 
     fun updateHistoryAfterIncrementalCompile() {
         logger.debug("updateHistoryAfterIncrementalCompile")
+        ownsPendingCompileLog = false
         nextIncDeployHistoryData.save(deployHistoryFile)
         if (nextIncDeployHistoryData.hasValidGitHistory) {
             pruneAndSaveCrcCache(nextIncDeployHistoryData)
@@ -418,6 +439,7 @@ class DeployHistoryDb(
             logFile.delete()
             tempLogFile.renameTo(logFile)
         }
+        forcedRecompilePathsFile.delete()
         commitBuildFiles()
     }
 
@@ -447,8 +469,14 @@ class DeployHistoryDb(
         val gitFileMap = gitCommitMap.keys.associateWith { mutableListOf<File>() }
 
         logger.debug("filterUnchangedFiles filtering ${files.map { it.name }} in ${gitFileMap.map { it.key.path }}")
+        val forcedNormalizedPaths = getForcedRecompilePaths()
+            .map { File(projectDir, it).absoluteFile.normalize().path }
+            .toSet()
         val unchangedFiles = mutableListOf<File>()
         files.forEach { file ->
+            if (file.absoluteFile.normalize().path in forcedNormalizedPaths) {
+                return@forEach
+            }
             val path = file.relativeTo(projectDir).path
             val fileCrc = deployHistoryData.changedFiles?.get(path)
 
@@ -581,6 +609,49 @@ class DeployHistoryDb(
         return DeployHistoryData.load(deployHistoryFile)
     }
 
+    /** Reads deploy history strictly from disk without mutating files or reusing stale in-memory cache. */
+    fun readDeployHistoryDataReadOnly(): DeployHistoryData? {
+        return DeployHistoryData.load(deployHistoryFile, isUseCache = false)
+    }
+
+    /** Invalidates the in-process static cache entry for this project's deploy history file. */
+    fun invalidateCache() {
+        ownsPendingCompileLog = false
+        DeployHistoryData.invalidateCache(deployHistoryFile)
+    }
+
+    /** Returns persisted project-relative paths that must be recompiled after a snapshot copy or restore. */
+    fun getForcedRecompilePaths(): Set<String> {
+        if (!forcedRecompilePathsFile.isFile) return emptySet()
+        return try {
+            val parsed = Gson().fromJson(forcedRecompilePathsFile.readText(Charsets.UTF_8), List::class.java)
+            parsed?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }?.toSet() ?: emptySet()
+        } catch (e: Exception) {
+            logger.debug("Failed to read forced recompile paths from ${forcedRecompilePathsFile.path}", e)
+            emptySet()
+        }
+    }
+
+    /** Persists or clears project-relative paths that must be recompiled after a snapshot copy or restore. */
+    fun setForcedRecompilePaths(relativePaths: Collection<String>) {
+        val normalized = relativePaths.map { it.replace('\\', '/').trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        if (normalized.isEmpty()) {
+            forcedRecompilePathsFile.delete()
+            return
+        }
+        forcedRecompilePathsFile.parentFile?.mkdirs()
+        forcedRecompilePathsFile.writeText(GsonBuilder().setPrettyPrinting().create().toJson(normalized), Charsets.UTF_8)
+    }
+
+    /** Lists temporary incremental compile log files written before a deployment commits. */
+    fun findPendingIncrementalCompileLogFiles(): List<File> {
+        if (!deployLogsDir.isDirectory) return emptyList()
+        return deployLogsDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith(".deploy_") && it.name.endsWith(".log.tmp") }
+            ?.sortedBy { it.lastModified() }
+            .orEmpty()
+    }
+
     private var dontFilterIgnoreFileMatcher: IFileMatcher = FileMatcher()
 
     fun updateDontFilterIgnoredFileRules(projectDir: File, rules: List<String>) {
@@ -652,7 +723,11 @@ data class DeployHistoryData(
 
         private const val LATEST_VERSION = 2
 
-        private val cache = mutableMapOf<String, DeployHistoryData>()
+        private val cache = java.util.concurrent.ConcurrentHashMap<String, DeployHistoryData>()
+
+        fun invalidateCache(target: File) {
+            cache.remove(target.absolutePath)
+        }
 
         fun load(target: File, isUseCache: Boolean = true): DeployHistoryData? {
             if (!target.exists()) {
@@ -667,10 +742,12 @@ data class DeployHistoryData(
             try {
                 val json = target.readText()
                 val data = Gson().fromJson(json, DeployHistoryData::class.java)
-                if (data.version != LATEST_VERSION) {
+                if (data == null || data.version != LATEST_VERSION) {
                     return null
                 }
-                cache[cacheKey] = data
+                if (isUseCache) {
+                    cache[cacheKey] = data
+                }
                 return data
             } catch (e: Exception) {
                 return null

@@ -115,6 +115,18 @@ interface IDeployHistoryManager {
      * Update the ignore update build file rules to filter result of [filterUnchangedFiles]
      */
     fun updateDontFilterIgnoredFileRules(rules: List<String>)
+
+    /** Clears in-memory history/context caches after disk state is replaced by a cache copy or restore. */
+    fun invalidateCache() = Unit
+
+    /** True only when this Host observed the start of the current undeployed compile sequence. */
+    val ownsPendingCompileLog: Boolean get() = false
+
+    /** Returns project-relative paths marked as forced recompile from a restored cache snapshot. */
+    fun getForcedRecompilePaths(): Set<String> = emptySet()
+
+    /** Persists project-relative paths that must be recompiled after a cache copy or restore. */
+    fun setForcedRecompilePaths(relativePaths: Collection<String>) = Unit
 }
 
 /**

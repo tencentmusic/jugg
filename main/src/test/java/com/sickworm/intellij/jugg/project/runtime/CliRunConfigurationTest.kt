@@ -67,6 +67,24 @@ class CliRunConfigurationTest {
     }
 
     @Test
+    fun `default inference strips relocated classpath root when inferring outputApkName`() {
+        val projectDir = temporaryFolder.newFolder("relocated_classpath_project")
+        val relocatedRoot = File(projectDir, "build/jugg/classpath/root")
+        val app = applicationModule(projectDir, "app", "debug").copy(
+            buildPathInfo = ModuleBuildPathInfo(
+                projectRootDir = relocatedRoot,
+                moduleRootDir = File(relocatedRoot, "app"),
+                buildVariant = "debug",
+                buildDirRelativePath = "build/app",
+            ),
+        )
+
+        val configuration = CliRunConfigurationGenerator.generate(projectInfo(app), generatedAt = 100L)
+
+        assertEquals("build/app/outputs/apk/debug/*.apk", configuration.outputApkName)
+    }
+
+    @Test
     fun `module inference creates stable profile for active variant`() {
         val projectDir = temporaryFolder.newFolder("module_variant_project")
         val paid = applicationModule(projectDir, "paid", "release")

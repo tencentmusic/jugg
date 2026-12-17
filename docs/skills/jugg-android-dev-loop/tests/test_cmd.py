@@ -620,5 +620,97 @@ class CleanReinstallCommandTest(unittest.TestCase):
         self.assertEqual("/tmp/reinstall.log", payload["data"]["logPath"])
 
 
+class CacheCommandTest(unittest.TestCase):
+
+    def setUp(self):
+        from cmd import cmd_cache
+        self.command = cmd_cache
+        self.original_json_mode = cmd_cache.jugglib.json_mode
+
+    def tearDown(self):
+        self.command.jugglib.json_mode = self.original_json_mode
+
+    def test_build_params_copy_resolves_absolute_source_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            params = self.command.build_params(["copy", "--from", temp])
+            self.assertEqual("copy", params["action"])
+            self.assertEqual(os.path.abspath(temp), params["sourceProjectDir"])
+
+    def test_build_params_save_restore_list_drop(self):
+        self.assertEqual({"action": "save"}, self.command.build_params(["save"]))
+        self.assertEqual({"action": "save", "name": "before-rebase"}, self.command.build_params(["save", "--name", "before-rebase"]))
+        self.assertEqual({"action": "restore"}, self.command.build_params(["restore"]))
+        self.assertEqual({"action": "restore", "name": "before-rebase"}, self.command.build_params(["restore", "--name=before-rebase"]))
+        self.assertEqual({"action": "list"}, self.command.build_params(["list"]))
+        self.assertEqual({"action": "list", "all": True}, self.command.build_params(["list", "--all"]))
+        self.assertEqual(
+            {"action": "drop", "id": "snap_20261217120000_a1b2c3d4"},
+            self.command.build_params(["drop", "snap_20261217120000_a1b2c3d4"]),
+        )
+
+    def test_build_params_rejects_cross_action_and_missing_args(self):
+        bad_invocations = [
+            [],
+            ["unknown"],
+            ["copy"],
+            ["copy", "--name", "foo"],
+            ["save", "--from", "/tmp/a"],
+            ["restore", "--all"],
+            ["list", "--name", "foo"],
+            ["drop"],
+            ["drop", "id1", "id2"],
+        ]
+        for argv in bad_invocations:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as raised:
+                self.command.build_params(argv)
+            self.assertEqual(2, raised.exception.code, f"expected exit 2 for {argv}")
+
+    def test_cmd_cache_json_output_and_nonzero_on_error(self):
+        self.command.jugglib.json_mode = True
+        calls = []
+
+        def fake_raw_call(port, tool, params, timeout=None):
+            calls.append((port, tool, params, timeout))
+            return {
+                "result": {
+                    "structuredContent": {
+                        "status": "ERROR",
+                        "message": "Source is busy",
+                        "data": {"reason": "sourceBusy"},
+                        "errorCode": "INTERNAL_ERROR",
+                    }
+                }
+            }
+
+        stdout = io.StringIO()
+        with patch.object(self.command.jugglib, "resolve_project_dir", return_value="/proj/b"), \
+             patch.object(self.command.jugglib, "resolve_port", return_value=12320), \
+             patch.object(self.command.jugglib, "raw_call", side_effect=fake_raw_call), \
+             contextlib.redirect_stdout(stdout), \
+             self.assertRaises(SystemExit) as raised:
+            self.command.cmd_cache(["copy", "--from", "/proj/a"])
+
+        self.assertEqual(1, raised.exception.code)
+        self.assertEqual(1, len(calls))
+        self.assertEqual("cache", calls[0][1])
+        self.assertEqual("copy", calls[0][2]["action"])
+        self.assertEqual("/proj/b", calls[0][2]["projectDir"])
+        self.assertEqual(300, calls[0][3])
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual("sourceBusy", payload["data"]["reason"])
+
+    def test_jugg_py_rejects_serial_and_if_compiling_for_cache(self):
+        script_path = Path(__file__).resolve().parent.parent / "scripts" / "jugg.py"
+        for extra in (["--serial", "emulator-5554"], ["--if-compiling", "interrupt"]):
+            completed = subprocess.run(
+                [sys.executable, str(script_path), *extra, "cache", "list"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(2, completed.returncode)
+            self.assertIn("cache does not accept --serial or --if-compiling", completed.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

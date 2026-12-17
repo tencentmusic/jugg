@@ -151,8 +151,23 @@ class DeployFileManager(
     fun removeRolledBackFiles(files: List<File>) {
         val manualPaths = stateTracker.getUndeployedFiles().filter { it.isManuallySelected }
             .map { it.file.stdAbsPath }.toSet()
-        removeChangedFile(files.filter { it.stdAbsPath !in manualPaths })
+        val forcedPaths = stateTracker.getForcedRecompilePaths()
+        removeChangedFile(files.filter { it.stdAbsPath !in manualPaths && it.stdAbsPath !in forcedPaths })
     }
+
+    /** Returns standardized absolute paths compiled since the last deploy commit, including reverted inputs. */
+    @Synchronized
+    fun getCompiledSinceLastDeployPaths(): Set<String> = stateTracker.getCompiledSinceLastDeployPaths()
+
+    /** Sets files that must remain pending recompilation until a deployment commits. */
+    @Synchronized
+    fun setForcedRecompilePaths(files: Collection<File>) {
+        stateTracker.setForcedRecompilePaths(files.map { it.stdAbsPath })
+    }
+
+    /** Returns standardized absolute paths protected from rollback filtering until deployed. */
+    @Synchronized
+    fun getForcedRecompilePaths(): Set<String> = stateTracker.getForcedRecompilePaths()
 
     @Synchronized
     fun removeChangedFile(files: List<File>) {

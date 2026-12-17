@@ -103,6 +103,23 @@ jugg settings set maxCompileSourceModules 30
 
 需确认的修改应先阅读返回的提示，再通过 `--confirm true` 重试。无需项目或设备。见[全局设置](../reference/cli-commands.md#全局设置)。
 
+### 场景 F：跨 Git worktree 与跨分支复用编译基线（`jugg cache`）
+
+```bash
+# 从同机其他本地目录/worktree 复制已有编译基线
+jugg cache copy --from /path/to/main-worktree
+
+# 切换分支前保存当前分支的编译基线快照
+jugg cache save
+jugg cache save --name release-base
+
+# 查看已保存的快照并删除不再需要的条目
+jugg cache list
+jugg cache drop <snapshot-id>
+```
+
+当你切回已保存快照的分支并执行 `jugg compile` 或 `jugg deploy` 时，Jugg 会在降级 Gradle 前自动尝试一次恢复匹配的快照。带 `--name` 的命名快照受保护、不会被自动淘汰；可通过 `jugg settings set maxCacheSnapshotsPerProject <N>` 和 `jugg settings set maxCacheSnapshotSizeGiB <GiB>` 调整上限。见[编译缓存复用与快照](../reference/cli-commands.md#编译缓存复用与快照)。
+
 ## 4. 多工程与跨目录调用 (--project-dir)
 
 在目标 Android 工程根目录或任意子目录下执行时，CLI 会自动根据当前工作目录匹配已打开的工程。

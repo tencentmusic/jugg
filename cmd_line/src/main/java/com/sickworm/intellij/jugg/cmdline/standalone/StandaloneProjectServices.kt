@@ -42,8 +42,13 @@ import com.sickworm.intellij.jugg.project.dependency.create
 import com.sickworm.intellij.jugg.project.info.GradleProjectModelSource
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationGenerator
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
+import com.sickworm.intellij.jugg.project.runtime.CompileCacheCopier
+import com.sickworm.intellij.jugg.project.runtime.CompileCacheSnapshotStore
+import com.sickworm.intellij.jugg.project.runtime.ICompileCacheHostBridge
 import com.sickworm.intellij.jugg.project.runtime.IHostTaskExecutor
+import com.sickworm.intellij.jugg.project.runtime.ILiveCacheSourceHost
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.LiveCacheSourceState
 import com.sickworm.intellij.jugg.project.runtime.ProjectCustomConfigManager
 import com.sickworm.intellij.jugg.project.runtime.RuntimeInfo
 import com.sickworm.intellij.jugg.project.runtime.RuntimeOwnerChangeEvent
@@ -62,6 +67,7 @@ internal class StandaloneProjectServices(
     runtimeInfo: RuntimeInfo,
     private val activity: StandaloneDaemonActivity,
     private val resources: StandaloneProjectResources,
+    private val findLiveSourceHost: (File) -> ILiveCacheSourceHost? = { null },
 ) : AutoCloseable {
     val pathManager = JuggPathManager(projectDir)
     internal val logKey = projectDir.absolutePath
@@ -173,6 +179,49 @@ internal class StandaloneProjectServices(
     }
     val configurationStore = CliRunConfigurationStore(pathManager)
     val deployTargetManager get() = deployTargetManagerInside
+    internal var isCompilingProvider: () -> Boolean = { false }
+    private val cacheHostBridge = object : ICompileCacheHostBridge {
+        override val pathManager: JuggPathManager get() = this@StandaloneProjectServices.pathManager
+        override val deployHistoryManager: IDeployHistoryManager get() = this@StandaloneProjectServices.deployHistoryManager
+        override val deployFileManager: DeployFileManager get() = this@StandaloneProjectServices.deployFileManager
+        override fun isCompiling(): Boolean = isCompilingProvider()
+
+        override fun <T : Any> tryWithProjectWriteLocked(
+            command: String,
+            claimRuntimeOwner: Boolean,
+            action: () -> T,
+        ): T? {
+            activity.beginProjectWrite()
+            return try {
+                taskRunnerManager.tryRunProjectWriteLocked(command, claimRuntimeOwner) {
+                    if (claimRuntimeOwner) {
+                        recoverAfterOwnerChange(taskRunnerManager.consumeRuntimeOwnerChange())
+                    }
+                    action()
+                }
+            } finally {
+                activity.endProjectWrite()
+            }
+        }
+
+        override fun reloadAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean {
+            return reloadFromDiskAfterCacheImport(forcedRecompileRelativePaths)
+        }
+
+        override fun clearRuntimeStateAfterCacheRollback() {
+            clearStateAfterCacheRollback()
+        }
+
+        override fun findLiveSourceHost(canonicalSourceProjectDir: File): ILiveCacheSourceHost? {
+            return this@StandaloneProjectServices.findLiveSourceHost.invoke(canonicalSourceProjectDir)
+        }
+    }
+    val cacheSnapshotStore = CompileCacheSnapshotStore(
+        host = cacheHostBridge,
+        logger = logger,
+    ).also { store ->
+        compilerHelper.cacheSnapshotStore = store
+    }
     var ownerChange: RuntimeOwnerChangeEvent? = null
         private set
     private val monitoringStarted = AtomicBoolean()
@@ -186,6 +235,7 @@ internal class StandaloneProjectServices(
             taskRunnerManager.runProjectWriteLocked("Initialize standalone runtime") {
                 ownerChange = taskRunnerManager.consumeRuntimeOwnerChange()
                 projectCustomConfigManager.refresh()
+                CompileCacheCopier.recoverInterruptedTransaction(pathManager, logger)
                 deployHistoryManager.checkProjectDirChanged()
                 deploymentService.preInit(logger)
                 JuggSettingsProjectEffects(pathManager, deployHistoryManager).apply()
@@ -335,13 +385,71 @@ internal class StandaloneProjectServices(
         val recoverInfo = deployHistoryManager.tryGetContextRecoverInfoFromDb(isOnInit = true) ?: return false
         initCompile(recoverInfo.compileContextInfo, recoverInfo.deployedFiles, null, reloadProjectModel)
         deployTargetManagerInside.setApks(recoverInfo.compileContextInfo.apkInfos)
+        deployFileManager.setForcedRecompilePaths(
+            deployHistoryManager.getForcedRecompilePaths().map { File(pathManager.projectDir, it) }
+        )
         fileChangeManager.processFileChanges(recoverInfo.changedFiles, emptyList(), FileChangeSource.RECOVER)
         return true
     }
 
+    internal fun liveCacheSourceHost(): ILiveCacheSourceHost = object : ILiveCacheSourceHost {
+        override val pathManager: JuggPathManager get() = this@StandaloneProjectServices.pathManager
+        override fun isCompiling(): Boolean = isCompilingProvider()
+        override fun <T : Any> tryWithReadSnapshotLocked(
+            command: String,
+            action: (LiveCacheSourceState) -> T,
+        ): T? {
+            activity.beginProjectWrite()
+            return try {
+                taskRunnerManager.tryRunProjectWriteLocked(command, claimRuntimeOwner = false) {
+                    action(
+                        LiveCacheSourceState(
+                            pathManager = this@StandaloneProjectServices.pathManager,
+                            ownsPendingCompileLog = deployHistoryManager.ownsPendingCompileLog,
+                            compiledSinceLastDeployPaths = deployFileManager.getCompiledSinceLastDeployPaths(),
+                            forcedRecompileRelativePaths = deployHistoryManager.getForcedRecompilePaths(),
+                            hasPendingStagingOutputs = deployFileManager.getStagingFiles().isNotEmpty(),
+                        )
+                    )
+                }
+            } finally {
+                activity.endProjectWrite()
+            }
+        }
+    }
+
+    private fun reloadFromDiskAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean {
+        gitFileChangesDetector.cancelPendingRefresh()
+        runningTaskStatusManager.isProjectSwitchedThisRun = true
+        runningTaskStatusManager.resetHasRun()
+        deploymentService.invalidateMemoryCache()
+        deployHistoryManager.invalidateCache()
+        deployStateManager.isBuildFileChanged = false
+        deployStateManager.whatBuildFileChanged = ""
+        val recovered = recoverDeployContext(reloadProjectModel = true)
+        if (recovered && forcedRecompileRelativePaths.isNotEmpty()) {
+            deployFileManager.setForcedRecompilePaths(
+                forcedRecompileRelativePaths.map { File(pathManager.projectDir, it) }
+            )
+        }
+        return recovered
+    }
+
+    private fun clearStateAfterCacheRollback() {
+        compilerHelper.juggCompiler = null
+        deployTargetManagerInside.setApks(emptyList())
+        deployFileManager.init(emptyList(), emptyList(), null)
+        runningTaskStatusManager.resetHasRun()
+        deploymentService.invalidateMemoryCache()
+        deployHistoryManager.invalidateCache()
+    }
+
     private fun recoverAfterOwnerChange(change: RuntimeOwnerChangeEvent?) {
+        val interrupted = pathManager.cacheImportTransactionFile.isFile
+        if (interrupted) CompileCacheCopier.recoverInterruptedTransaction(pathManager, logger)
+        if (interrupted || change != null) deployHistoryManager.invalidateCache()
         val settingsChanged = JuggSettingsProjectEffects(pathManager, deployHistoryManager).apply()
-        if (change == null && !settingsChanged) return
+        if (!interrupted && change == null && !settingsChanged) return
         if (change != null) logger.debug("Recover standalone runtime after owner changed: ${change.previousOwner.runtimeType} -> " +
                 change.currentOwner.runtimeType)
         runningTaskStatusManager.isProjectSwitchedThisRun = true

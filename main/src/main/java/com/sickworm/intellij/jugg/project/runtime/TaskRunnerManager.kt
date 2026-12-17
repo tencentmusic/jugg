@@ -171,10 +171,18 @@ class TaskRunnerManager internal constructor(
     }
 
     /** Runs a project transaction only when no unrelated local owner or other runtime owns the project. */
-    fun <T : Any> tryRunProjectWriteLocked(jobName: String, action: () -> T): T? {
+    fun <T : Any> tryRunProjectWriteLocked(
+        jobName: String,
+        claimRuntimeOwner: Boolean = true,
+        action: () -> T,
+    ): T? {
         return runtimeTaskCoordinator.tryWithLock {
             executionLockManager.tryWithProjectLock(jobName) {
-                runClaimedProjectAction(action)
+                if (claimRuntimeOwner) {
+                    runClaimedProjectAction(action)
+                } else {
+                    action()
+                }
             }
         }
     }

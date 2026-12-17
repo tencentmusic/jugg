@@ -1,6 +1,6 @@
 # AI Guide (Task Routing)
 
-> Last verified: 2026-12-08
+> Last verified: 2026-12-17
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ---
@@ -54,6 +54,7 @@ Help AI complete a task with minimal context:
 | MCP tool testing and regression | `06_testing.md`, `08_mcp_design.md`, `08_mcp_tools_list.md` | `ai/mcp/actions/McpToolActionRegistry.kt`, `ai/mcp/actions/*` |
 | MCP UI verification blind test / view-inspect | `98_code_map.md`, `08_mcp_layout_verify_design.md`, `08_mcp_ui_verify_checklist.md` | `ai/mcp/actions/*` |
 | figma-layout-verify internal algorithm (relationship extraction / IoU matching / tolerance) | `08_mcp_figma_layout_verify_internals.md` | `ai/mcp/layout/extractor/RelationExtractor.kt`, `ai/mcp/layout/matcher/ElementMatcher.kt`, `ai/mcp/layout/verifier/RelationVerifier.kt` |
+| Cross-worktree cache copy / branch cache snapshots / pre-fallback auto-recovery | `98_code_map.md`, `05_utilities.md`, `02_compile_core.md`, `08_cli_tools_list.md` | `project/runtime/CompileCacheCopier.kt`, `CompileCacheSnapshotStore.kt`, `project/info/ProjectInfoRelocator.kt`, `ai/mcp/actions/CacheMcpToolAction.kt` |
 | Utility capabilities (apk/git/logger/server) | `98_code_map.md`, `05_utilities.md` | `main/src/main/java/com/sickworm/intellij/jugg/` (see package directories in `98_code_map.md`) |
 | **Crash involving annotation/reflection/class references after release incremental compilation** | `98_code_map.md`, `02_compile_obfuscation.md` | `DexObfuscator.kt`, `DexMinifyCompiler.kt` |
 | **Plugin runtime investigation** (IDE stalls / startup hangs / compilation issues / DB problems) | `09_plugin_runtime_debug.md`, then route to a topic based on symptoms | `JuggPathManager`, `DeployFileManager`, `TaskRunnerManager`, `ConstRefEngine` |
@@ -96,7 +97,7 @@ Help AI complete a task with minimal context:
 | `08_mcp_design.md` | MCP routing, validation, response shapes, Host capability boundary, and change checklist |
 | `08_mcp_layout_verify_design.md` | UI layout verification design: public tool boundary, evidence chain, unit conversion, and unregistered-action risks |
 | `08_mcp_ui_verify_checklist.md` | MCP UI verification checklist: page boundaries, expected/actual evidence, selectors, unit conversion, and reporting rules |
-| `08_mcp_tools_list.md` | Twenty-two registered MCP actions, Host capability limits, key call contracts and diagnostic errors; exact arguments come from the current Runtime's `tools/list` |
+| `08_mcp_tools_list.md` | Twenty-three registered MCP actions, Host capability limits, key call contracts and diagnostic errors; exact arguments come from the current Runtime's `tools/list` |
 | `08_cli_tools_list.md` | `jugg` CLI (MCP wrapper) subcommand parameters and behavior differences |
 | `08_mcp_figma_layout_verify_internals.md` | Internal figma-layout-verify algorithm: Figma JSON parsing, spacing/alignment relationship extraction, IoU element matching, and tolerance checks |
 | `09_plugin_runtime_debug.md` | Runtime investigation entry: evidence boundaries, counter-evidence gate, scene preservation, and first-hop routing from symptoms to topics |

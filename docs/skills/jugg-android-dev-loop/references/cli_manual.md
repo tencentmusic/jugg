@@ -34,6 +34,24 @@ python3 {SKILL_DIR}/scripts/jugg.py --project-dir /path/to/project --runtime ide
 
 Automatic project discovery uses the nearest `settings.gradle` or `settings.gradle.kts` project and only lets an exact owner claim it. An independent nested Gradle project is therefore not captured by its parent IDEA Runtime; when it is not open in IDEA, the CLI registers it in a running standalone Runtime or starts one if none exists. For an explicit `--project-dir` subdirectory under an initialized IDEA project, the CLI still selects that IDEA Runtime and sends its opened project directory as MCP `projectDir`.
 
+### Compilation cache management (`jugg cache`)
+
+```bash
+jugg cache copy --from <source-project-dir>
+jugg cache save [--name <name>]
+jugg cache restore [--name <name>]
+jugg cache list [--all]
+jugg cache drop <id>
+```
+
+- **`copy --from <dir>`**: Copies the current recoverable incremental compilation state from another compatible local checkout into the target project, relocating models, included builds, APKs, private classpath outputs, and deployed artifacts without touching the source checkout, its configs, or its deployment history. Returns `outcome=copied` or `outcome=targetReady` (when the target already has a usable baseline; never overwrites existing or conflicting target state).
+- **`save [--name <name>]`**: Saves a bounded, independently restorable snapshot of the current project under `<globalRoot>/cache-snapshots/`. Default branch snapshots may be evicted on later saves when quotas are exceeded; named snapshots (`--name`) are protected from automatic eviction (still replaceable by saving with the same name or removable with `drop <id>`). Detached HEAD requires `--name`.
+- **`restore [--name <name>]`**: Explicitly replaces the current active compilation cache with the current branch's default snapshot (or the named snapshot, even after a branch rename) after validating compatibility. Does not trigger Gradle on failure. During normal `compile`/`deploy`, IDEA and Standalone also automatically try one compatible same-branch snapshot before a baseline-related Gradle fallback.
+- **`list [--all]`**: Read-only summary of snapshots (immutable ID, name/branch, module, variant, buildTarget, HEAD, timestamps, logical size, protection status, and quotas). `--all` lists snapshots across all projects in the active global root, including removed directories.
+- **`drop <id>`**: Deletes one snapshot by exact immutable ID (including protected or orphaned-project IDs from `list --all`). Preserves active project cache, source files, and other snapshots.
+- **Quotas & settings**: Controlled via global `jugg settings` keys `maxCacheSnapshotsPerProject` (default `3`, positive integer) and `maxCacheSnapshotSizeGiB` (default `10`, positive integer). Lowering quotas does not delete existing snapshots until the next `save` evaluates eviction.
+- **`--serial` and `--if-compiling` are rejected** by `jugg cache`. On transport timeout during `copy`/`save`/`restore`, inspect `jugg status` or `jugg cache list` before retrying.
+
 ### Global settings
 
 ```bash
@@ -156,7 +174,7 @@ Invoke the CLI entry with the command above. Global `--if-compiling wait|interru
 - **Terminal result checks**: Inspect both `isCompileSuccess` and `isDeploySuccess` (and terminal `data.status`). A top-level MCP `status=OK` alone does not override a failed/canceled/unknown job, and a 0-compiled-files message means only that no source was compiled — it does not prove no APK or deployment action ran.
 - **Version-code downgrade**: When default APK installation fails because the device has a higher `versionCode`, CLI/MCP automatically authorizes uninstall and reinstall, which **clears app data** (there is no CLI flag for `adb install -d`). Manual IDE Run/Debug offers a separate **Allow downgrade** option.
 
-In standalone mode, `gradle-build` performs the full compile, refreshes the incremental baseline, and then installs or deploys to the target device (if no online device is connected, compilation can finish while deployment fails). With a remote profile, only the Gradle full build/fallback runs remotely; project-info dry-runs, incremental compilation, and device operations stay on the standalone host. Remote authentication is non-interactive, so configure SSH credentials in the profile or authenticate the external iFT client before running the command. Standalone preserves an explicit `JAVA_HOME`. For deployment, restart, and device listing, request-level `--serial` takes priority, then standalone `ANDROID_SERIAL`; without either value, deployment and restart target all online devices while `devices` lists all online devices. Standalone supports all 21 public MCP tools and CLI commands, including `clean-reinstall`, `instrument`, `remote-command`, UI inspection, touch, Activity stack, and log waiting. Only Debug attach requires IDEA. Use `jugg version` to check the connected Runtime.
+In standalone mode, `gradle-build` performs the full compile, refreshes the incremental baseline, and then installs or deploys to the target device (if no online device is connected, compilation can finish while deployment fails). With a remote profile, only the Gradle full build/fallback runs remotely; project-info dry-runs, incremental compilation, and device operations stay on the standalone host. Remote authentication is non-interactive, so configure SSH credentials in the profile or authenticate the external iFT client before running the command. Standalone preserves an explicit `JAVA_HOME`. For deployment, restart, and device listing, request-level `--serial` takes priority, then standalone `ANDROID_SERIAL`; without either value, deployment and restart target all online devices while `devices` lists all online devices. Standalone supports all 23 public MCP tools and CLI commands, including `cache`, `clean-reinstall`, `instrument`, `run-config`, `remote-command`, UI inspection, touch, Activity stack, and log waiting. Only Debug attach requires IDEA. Use `jugg version` to check the connected Runtime.
 
 ### `instrument`
 

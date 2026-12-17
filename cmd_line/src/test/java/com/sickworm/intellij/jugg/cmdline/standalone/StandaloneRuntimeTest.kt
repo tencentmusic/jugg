@@ -164,7 +164,7 @@ class StandaloneRuntimeTest {
         assertEquals("standalone", version.data()["runtimeType"])
         assertEquals("4.0", version.data()["runtimeVersion"])
         val expectedCapabilities = listOf(
-            "version", "settings", "run-config", "list-projects", "compile", "deploy", "instrument", "gradle-build",
+            "version", "settings", "run-config", "cache", "list-projects", "compile", "deploy", "instrument", "gradle-build",
             "get-compile-status", "remote-command", "status",
             "restart", "report-prepare", "report-upload", "devices", "tap", "layout-dump", "view-locate",
             "view-inspect", "activity-stack", "wait-logs", "clean-reinstall",
@@ -213,6 +213,125 @@ class StandaloneRuntimeTest {
         val configuration = CliRunConfigurationStore(pathManager).loadCurrent()
         assertEquals("app", configuration?.moduleName)
         assertEquals("./gradlew :app:assembleDebug", configuration?.compileCommand)
+    }
+
+    @Test
+    fun `standalone compile auto-recovers matching branch snapshot without invoking gradle`() {
+        val projectDir = temporaryFolder.newFolder("standalone-auto-recover").canonicalFile
+        File(projectDir, "settings.gradle").writeText("include ':app'\n")
+        File(projectDir, "app/build.gradle").apply { parentFile.mkdirs(); writeText("// app\n") }
+        File(projectDir, "app/src/main/java/com/demo/Main.kt").apply {
+            parentFile.mkdirs()
+            writeText("package com.demo\nclass Main\n")
+        }
+        val marker = projectDir.resolve("gradle_invoked.txt")
+        val wrapper = if (isWindows) {
+            projectDir.resolve("gradlew.bat").writeText(
+                "@echo off\r\necho invoked > \"${marker.absolutePath}\"\r\nexit /b 1\r\n"
+            )
+            "gradlew.bat"
+        } else {
+            projectDir.resolve("gradlew").apply {
+                writeText("#!/bin/sh\nprintf '%s\\n' \"\$*\" > \"${marker.absolutePath}\"\nexit 1\n")
+                setExecutable(true)
+            }
+            "./gradlew"
+        }
+        fun runGit(vararg args: String) {
+            val proc = ProcessBuilder(listOf("git") + args)
+                .directory(projectDir)
+                .redirectErrorStream(true)
+                .start()
+            val output = proc.inputStream.bufferedReader().readText()
+            assertEquals(0, proc.waitFor(), "git ${args.joinToString(" ")} failed: $output")
+        }
+        runGit("init", "-b", "main")
+        runGit("config", "user.email", "test@jugg.dev")
+        runGit("config", "user.name", "Jugg Test")
+        runGit("add", ".")
+        runGit("commit", "-q", "-m", "Initial commit")
+
+        val pathManager = JuggPathManager(projectDir)
+        val compileCommand = "$wrapper :app:assembleDebug"
+        val classesDir = File(projectDir, "app/build/tmp/kotlin-classes/debug").apply { mkdirs() }
+        File(classesDir, "Main.class").writeBytes("compiled-main".toByteArray())
+        val apkFile = File(projectDir, "app/build/outputs/apk/debug/app-debug.apk").also { target ->
+            target.parentFile.mkdirs()
+            ZipOutputStream(target.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("AndroidManifest.xml"))
+                zip.write("apk-payload".toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+        }
+        val appModule = ModuleInfo.virtualModule.copy(
+            name = "app",
+            moduleType = ModuleInfo.Type.Application,
+            moduleRootDir = File(projectDir, "app"),
+            projectRootDir = projectDir,
+            sourceDirs = listOf(File(projectDir, "app/src/main/java")),
+            resourceDirs = listOf(File(projectDir, "app/src/main/res")),
+            assetsDirs = listOf(File(projectDir, "app/src/main/assets")),
+            manifestFile = File(projectDir, "app/src/main/AndroidManifest.xml"),
+            buildVariant = "debug",
+            buildPathInfo = ModuleBuildPathInfo(projectDir, File(projectDir, "app"), "debug", buildDirRelativePath = ""),
+            applicationId = "com.demo",
+        )
+        val testLogger = DefaultLogger("StandaloneAutoRecoverTest")
+        ProjectInfoSerializer(pathManager.gradleProjectInfoFile, testLogger)
+            .save(JuggProjectInfo(linkedMapOf("app" to appModule), agpR8Classpath = null))
+        CompileContextDb(pathManager.juggRootDir, pathManager.compileContextDbDir, testLogger).saveCompileContext(
+            com.sickworm.intellij.jugg.deploy.FullBuildInfo(compileCommand, BuildTarget.APP, System.currentTimeMillis()),
+            listOf(ApkInfo(listOf(ApkFileUnit("com.demo", "app", true, apkFile)), "com.demo")),
+            mapOf("app" to appModule),
+        )
+        val head = (com.sickworm.intellij.jugg.git.GitManager.createGitManagerAndTrySearchParent(projectDir)
+            as com.sickworm.intellij.jugg.git.GitManager).getLastCommitHash()!!
+        com.sickworm.intellij.jugg.deploy.DeployHistoryData(head, emptyMap(), 0, emptyMap())
+            .save(File(pathManager.deployHistoryDbDir, "deploy_history.json"))
+        pathManager.historyProjectDirFile.parentFile.mkdirs()
+        pathManager.historyProjectDirFile.writeText(projectDir.path)
+
+        val configuration = CliRunConfigurationGenerator.generateForModule(appModule)
+            .copy(compileCommand = compileCommand)
+        CliRunConfigurationStore(pathManager).apply {
+            save(configuration)
+            select(configuration.id)
+        }
+
+        // Save snapshot via real MCP cache action.
+        registry = StandaloneProjectRegistry(RuntimeInfo("standalone", "4.0", "java-11", "build-1")).apply {
+            initialize(projectDir)
+        }
+        val saveRes = call("cache", mapOf("projectDir" to projectDir.absolutePath, "action" to "save"))
+        assertEquals("OK", saveRes.structuredContent["status"], saveRes.structuredContent.toString())
+        registry!!.close()
+
+        // Wipe active baseline to simulate cache loss after switching branches.
+        pathManager.deployHistoryDbDir.deleteRecursively()
+        pathManager.compileContextDbDir.deleteRecursively()
+        registry = StandaloneProjectRegistry(RuntimeInfo("standalone", "4.0", "java-11", "build-1")).apply {
+            initialize(projectDir)
+        }
+        val beforeStatus = call("status", mapOf("projectDir" to projectDir.absolutePath))
+        assertEquals(false, beforeStatus.data()["hasBeenFullCompiled"])
+
+        // Real MCP compile auto-recovers snapshot and never invokes Gradle.
+        val compileRes = call(
+            "compile",
+            mapOf("projectDir" to projectDir.absolutePath),
+        )
+        assertFalse(marker.exists(), "Gradle wrapper must not run during snapshot auto-recovery")
+        val afterStatus = call("status", mapOf("projectDir" to projectDir.absolutePath))
+        assertEquals(
+            true,
+            afterStatus.data()["hasBeenFullCompiled"],
+            "Expected snapshot auto-recovery to restore baseline; compileRes=${compileRes.structuredContent}",
+        )
+        @Suppress("UNCHECKED_CAST")
+        val runResult = compileRes.data()["runResult"] as? Map<String, Any?>
+        if (runResult != null) {
+            assertEquals(false, runResult["isGradleCompile"])
+        }
     }
 
     @Test

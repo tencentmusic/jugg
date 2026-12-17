@@ -1,0 +1,788 @@
+package com.sickworm.intellij.jugg.project.runtime
+
+import com.sickworm.intellij.jugg.apk.ApkFileUnit
+import com.sickworm.intellij.jugg.apk.ApkInfo
+import com.sickworm.intellij.jugg.compiler.BuildTarget
+import com.sickworm.intellij.jugg.compiler.CompileFile
+import com.sickworm.intellij.jugg.compiler.CompileOutput
+import com.sickworm.intellij.jugg.deploy.CompileContextDb
+import com.sickworm.intellij.jugg.deploy.DeployFileManager
+import com.sickworm.intellij.jugg.deploy.DeployHistoryData
+import com.sickworm.intellij.jugg.deploy.DeployHistoryDb
+import com.sickworm.intellij.jugg.deploy.DeployHistoryManager
+import com.sickworm.intellij.jugg.deploy.FullBuildInfo
+import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
+import com.sickworm.intellij.jugg.deploy.IDeployStateManager
+import com.sickworm.intellij.jugg.git.GitManager
+import com.sickworm.intellij.jugg.ide.bean.JuggSettings
+import com.sickworm.intellij.jugg.logger.JuggLogger
+import com.sickworm.intellij.jugg.project.change.ChangedFile
+import com.sickworm.intellij.jugg.project.change.FileChangesHandler
+import com.sickworm.intellij.jugg.project.info.ExternalBuildInfo
+import com.sickworm.intellij.jugg.project.info.ExternalBuildInputDir
+import com.sickworm.intellij.jugg.project.info.ExternalBuildInputFilterRule
+import com.sickworm.intellij.jugg.project.info.ExternalBuildType
+import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
+import com.sickworm.intellij.jugg.project.info.LibraryDependency
+import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
+import com.sickworm.intellij.jugg.project.info.ModuleInfo
+import com.sickworm.intellij.jugg.project.info.ProjectInfoRelocator
+import com.sickworm.intellij.jugg.project.info.ProjectInfoRelocator.isSameOrChild
+import com.sickworm.intellij.jugg.project.info.ProjectInfoRelocator.relocateBaseDir
+import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
+import com.sickworm.intellij.jugg.project.info.SigningConfig
+import com.sickworm.intellij.jugg.project.info.resolveIncludedBuildSnapshotFiles
+import com.sickworm.intellij.jugg.server.JuggServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.Mockito.mock
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.zip.Adler32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class CompileCacheCopierTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val logger = JuggLogger.getGlobalLogger("CompileCacheCopierTest")
+    private val scopes = mutableListOf<CoroutineScope>()
+    private val deployFileManagers = mutableListOf<DeployFileManager>()
+    private val originalConstRef = JuggSettings.isEnableConstRefTasks
+
+    @Before
+    fun setUp() {
+        JuggSettings.isEnableConstRefTasks = false
+    }
+
+    @After
+    fun tearDown() {
+        JuggSettings.isEnableConstRefTasks = originalConstRef
+        deployFileManagers.forEach { runCatching { it.dispose() } }
+        deployFileManagers.clear()
+        scopes.forEach { runCatching { it.cancel() } }
+        scopes.clear()
+    }
+
+    @Test
+    fun `relocator handles root equality sibling prefixes non-standard buildDir fragments and credential stripping`() {
+        val sourceRoot = tempFolder.newFolder("app")
+        val siblingRoot = tempFolder.newFolder("app-2")
+        val targetRoot = tempFolder.newFolder("worktree-feature")
+        val sourceJugg = File(sourceRoot, "build/jugg")
+        val targetJugg = File(targetRoot, "build/jugg")
+
+        assertTrue(sourceRoot.isSameOrChild(sourceRoot))
+        assertTrue(File(sourceRoot, "sub").isSameOrChild(sourceRoot))
+        assertFalse(siblingRoot.isSameOrChild(sourceRoot))
+        assertEquals(targetRoot, sourceRoot.relocateBaseDir(sourceRoot, targetRoot))
+        assertEquals(siblingRoot, siblingRoot.relocateBaseDir(sourceRoot, targetRoot))
+
+        val externalLib = File(siblingRoot, "external.jar")
+        val inRepoLib = File(sourceRoot, "app/libs/local.jar")
+        val backedUpLib = File(sourceJugg, "classpath/libraries/dep.jar")
+        val module = ModuleInfo.virtualModule.copy(
+            name = "app",
+            moduleType = ModuleInfo.Type.Application,
+            moduleRootDir = sourceRoot,
+            projectRootDir = sourceRoot,
+            sourceDirs = listOf(File(sourceRoot, "app/src/main/java")),
+            kotlinFragmentSourceDirs = mapOf("commonMain" to listOf(File(sourceRoot, "app/src/commonMain/kotlin"))),
+            manifestPlaceHolders = mapOf("appHost" to "example.com", "apiSecret" to "top-secret-value"),
+            javaAnnotationProcessorOptions = mapOf("room.schemaLocation" to "schemas", "authToken" to "tok123"),
+            buildPathInfo = ModuleBuildPathInfo(
+                projectRootDir = sourceRoot,
+                moduleRootDir = sourceRoot,
+                buildVariant = "debug",
+                buildDirRelativePath = "custom-out/app",
+            ),
+            libraryDependencies = listOf(
+                LibraryDependency("ext", externalLib, 1L, 2L),
+                LibraryDependency("local", inRepoLib, 1L, 2L),
+                LibraryDependency("backup", backedUpLib, 1L, 2L),
+            ),
+            signingConfigs = listOf(
+                SigningConfig("debug", File(sourceRoot, "debug.keystore"), "android", "androiddebugkey", "android", null, true, true, false, false, true),
+                SigningConfig("release", File(sourceRoot, "release.jks"), "prod-pass", "prod", "key-pass", null, true, true, false, false, true),
+            ),
+            externalBuildInfos = listOf(
+                ExternalBuildInfo(
+                    type = ExternalBuildType.Cpp,
+                    inputDirs = listOf(ExternalBuildInputDir(File(sourceRoot, "cpp"), setOf(ExternalBuildInputFilterRule.CppSource))),
+                    taskPath = ":app:mergeDebugNativeLibs",
+                    assetsOutputDir = null,
+                    nativeOutput = File(sourceRoot, "custom-out/app/native"),
+                )
+            ),
+        )
+        val relocated = ProjectInfoRelocator.relocate(
+            projectInfo = JuggProjectInfo(mapOf("app" to module), agpR8Classpath = null),
+            sourceProjectDir = sourceRoot,
+            targetProjectDir = targetRoot,
+            sourceJuggRootDir = sourceJugg,
+            targetJuggRootDir = targetJugg,
+            relocateProjectDeps = true,
+            sanitizeCredentials = true,
+        )
+
+        assertTrue(relocated.signingCredentialsStripped)
+        val out = relocated.projectInfo.modules.getValue("app")
+        assertEquals(targetRoot, out.moduleRootDir)
+        assertEquals(targetRoot, out.projectRootDir)
+        assertEquals(File(targetRoot, "app/src/commonMain/kotlin"), out.kotlinFragmentSourceDirs.getValue("commonMain").single())
+        assertEquals("custom-out/app", out.buildPathInfo.buildDirRelativePath)
+        assertEquals(externalLib, out.libraryDependencies[0].file)
+        assertEquals(File(targetRoot, "app/libs/local.jar"), out.libraryDependencies[1].file)
+        assertEquals(File(targetJugg, "classpath/libraries/dep.jar"), out.libraryDependencies[2].file)
+        assertEquals(mapOf("appHost" to "example.com"), out.manifestPlaceHolders)
+        assertEquals(mapOf("room.schemaLocation" to "schemas"), out.javaAnnotationProcessorOptions)
+        assertEquals("android", out.signingConfigs!![0].storePassword)
+        assertNull(out.signingConfigs!![1].storePassword)
+        assertNull(out.signingConfigs!![1].keyPassword)
+        assertFalse(out.signingConfigs!![1].isSigningReady)
+        assertEquals(File(targetRoot, "release.jks"), out.signingConfigs!![1].keystore)
+    }
+
+    @Test
+    fun `copy relocates non-backup classpath split deployed outputs included builds and survives source deletion`() {
+        val repoA = initGitAndroidProject("repo-a")
+        val repoB = addLinkedWorktree(repoA, "repo-b", "feature/b")
+        File(repoB, "included_lib").mkdirs()
+
+        // Create real baseline artifacts in A (without backup classpath, using A's real module build dir + split APK + included build).
+        seedFullBuildBaseline(
+            projectDir = repoA,
+            withSplitApk = true,
+            withIncludedBuild = true,
+            withDeployedOutputs = true,
+        )
+
+        // Preserve existing run config in B to verify copy does not overwrite B's config or Gradle build dir.
+        val targetPathManager = JuggPathManager(repoB)
+        val targetConfigMarker = File(targetPathManager.runConfigurationsDir, "existing-config.json").apply {
+            parentFile.mkdirs()
+            writeText("""{"id":"keep-me"}""")
+        }
+        val targetGradleMarker = File(repoB, "app/build/keep_target_gradle.txt").apply {
+            parentFile.mkdirs()
+            writeText("untouched")
+        }
+
+        val targetHost = FakeHostBridge(repoB)
+        val copier = CompileCacheCopier(logger)
+        val result = copier.copyProjectCache(repoA, targetHost)
+
+        assertTrue("Expected copy success, got: $result", result.isSuccess)
+        assertEquals("copied", result.outcome)
+        assertTrue(targetHost.reloadCount == 1)
+        assertEquals("""{"id":"keep-me"}""", targetConfigMarker.readText())
+        assertEquals("untouched", targetGradleMarker.readText())
+
+        // Verify zero path references to repoA in B's persisted model, APKs, module_builds, and included builds.
+        val repoAPath = repoA.canonicalPath
+        assertFalse(targetPathManager.gradleProjectInfoFile.readText().contains(repoAPath))
+        assertFalse(File(targetPathManager.compileContextDbDir, "apks/apks.json").readText().contains(repoAPath))
+        assertFalse(File(targetPathManager.compileContextDbDir, "module_builds.json").readText().contains(repoAPath))
+        assertEquals(repoB.canonicalPath, File(targetPathManager.historyProjectDirFile.path).readText())
+        val resolvedIncluded = resolveIncludedBuildSnapshotFiles(targetPathManager.gradleIncludeBuildsFile)
+        assertEquals(1, resolvedIncluded.size)
+        assertFalse(resolvedIncluded.single().readText().contains(repoAPath))
+
+        // Delete A's entire build/jugg and app/build to prove B is completely independent and survives restart.
+        File(repoA, "build").deleteRecursively()
+        File(repoA, "app/build").deleteRecursively()
+
+        val freshTargetHistory = createHistoryManager(repoB)
+        val recovered = freshTargetHistory.tryGetContextRecoverInfoFromDb(isOnInit = true)
+        assertNotNull("B must recover cleanly after A's cache is deleted", recovered)
+        assertEquals(2, recovered!!.compileContextInfo.apkInfos.single().files.size)
+        assertTrue(recovered.compileContextInfo.apkInfos.single().files.all { it.apkFile.isFile })
+        val deployedTypes = recovered.deployedFiles.map { it.type }.toSet()
+        assertTrue(CompileOutput.Type.Dex in deployedTypes)
+        assertTrue(CompileOutput.Type.Res in deployedTypes)
+        assertTrue(recovered.deployedFiles.any { it.apkPath == recovered.compileContextInfo.apkInfos.single().files[1].apkFile.path })
+
+        // Re-running copy on already-ready B must return targetReady without overwriting.
+        val second = copier.copyProjectCache(repoA, targetHost)
+        assertTrue(second.isSuccess)
+        assertEquals("targetReady", second.outcome)
+    }
+
+    @Test
+    fun `copy preserves compiled-but-undeployed v1-v2-v1 inputs without recompiling already deployed files`() {
+        val repoA = initGitAndroidProject("repo-v121-a")
+        val deployedFileRel = "app/src/main/java/com/demo/Deployed.kt"
+        val revertedFileRel = "app/src/main/java/com/demo/Reverted.kt"
+        File(repoA, deployedFileRel).apply { parentFile.mkdirs(); writeText("class Deployed { fun v() = 1 }") }
+        File(repoA, revertedFileRel).apply { parentFile.mkdirs(); writeText("class Reverted { fun v() = 1 }") }
+        runGit(repoA, "add", ".")
+        runGit(repoA, "commit", "-q", "-m", "C1 base")
+
+        val baseCommit = (GitManager.createGitManagerAndTrySearchParent(repoA) as GitManager).getLastCommitHash()!!
+        seedFullBuildBaseline(repoA, fullCommitOverride = baseCommit)
+
+        // Advance Deployed.kt to C5 and record it as incrementally deployed in A's DeployHistoryDb.
+        File(repoA, deployedFileRel).writeText("class Deployed { fun v() = 5 }")
+        runGit(repoA, "add", deployedFileRel)
+        runGit(repoA, "commit", "-q", "-m", "C5 deployed")
+
+        val sourcePathManager = JuggPathManager(repoA)
+        val sourceHandler = FileChangesHandler(repoA, sourcePathManager.juggRootDir, logger)
+        val sourceHistoryDb = DeployHistoryDb(repoA, sourcePathManager.deployHistoryDbDir, sourceHandler, logger)
+        val appModule = ProjectInfoSerializer(sourcePathManager.gradleProjectInfoFile, logger).loadPreservingFile()!!.modules.getValue("app")
+        sourceHistoryDb.beforeIncrementalCompile(
+            listOf(ChangedFile(CompileFile.Type.Kotlin, File(repoA, deployedFileRel), File(repoA, "app/src/main/java"), appModule))
+        )
+        sourceHistoryDb.updateHistoryAfterIncrementalCompile()
+
+        // Now simulate v1 -> v2 compiled-only -> reverted to v1 in live A!
+        val sourceHost = FakeHostBridge(repoA)
+        val revertedFile = File(repoA, revertedFileRel)
+        revertedFile.writeText("class Reverted { fun v() = 2 }")
+        val cf = ChangedFile(CompileFile.Type.Kotlin, revertedFile, File(repoA, "app/src/main/java"), appModule)
+        sourceHost.deployFileManager.addChangedFile(listOf(cf))
+        sourceHost.deployFileManager.updateUncompiledFiles(
+            listOf(CompileFile(CompileFile.Type.Kotlin, revertedFile, File(repoA, "app/src/main/java"), appModule)),
+            emptyList(),
+        )
+        sourceHost.awaitIdleProjectLock()
+        // Revert Reverted.kt back to v1 (matches C1 Git content, while classpath still holds v2!).
+        revertedFile.writeText("class Reverted { fun v() = 1 }")
+
+        // Create worktree B at C5 (same Deployed.kt v5 and Reverted.kt v1).
+        val repoB = addLinkedWorktree(repoA, "repo-v121-b", "feature/v121")
+        val targetHost = FakeHostBridge(repoB, liveSources = mapOf(repoA.canonicalFile to sourceHost.asLiveSource()))
+
+        val copyResult = CompileCacheCopier(logger).copyProjectCache(repoA, targetHost)
+        assertTrue("Copy failed: $copyResult", copyResult.isSuccess)
+        assertEquals("copied", copyResult.outcome)
+
+        // Verify B's disk recovery includes Reverted.kt (forced recompile!) and EXCLUDES Deployed.kt (already deployed at C5!).
+        val targetHistory = createHistoryManager(repoB)
+        val changedSinceFull = targetHistory.getChangedFilesSinceLastFullCompiled()!!.map { it.relativeTo(repoB).path.replace('\\', '/') }
+        assertTrue("Reverted.kt must be forced to recompile, got $changedSinceFull", revertedFileRel in changedSinceFull)
+        assertFalse("Deployed.kt at C5 must not be recompiled, got $changedSinceFull", deployedFileRel in changedSinceFull)
+
+        // Verify filterUnchangedFiles and removeRolledBackFiles NEVER drop Reverted.kt!
+        val filteredUnchanged = targetHistory.filterUnchangedFiles(listOf(File(repoB, revertedFileRel), File(repoB, deployedFileRel)))
+        assertFalse(File(repoB, revertedFileRel) in filteredUnchanged)
+        assertTrue(File(repoB, deployedFileRel) in filteredUnchanged)
+
+        targetHost.deployFileManager.removeRolledBackFiles(listOf(File(repoB, revertedFileRel)))
+        assertTrue(
+            "Forced recompile path must survive rollback filtering",
+            targetHost.deployFileManager.getUncompiledFiles().any { it.file.name == "Reverted.kt" },
+        )
+    }
+
+    @Test
+    fun `copy rejects sourceBusy targetConflict symlink residual source-only class and rolls back on reload failure`() {
+        val repoA = initGitAndroidProject("repo-guard-a")
+        val repoB = addLinkedWorktree(repoA, "repo-guard-b", "feature/guard")
+        seedFullBuildBaseline(repoA)
+        val copier = CompileCacheCopier(logger)
+
+        // 1. Source busy (external file lease held on A).
+        val sourceLock = FileExecutionLockManager(JuggPathManager(repoA), RuntimeIdentity("standalone", "test"), logger)
+        val busyRes = sourceLock.withProjectLock("Busy compile") {
+            copier.copyProjectCache(repoA, FakeHostBridge(repoB))
+        }
+        assertFalse(busyRes.isSuccess)
+        assertEquals("sourceBusy", busyRes.reason)
+
+        // 2. Target conflict (corrupt partial compile_context.db without deleting it).
+        val corruptMarker = File(JuggPathManager(repoB).compileContextDbDir, "complete_flag").apply {
+            parentFile.mkdirs()
+            createNewFile()
+        }
+        val conflictRes = copier.copyProjectCache(repoA, FakeHostBridge(repoB))
+        assertFalse(conflictRes.isSuccess)
+        assertEquals("targetConflict", conflictRes.reason)
+        assertTrue("Must not delete target state on conflict", corruptMarker.isFile)
+        JuggPathManager(repoB).databaseDir.deleteRecursively()
+
+        // 3. Reload failure rolls back B cleanly without leaving partial state.
+        val failingHost = FakeHostBridge(repoB, failReload = true)
+        val failedCopy = copier.copyProjectCache(repoA, failingHost)
+        assertFalse(failedCopy.isSuccess)
+        assertEquals("copyFailed", failedCopy.reason)
+        assertFalse(File(JuggPathManager(repoB).compileContextDbDir, "complete_flag").exists())
+
+        // 4. Residual source-only added class in A absent in B -> incompatible.
+        val extraClassRel = "app/src/main/java/com/demo/OnlyInA.kt"
+        val extraFileA = File(repoA, extraClassRel).apply { parentFile.mkdirs(); writeText("class OnlyInA") }
+        val sourceHost = FakeHostBridge(repoA)
+        val appMod = ProjectInfoSerializer(JuggPathManager(repoA).gradleProjectInfoFile, logger).loadPreservingFile()!!.modules.getValue("app")
+        sourceHost.deployFileManager.addChangedFile(listOf(ChangedFile(CompileFile.Type.Kotlin, extraFileA, File(repoA, "app/src/main/java"), appMod)))
+        sourceHost.deployFileManager.updateUncompiledFiles(
+            listOf(CompileFile(CompileFile.Type.Kotlin, extraFileA, File(repoA, "app/src/main/java"), appMod)), emptyList()
+        )
+        sourceHost.awaitIdleProjectLock()
+        val incompatRes = copier.copyProjectCache(
+            repoA,
+            FakeHostBridge(repoB, liveSources = mapOf(repoA.canonicalFile to sourceHost.asLiveSource())),
+        )
+        assertFalse(incompatRes.isSuccess)
+        assertEquals("incompatible", incompatRes.reason)
+        extraFileA.delete()
+
+        // 5. Symlink inside source build output -> sourceInvalid.
+        val linkTarget = tempFolder.newFile("outside.class").apply { writeText("secret") }
+        val symlinkInBuild = File(repoA, "app/build/tmp/kotlin-classes/debug/Evil.class")
+        Files.createSymbolicLink(symlinkInBuild.toPath(), linkTarget.toPath())
+        val symlinkRes = copier.copyProjectCache(repoA, FakeHostBridge(repoB))
+        assertFalse(symlinkRes.isSuccess)
+        assertEquals("sourceInvalid", symlinkRes.reason)
+        symlinkInBuild.delete()
+    }
+
+    @Test
+    fun `interrupted import transaction recovers original backup on startup`() {
+        val repo = initGitAndroidProject("repo-crash-recover")
+        val pathManager = JuggPathManager(repo)
+        val backupDir = File(pathManager.cacheImportTempDir, "import_123456789abc/backup").apply { mkdirs() }
+        val backupFlag = File(backupDir, "compile_context.db/complete_flag").apply {
+            parentFile.mkdirs()
+            writeText("original")
+        }
+        val partialNew = File(pathManager.compileContextDbDir, "partial.txt").apply {
+            parentFile.mkdirs()
+            writeText("corrupt")
+        }
+        val ideInfo = pathManager.ideProjectInfoFile.apply {
+            parentFile.mkdirs()
+            writeText("""{"ide":"keep"}""")
+        }
+        pathManager.cacheImportTransactionFile.writeText(
+            """{"phase":"COMMITTING","backupDir":"${backupDir.absolutePath.replace("\\", "\\\\")}","readyDir":null}"""
+        )
+
+        CompileCacheCopier.recoverInterruptedTransaction(pathManager, logger)
+
+        assertFalse(pathManager.cacheImportTransactionFile.exists())
+        assertFalse(partialNew.exists())
+        assertTrue(File(pathManager.compileContextDbDir, "complete_flag").isFile)
+        assertEquals("original", File(pathManager.compileContextDbDir, "complete_flag").readText())
+        assertEquals("""{"ide":"keep"}""", ideInfo.readText())
+        assertFalse(backupFlag.exists())
+    }
+
+    @Test
+    fun `interrupted backup preserves untouched directories and replay is idempotent`() {
+        val paths = JuggPathManager(initGitAndroidProject("repo-partial-backup"))
+        val backup = File(paths.cacheImportTempDir, "import_123456789abc/backup")
+        val original = File(backup, "compile_context.db/original").apply { parentFile.mkdirs(); writeText("old") }
+        val untouched = File(paths.deployHistoryDbDir, "history").apply { parentFile.mkdirs(); writeText("history") }
+        val journal = """{"phase":"COMMITTING","backupDir":"${backup.invariantSeparatorsPath}","readyDir":null}"""
+        repeat(2) {
+            paths.cacheImportTransactionFile.writeText(journal)
+            CompileCacheCopier.recoverInterruptedTransaction(paths, logger)
+            assertEquals("history", untouched.readText())
+            assertEquals("old", File(paths.compileContextDbDir, original.name).readText())
+        }
+    }
+
+    @Test
+    fun `startup cleanup never removes unrelated directories named in the journal`() {
+        val paths = JuggPathManager(initGitAndroidProject("repo-stale-journal"))
+        val sentinel = tempFolder.newFolder("other").resolve("keep").apply { writeText("unchanged") }
+        paths.cacheImportTransactionFile.apply {
+            parentFile.mkdirs()
+            writeText("""{"phase":"COMMITTED","backupDir":"${sentinel.parentFile.invariantSeparatorsPath}","readyDir":null}""")
+        }
+        CompileCacheCopier.recoverInterruptedTransaction(paths, logger)
+        assertEquals("unchanged", sentinel.readText())
+    }
+
+    @Test
+    fun `reject partial classpath and stale CI copies before replacing a target`() {
+        val repo = initGitAndroidProject("repo-integrity")
+        seedFullBuildBaseline(repo)
+        val source = FakeHostBridge(repo)
+        val bundle = tempFolder.newFolder("integrity")
+        val copier = CompileCacheCopier(logger)
+        val manifest = requireNotNull(copier.exportCurrentProjectToBundle(source, bundle).manifest)
+        val compiled = bundle.walkTopDown().first { it.name == "Main.class" }
+        compiled.writeBytes(ByteArray(compiled.length().toInt()))
+        assertNotNull(copier.verifyBundleIntegrity(bundle, manifest))
+        compiled.delete()
+        assertNotNull(copier.verifyBundleIntegrity(bundle, manifest))
+        File(source.pathManager.juggRootDir, ".dirty").createNewFile()
+        assertFalse(copier.exportCurrentProjectToBundle(source, tempFolder.newFolder("ci")).isSuccess)
+    }
+
+    @Test
+    fun `commands with sensitive arguments never enter a snapshot`() {
+        val repo = initGitAndroidProject("repo-private")
+        seedFullBuildBaseline(repo)
+        val source = FakeHostBridge(repo)
+        val info = File(source.pathManager.compileContextDbDir, "full_build_info.json")
+        val original = info.readText()
+        val bundle = tempFolder.newFolder("private")
+        for (argument in listOf(
+            "-PserviceToken=TEST_VALUE", "-P repoPassword=TEST_VALUE", "-D repo.api_key=TEST_VALUE",
+            "--project-prop=repoSecret=TEST_VALUE", "--system-prop 'repoCredential=TEST_VALUE'",
+            "-Dorg.gradle.project.privateKey=TEST_VALUE", "-Purl=https://test:TEST_VALUE@example.org",
+        )) {
+            info.writeText(original.replace("assembleDebug", "assembleDebug $argument"))
+            val result = CompileCacheCopier(logger).exportCurrentProjectToBundle(source, bundle)
+            assertFalse(argument, result.isSuccess)
+            assertFalse(result.message.contains("TEST_VALUE"))
+            assertFalse(bundle.walkTopDown().any { it.isFile })
+        }
+    }
+
+    @Test
+    fun `empty live compile can save but a new host cannot certify an earlier compile round`() {
+        val repo = initGitAndroidProject("repo-noop")
+        seedFullBuildBaseline(repo)
+        val first = FakeHostBridge(repo)
+        first.deployHistoryManager.beforeIncrementalCompile(emptyList())
+        val copier = CompileCacheCopier(logger)
+        assertTrue(copier.exportCurrentProjectToBundle(first, tempFolder.newFolder("noop")).isSuccess)
+
+        val input = File(repo, "app/src/main/java/com/demo/Main.kt")
+        val mod = ProjectInfoSerializer(first.pathManager.gradleProjectInfoFile, logger)
+            .loadPreservingFile()!!.modules.getValue("app")
+        val file = CompileFile(CompileFile.Type.Kotlin, input, mod.sourceDirs.first(), mod)
+        first.deployFileManager.updateUncompiledFiles(listOf(file), emptyList())
+        val resumed = FakeHostBridge(repo)
+        resumed.deployHistoryManager.beforeIncrementalCompile(emptyList())
+        resumed.deployFileManager.updateUncompiledFiles(listOf(file), emptyList())
+        val result = copier.exportCurrentProjectToBundle(resumed, tempFolder.newFolder("resumed"))
+        assertEquals("sourceInvalid", result.reason)
+    }
+
+    @Test
+    fun `offline copy rejects pending incremental output even with a readable first round log`() {
+        val repo = initGitAndroidProject("repo-offline")
+        val target = addLinkedWorktree(repo, "repo-offline-copy", "second")
+        seedFullBuildBaseline(repo)
+        val paths = JuggPathManager(repo)
+        File(paths.deployHistoryDbDir, "logs/.deploy_1.log.tmp").apply {
+            parentFile.mkdirs()
+            writeText("ChangedFile[Kotlin, file=com/demo/Main.kt, module=app, extraInfo=null]")
+        }
+        val copy = CompileCacheCopier(logger).copyProjectCache(repo, FakeHostBridge(target))
+        assertEquals("sourceInvalid", copy.reason)
+        assertFalse(JuggPathManager(target).compileContextDbDir.exists())
+    }
+
+    @Test
+    fun `committed incremental deploy with residual files in stagingDir remains exportable`() {
+        val repo = initGitAndroidProject("repo-committed-staging")
+        val target = addLinkedWorktree(repo, "repo-committed-staging-dst", "second")
+        seedFullBuildBaseline(repo)
+        val sourceHost = FakeHostBridge(repo)
+        // Residual files on disk under stagingDir are left behind after normal deploy commit;
+        // once pending logs are committed and in-memory stagingFiles are empty, copy/save must succeed.
+        File(sourceHost.pathManager.stagingDir, "classes/com/demo/Main.dex").apply {
+            parentFile.mkdirs()
+            writeText("committed-dex-artifact")
+        }
+        val copier = CompileCacheCopier(logger)
+        val targetHost = FakeHostBridge(target, liveSources = mapOf(repo.canonicalFile to sourceHost.asLiveSource()))
+        val liveCopy = copier.copyProjectCache(repo, targetHost)
+        assertTrue("Expected live copy after committed deploy to succeed: $liveCopy", liveCopy.isSuccess)
+        assertTrue(copier.exportCurrentProjectToBundle(sourceHost, tempFolder.newFolder("save-after-deploy")).isSuccess)
+    }
+
+    @Test
+    fun `a rejected import retains pending output and leaves concurrent staging intact`() {
+        val a = initGitAndroidProject("repo-rollback-a")
+        val b = addLinkedWorktree(a, "repo-rollback-b", "feature")
+        seedFullBuildBaseline(a)
+        seedFullBuildBaseline(b)
+        val copier = CompileCacheCopier(logger)
+        val target = FakeHostBridge(b)
+        val paths = target.pathManager
+        val other = File(paths.cacheImportTempDir, "copy_abc/bundle/keep").apply { parentFile.mkdirs(); writeText("busy") }
+        CompileCacheCopier.recoverInterruptedTransaction(paths, logger)
+        assertEquals("busy", other.readText())
+        val stage = File(paths.stagingDir, "classes.dex").apply { parentFile.mkdirs(); writeText("old-dex") }
+        val input = File(b, "app/src/main/java/com/demo/Main.kt")
+        val mod = ProjectInfoSerializer(paths.gradleProjectInfoFile, logger).loadPreservingFile()!!.modules.getValue("app")
+        target.deployFileManager.updateUncompiledFiles(
+            listOf(CompileFile(CompileFile.Type.Kotlin, input, mod.sourceDirs.first(), mod)), emptyList()
+        )
+        val bundle = tempFolder.newFolder("rollback")
+        val manifest = requireNotNull(copier.exportCurrentProjectToBundle(FakeHostBridge(a), bundle).manifest)
+        val result = copier.importBundleIntoTarget(bundle, manifest, target, false, false, null) { false }
+        assertEquals("incompatible", result.reason)
+        assertEquals("old-dex", stage.readText())
+        assertTrue(target.deployHistoryManager.getForcedRecompilePaths().contains(input.relativeTo(b).invariantSeparatorsPath))
+        assertTrue(target.deployFileManager.getUncompiledFiles().any { it.file.name == "Main.kt" })
+    }
+
+    @Test
+    fun `import refuses same HEAD deletions during staging and retains staged edits on retry`() {
+        val source = initGitAndroidProject("repo-edits")
+        val target = addLinkedWorktree(source, "target-edits", "feature-edits")
+        seedFullBuildBaseline(source)
+        val bundle = tempFolder.newFolder("edits")
+        val copier = CompileCacheCopier(logger)
+        val manifest = requireNotNull(copier.exportCurrentProjectToBundle(FakeHostBridge(source), bundle).manifest)
+        val host = FakeHostBridge(target)
+        val file = File(target, "app/src/main/java/com/demo/Main.kt")
+        val result = copier.importBundleIntoTarget(bundle, manifest, host, false, false, {
+            check(file.delete())
+            null
+        }, null)
+        assertEquals("incompatible", result.reason)
+        assertEquals(0, host.reloadCount)
+        file.writeText("package com.demo\nclass Main { fun staged() = 1 }")
+        runGit(target, "add", "--", file.relativeTo(target).path)
+        val retry = copier.importBundleIntoTarget(bundle, manifest, host, false, false, null, null)
+        assertTrue(retry.message, retry.isSuccess)
+        assertTrue(host.deployFileManager.getUncompiledFiles().any { it.file.name == "Main.kt" })
+    }
+
+    private fun initGitAndroidProject(name: String): File {
+        val dir = tempFolder.newFolder(name)
+        File(dir, "settings.gradle").writeText("include ':app'\n")
+        File(dir, "app/build.gradle").apply { parentFile.mkdirs(); writeText("// app\n") }
+        File(dir, "app/src/main/java/com/demo/Main.kt").apply {
+            parentFile.mkdirs()
+            writeText("package com.demo\nclass Main\n")
+        }
+        File(dir, "app/src/main/AndroidManifest.xml").apply {
+            parentFile.mkdirs()
+            writeText("<manifest package=\"com.demo\"/>\n")
+        }
+        runGit(dir, "init", "-b", "main")
+        runGit(dir, "config", "user.email", "test@jugg.dev")
+        runGit(dir, "config", "user.name", "Jugg Test")
+        runGit(dir, "add", ".")
+        runGit(dir, "commit", "-q", "-m", "Initial commit")
+        return dir
+    }
+
+    private fun addLinkedWorktree(mainRepo: File, dirName: String, branchName: String): File {
+        val wtDir = File(tempFolder.root, dirName)
+        runGit(mainRepo, "worktree", "add", "-b", branchName, wtDir.absolutePath)
+        return wtDir
+    }
+
+    private fun seedFullBuildBaseline(
+        projectDir: File,
+        withSplitApk: Boolean = false,
+        withIncludedBuild: Boolean = false,
+        withDeployedOutputs: Boolean = false,
+        fullCommitOverride: String? = null,
+    ) {
+        val pathManager = JuggPathManager(projectDir)
+        val kotlinClasses = File(projectDir, "app/build/tmp/kotlin-classes/debug").apply { mkdirs() }
+        File(kotlinClasses, "Main.class").writeBytes(byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte()))
+        val apkDir = File(projectDir, "app/build/outputs/apk/debug").apply { mkdirs() }
+        val baseApk = File(apkDir, "app-debug.apk").also { writeMinimalZipApk(it, "fake-base-apk") }
+        val apkUnits = mutableListOf(ApkFileUnit("com.demo", "app", true, baseApk))
+        if (withSplitApk) {
+            val featureApk = File(apkDir, "feature-debug.apk").also { writeMinimalZipApk(it, "fake-feature-apk") }
+            apkUnits += ApkFileUnit("com.demo", "feature", true, featureApk)
+        }
+        val apkInfos = listOf(ApkInfo(apkUnits, "com.demo"))
+
+        val appModule = ModuleInfo.virtualModule.copy(
+            name = "app",
+            moduleType = ModuleInfo.Type.Application,
+            moduleRootDir = File(projectDir, "app"),
+            projectRootDir = projectDir,
+            sourceDirs = listOf(File(projectDir, "app/src/main/java")),
+            resourceDirs = listOf(File(projectDir, "app/src/main/res")),
+            assetsDirs = listOf(File(projectDir, "app/src/main/assets")),
+            manifestFile = File(projectDir, "app/src/main/AndroidManifest.xml"),
+            buildVariant = "debug",
+            buildPathInfo = ModuleBuildPathInfo(
+                projectRootDir = projectDir,
+                moduleRootDir = File(projectDir, "app"),
+                buildVariant = "debug",
+                buildDirRelativePath = "",
+            ),
+            applicationId = "com.demo",
+        )
+        ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger)
+            .save(JuggProjectInfo(mapOf("app" to appModule), null))
+
+        if (withIncludedBuild) {
+            val incDir = File(projectDir, "included_lib").apply { mkdirs() }
+            val incMod = appModule.copy(
+                name = "included_lib",
+                moduleType = ModuleInfo.Type.Library,
+                moduleRootDir = incDir,
+                sourceDirs = listOf(File(incDir, "src/main/java")),
+                buildPathInfo = ModuleBuildPathInfo(projectDir, incDir, "debug", buildDirRelativePath = ""),
+            )
+            val incFile = File(pathManager.projectInfosDir, "include_build_1_gradle_project_infos.json")
+            ProjectInfoSerializer(incFile, logger).save(JuggProjectInfo(mapOf("included_lib" to incMod), null))
+            pathManager.gradleIncludeBuildsFile.writeText(incFile.absolutePath)
+        }
+
+        val compileContextDb = CompileContextDb(pathManager.juggRootDir, pathManager.compileContextDbDir, logger)
+        compileContextDb.saveCompileContext(
+            FullBuildInfo("./gradlew :app:assembleDebug", BuildTarget.APP, System.currentTimeMillis()),
+            apkInfos,
+            mapOf("app" to appModule),
+        )
+        if (withDeployedOutputs) {
+            val tmpDexDir = tempFolder.newFolder("tmp-dex-${System.nanoTime()}")
+            val dexFile = File(tmpDexDir, "classes.dex").also { writeMinimalValidDex(it) }
+            val tmpResDir = tempFolder.newFolder("tmp-res-${System.nanoTime()}")
+            val arscFile = File(tmpResDir, "resources.arsc").apply { writeBytes("arsc-data".toByteArray()) }
+            val outputs = mutableListOf(
+                CompileOutput(CompileOutput.Type.Dex, dexFile, tmpDexDir),
+                CompileOutput(CompileOutput.Type.Res, arscFile, tmpResDir, baseApk.path),
+            )
+            if (withSplitApk) {
+                outputs += CompileOutput(CompileOutput.Type.Res, arscFile, tmpResDir, apkUnits[1].apkFile.path)
+            }
+            compileContextDb.updateDeployedData(outputs)
+        }
+
+        val commit = fullCommitOverride ?: (GitManager.createGitManagerAndTrySearchParent(projectDir) as GitManager).getLastCommitHash()!!
+        DeployHistoryData(commit, emptyMap(), 0, emptyMap())
+            .save(File(pathManager.deployHistoryDbDir, "deploy_history.json"))
+        pathManager.historyProjectDirFile.parentFile.mkdirs()
+        pathManager.historyProjectDirFile.writeText(projectDir.path)
+    }
+
+    private fun writeMinimalValidDex(target: File) {
+        target.parentFile.mkdirs()
+        // Valid 112-byte DEX 035 header with zero entries, proper endian tag, SHA-1, and Adler32 checksum.
+        val bytes = ByteArray(112)
+        val magic = byteArrayOf('d'.code.toByte(), 'e'.code.toByte(), 'x'.code.toByte(), '\n'.code.toByte(), '0'.code.toByte(), '3'.code.toByte(), '5'.code.toByte(), 0)
+        System.arraycopy(magic, 0, bytes, 0, magic.size)
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        buf.putInt(32, 112) // file_size
+        buf.putInt(36, 112) // header_size
+        buf.putInt(40, 0x12345678) // endian_tag
+        val sha1 = MessageDigest.getInstance("SHA-1").apply { update(bytes, 32, bytes.size - 32) }.digest()
+        System.arraycopy(sha1, 0, bytes, 12, 20)
+        val adler = Adler32().apply { update(bytes, 12, bytes.size - 12) }.value.toInt()
+        buf.putInt(8, adler)
+        target.writeBytes(bytes)
+    }
+
+    private fun writeMinimalZipApk(target: File, payload: String) {
+        target.parentFile.mkdirs()
+        ZipOutputStream(FileOutputStream(target)).use { zip ->
+            zip.putNextEntry(ZipEntry("AndroidManifest.xml"))
+            zip.write(payload.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+    }
+
+    private fun createHistoryManager(projectDir: File): DeployHistoryManager {
+        val pm = JuggPathManager(projectDir)
+        return DeployHistoryManager(pm, FileChangesHandler(projectDir, pm.juggRootDir, logger), logger)
+    }
+
+    private fun runGit(dir: File, vararg args: String) {
+        val proc = ProcessBuilder(listOf("git") + args)
+            .directory(dir)
+            .redirectErrorStream(true)
+            .start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        check(code == 0) { "git ${args.joinToString(" ")} failed ($code): $output" }
+    }
+
+    private inner class FakeHostBridge(
+        projectDir: File,
+        private val liveSources: Map<File, ILiveCacheSourceHost> = emptyMap(),
+        private val failReload: Boolean = false,
+    ) : ICompileCacheHostBridge {
+        override val pathManager = JuggPathManager(projectDir)
+        private val fileChangesHandler = FileChangesHandler(projectDir, pathManager.juggRootDir, logger)
+        override val deployHistoryManager: IDeployHistoryManager = DeployHistoryManager(pathManager, fileChangesHandler, logger)
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
+        private val taskRunner = TaskRunnerManager(
+            logger = logger,
+            deployStateManager = mock(IDeployStateManager::class.java),
+            juggServer = mock(JuggServer::class.java),
+            hostTaskExecutor = object : IHostTaskExecutor {
+                override val isOnEdt = false
+                override fun submit(title: String, cancelText: String, showIndicator: Boolean, action: Runnable) = action.run()
+            },
+            pathManager = pathManager,
+            runtimeType = "standalone",
+            runtimeVersion = "test",
+            coroutineScope = scope,
+        )
+        override val deployFileManager = DeployFileManager(pathManager, taskRunner, logger).also { deployFileManagers += it }
+        var reloadCount = 0
+
+        override fun isCompiling(): Boolean = false
+
+        override fun <T : Any> tryWithProjectWriteLocked(command: String, claimRuntimeOwner: Boolean, action: () -> T): T? {
+            return taskRunner.tryRunProjectWriteLocked(command, claimRuntimeOwner, action)
+        }
+
+        override fun reloadAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean {
+            reloadCount++
+            if (failReload) return false
+            val recover = deployHistoryManager.tryGetContextRecoverInfoFromDb(isOnInit = true) ?: return false
+            val model = ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger).loadPreservingFile() ?: return false
+            deployFileManager.init(recover.compileContextInfo.apkInfos, recover.deployedFiles, null)
+            deployFileManager.setForcedRecompilePaths(forcedRecompileRelativePaths.map { File(pathManager.projectDir, it) })
+            val appModule = model.modules.values.first()
+            val pending = recover.changedFiles.map { f ->
+                ChangedFile(CompileFile.Type.Kotlin, f, appModule.sourceDirs.first(), appModule)
+            }
+            deployFileManager.addChangedFile(pending)
+            return true
+        }
+
+        override fun clearRuntimeStateAfterCacheRollback() {
+            deployFileManager.init(emptyList(), emptyList(), null)
+        }
+
+        override fun findLiveSourceHost(canonicalSourceProjectDir: File): ILiveCacheSourceHost? {
+            return liveSources[canonicalSourceProjectDir]
+        }
+
+        fun awaitIdleProjectLock() {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline) {
+                val acquired = taskRunner.tryRunProjectWriteLocked("Wait for background source index", claimRuntimeOwner = false) { true }
+                if (acquired == true) return
+                Thread.sleep(20)
+            }
+        }
+
+        fun asLiveSource(): ILiveCacheSourceHost = object : ILiveCacheSourceHost {
+            override val pathManager: JuggPathManager get() = this@FakeHostBridge.pathManager
+            override fun isCompiling(): Boolean = false
+            override fun <T : Any> tryWithReadSnapshotLocked(command: String, action: (LiveCacheSourceState) -> T): T? {
+                return taskRunner.tryRunProjectWriteLocked(command, claimRuntimeOwner = false) {
+                    action(
+                        LiveCacheSourceState(
+                            pathManager = this@FakeHostBridge.pathManager,
+                            ownsPendingCompileLog = deployHistoryManager.ownsPendingCompileLog,
+                            compiledSinceLastDeployPaths = deployFileManager.getCompiledSinceLastDeployPaths(),
+                            forcedRecompileRelativePaths = deployHistoryManager.getForcedRecompilePaths(),
+                            hasPendingStagingOutputs = deployFileManager.getStagingFiles().isNotEmpty(),
+                        )
+                    )
+                }
+            }
+        }
+    }
+}

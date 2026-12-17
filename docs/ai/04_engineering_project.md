@@ -1,6 +1,6 @@
 # Engineering: Project Model and Gradle Information
 
-> Last verified: 2026-12-16
+> Last verified: 2026-12-17
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Scope
@@ -16,7 +16,8 @@ This page explains the Gradle, IDE, and included-build snapshots that form the e
 | `GradleVariantCollector` | `main/src/main/java/com/sickworm/intellij/jugg/gradle/script/GradleVariantCollector.kt` | Android Components variant fallback when legacy AGP variant APIs are unavailable |
 | `ProjectInfoSerializerInGradle` / `ProjectInfoSerializer` | `main/src/main/java/com/sickworm/intellij/jugg/gradle/script/ProjectInfoSerializerInGradle.kt`, `main/src/main/java/com/sickworm/intellij/jugg/project/info/ProjectInfoSerializer.kt` | Groovy/JSON output and IDE/Gson read compatibility |
 | `JuggProjectInfoMerger` / `ModulePathMergePolicy` | `main/src/main/java/com/sickworm/intellij/jugg/project/info/` | Reconciles IDE, primary Gradle, and included-build module identity and dependencies |
-| `IProjectModelSource` / `GradleProjectModelSource` | `main/src/main/java/com/sickworm/intellij/jugg/project/info/ProjectModelSource.kt` | Gradle-only model for standalone/IDE-free runs |
+| `IProjectModelSource` / `GradleProjectModelSource` | `main/src/main/java/com/sickworm/intellij/jugg/project/info/ProjectModelSource.kt` | Gradle-only model for standalone/IDE-free runs and shared `resolveIncludedBuildSnapshotFiles()` lookup |
+| `ProjectInfoRelocator` | `main/src/main/java/com/sickworm/intellij/jugg/project/info/ProjectInfoRelocator.kt` | Pure path relocation (root equality, non-standard build dirs, KMP fragments, OS root aliases) and optional signing/option credential sanitization shared by CI and cache copy/snapshots |
 | `IdeaProjectModelSource` | `idea/src/main/java/com/sickworm/intellij/jugg/compiler/context/IdeaProjectModelSource.kt` | IDE model plus Gradle snapshot source for IDEA |
 | `CompileContextManager` / `BaseCompileContext` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/context/` | Applies effective model, custom classpath, and compatible compile-context recovery |
 | `GradleProjectInfoLocalFetchManager` | `main/src/main/java/com/sickworm/intellij/jugg/project/dependency/GradleProjectInfoLocalFetchManager.kt` | Local Gradle read scheduling and missing-snapshot/remote-init completion |

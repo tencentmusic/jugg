@@ -38,6 +38,8 @@ Before each incremental compilation, Jugg checks whether the current Run can con
 
 These decisions happen before local artifacts are generated. After entering Gradle, the current Run does not also execute a separate incremental compilation.
 
+Before prompting or falling back to a full Gradle build, Jugg checks whether a matching snapshot saved via `jugg cache save` exists for the current Git branch, build target, and compile command. If one matches, Jugg attempts once to restore it and re-verify incremental readiness—rolling back cleanly to the original fallback decision if the restored baseline still cannot continue incrementally. Explicit Force Gradle runs, `jugg status`, detached `HEAD`, device-only failures, and recovery after a failed Gradle build skip automatic snapshot recovery. For newly created Git worktrees, you can also seed the initial baseline from an existing checkout with `jugg cache copy --from <source-dir>`.
+
 ## Build file changes: distinguish dependencies from the project model
 
 After `build.gradle`, `settings.gradle`, or a version catalog changes, Jugg must determine whether the change affects dependency content or the entire project model.

@@ -1,6 +1,6 @@
 # Compilation System: Control Flow
 
-> Last verified: 2026-10-27
+> Last verified: 2026-12-17
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Scope
@@ -59,9 +59,11 @@ JuggCompilerHelper.compile()
   -> non-null precheck result: run Gradle and refresh baseline
 ```
 
-The excessive-change confirmation is enabled by default; disabling `isConfirmFallbackWhenTooManyChanges` requests Gradle directly. The prompt's **Continue** applies only to this Run; later build/dependency checks can still require Gradle. A previous failed full build and a missing baseline force a build directly. Incremental source errors normally fail the current Run and do not automatically start Gradle. The next Run may choose fallback under the no-change policy. A no-change Run can instead deploy directly for first run on a device, project switch, Debug, or androidTest, or follow the user's fallback/dry-deploy choice. A direct-deploy notification counts already compiled, undeployed files; it reports zero only when none exist and does not mean those files were recompiled in this Run.
+The excessive-change confirmation is enabled by default; disabling `isConfirmFallbackWhenTooManyChanges` requests Gradle directly. The prompt's **Continue** applies only to this Run; later build/dependency checks can still require Gradle. A previous failed full build forces a build directly. A missing baseline first allows compatible snapshot recovery. Incremental source errors normally fail the current Run and do not automatically start Gradle. The next Run may choose fallback under the no-change policy. A no-change Run can instead deploy directly for first run on a device, project switch, Debug, or androidTest, or follow the user's fallback/dry-deploy choice. A direct-deploy notification counts already compiled, undeployed files; it reports zero only when none exist and does not mean those files were recompiled in this Run.
 
 `checkFallback()` is a side-effect-free status precheck: baseline, project info, device/deploy state, then excessive changes. It has no Run options or dialogs, so it cannot report Force Gradle, a BuildTarget/command switch, or dependency confirmation. Interpret its reason as a status prediction, not the actual Run decision. MCP/CLI `isSkipDeploy` skips deployment after compilation; it does not bypass `updateDeployState()` or the compile fallback decision.
+
+Before prompting or falling back to full Gradle in `preprocessIncrementalCompile()`, shared `JuggCompilerHelper` can attempt at most one automatic cache-snapshot recovery through `CompileCacheSnapshotStore` (metadata-only filter by project key, current non-detached Git branch, `BuildTarget`, `compileCommand`, model version, and compatible settings revisions). It runs before `TooManyChanges` and build-file confirmation prompts, cancels and joins the in-flight Git scan before reload, validates the reloaded state via `isPrecheckSatisfiedAfterAutoRecovery()`, and rolls back cleanly on reload or validation failure. Auto-recovery is skipped for `isForceGradleCompile`, `isGradleCacheRefreshRequested`, `checkFallback()`, detached HEAD, `isLastFullCompileFailed`, and device-only failures.
 
 Manual Force Gradle and the no-change fallback confirmation can request `--no-build-cache --rerun-tasks` for that build only. The compile command comparison logs `last=` and `current=`; a mismatch may reflect a different task or Jugg configuration.
 

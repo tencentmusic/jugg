@@ -1,7 +1,7 @@
 ---
 name: jugg-android-dev-loop
-version: 1.0.59
-date: 2026-12-11
+version: 1.0.62
+date: 2026-12-17
 description: >-
   Use when editing source files (Java/Kotlin/XML/layout/AndroidManifest/Gradle)
   in an Android project, building/deploying/verifying an Android app, or
@@ -41,7 +41,7 @@ Collect mandatory variables before any action. For install-only requests, skip J
 | `hasAutoRunEntry` | `true` only when the user has **explicitly declared** the entry's fully-qualified method (e.g. `com.myapp.Test.run`) in the prompt or current context. See **§ Auto-Run Entry**. | Default `false`. Never infer from code search. |
 | `enabledAndroidTest` | Project status context. Reuse existing credible context first, e.g. a hook block's `Jugg status` plain key-value output. If absent, run `python3 {SKILL_DIR}/scripts/jugg.py --console=json status` and read `data.enabledAndroidTest`. | Default unknown. Do not assume. |
 
-The CLI resolves the Runtime that owns `projectDir` across IDEA and standalone MCP ports. Automatic selection prefers an IDEA Runtime that owns the project; only when no matching IDEA Runtime exists does it select an owning standalone Runtime or reuse a running standalone daemon. Use `--runtime idea|standalone` to override automatic selection. A command keeps its selected Runtime for its full lifetime, including compile status polling, and does not migrate when ownership changes. If no Runtime owns the project, the CLI automatically registers it in the reused standalone daemon on the first valid request; only the absence of any standalone daemon starts a new process, with launch attempts serialized globally. Standalone build commands create the current build profile on demand before compiling. Global `--serial` overrides IDEA selection or standalone `ANDROID_SERIAL` for one device-related request. Without it, compile/status/device listing do not require one device, deploy/test commands target all selected devices, restart restarts all selected devices, and single-device operations return `MULTIPLE_DEVICE`. Reports accept but ignore `--serial` and collect all target-device logs. Standalone supports all 22 public MCP tools and CLI commands, including build, deploy, clean reinstall, `instrument`, `run-config`, `remote-command`, UI interaction and inspection, Activity stack, and log waiting. Check the connected Runtime's capabilities through `jugg version`. Only Debug attach requires IDEA. The local `stop` command stops all standalone projects without connecting to or starting a Runtime.
+The CLI resolves the Runtime that owns `projectDir` across IDEA and standalone MCP ports. Automatic selection prefers an IDEA Runtime that owns the project; only when no matching IDEA Runtime exists does it select an owning standalone Runtime or reuse a running standalone daemon. Use `--runtime idea|standalone` to override automatic selection. A command keeps its selected Runtime for its full lifetime, including compile status polling, and does not migrate when ownership changes. If no Runtime owns the project, the CLI automatically registers it in the reused standalone daemon on the first valid request; only the absence of any standalone daemon starts a new process, with launch attempts serialized globally. Standalone build commands create the current build profile on demand before compiling. Global `--serial` overrides IDEA selection or standalone `ANDROID_SERIAL` for one device-related request. Without it, compile/status/device listing do not require one device, deploy/test commands target all selected devices, restart restarts all selected devices, and single-device operations return `MULTIPLE_DEVICE`. Reports accept but ignore `--serial` and collect all target-device logs. Standalone supports all 23 public MCP tools and CLI commands, including build, deploy, clean reinstall, `cache`, `instrument`, `run-config`, `remote-command`, UI interaction and inspection, Activity stack, and log waiting. Check the connected Runtime's capabilities through `jugg version`. Only Debug attach requires IDEA. The local `stop` command stops all standalone projects without connecting to or starting a Runtime.
 
 ---
 
@@ -67,7 +67,7 @@ else:
 | compile/deploy | `references/flow_compile_deploy.md` | `references/error_patterns.md`, `references/policy_incremental_compile_limits.md`, `references/special_build_environments.md` |
 | verify with auto-run entry | `references/flow_with_auto_run.md` | `references/guide_write_auto_run_entry_code.md`, `references/error_patterns.md` |
 
-Before any build command, check `references/policy_incremental_compile_limits.md`. Load `references/special_build_environments.md` only when changes involve Flutter/C++(NDK), minified/release variants, non-debuggable APKs, system apps, or custom install/sign scripts; load other supplementary references on demand.
+Before any build command, check `references/policy_incremental_compile_limits.md` and—when working in a newly created linked worktree without a baseline—follow the cross-worktree cache reuse steps in `references/flow_compile_deploy.md`. Load `references/special_build_environments.md` only when changes involve Flutter/C++(NDK), minified/release variants, non-debuggable APKs, system apps, or custom install/sign scripts; load other supplementary references on demand.
 
 ---
 
@@ -104,6 +104,7 @@ Completion means the compile/deploy job reached a terminal state; CLI does not a
 | `deploy` | Compile + deploy to device (`--always-restart-app false` allows hot reload) | Need to launch/run app to inspect runtime/UI state, or perform device-side verification |
 | `gradle-build` | Full Gradle compile fallback | Direct fallback required by policy, or `deploy`/`compile` retries exhausted |
 | `clean-reinstall` | Clear app data (compat with apply changes) + launch device | **Only** for clearing app data (never run `adb shell pm clear` or manual reinstall — they wipe Jugg incremental deploy state) |
+| `cache` | Copy cache from another worktree (`copy --from`), or `save`/`restore`/`list`/`drop` snapshots | Reuse a compatible baseline across worktrees or preserve a branch baseline before switching |
 | `instrument` | Run androidTest | Verify android test result |
 
 - Check both `isCompileSuccess` and `isDeploySuccess` on `deploy` completion; a top-level `status=OK` alone or a 0-compiled-files message does not prove no deploy action occurred.

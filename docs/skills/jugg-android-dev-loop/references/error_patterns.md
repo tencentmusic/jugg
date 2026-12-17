@@ -156,4 +156,40 @@ Schema: `id, stage(compile|deploy|runtime|observe), signature{includes,regex}, d
   confidence_hint: 0.98
   auto_apply: true
 
+- id: cache_source_or_target_busy
+  stage: compile
+  signature: {includes: ["sourceBusy", "targetBusy", "snapshotBusy"]}
+  diagnosis: source checkout, target checkout, or snapshot is actively compiling or locked by another Jugg operation
+  fix_strategy: wait_for_active_operation_to_finish_then_recheck_status_before_retrying
+  fix_scope: low
+  confidence_hint: 0.95
+  auto_apply: false
+
+- id: cache_target_conflict_or_incompatible
+  stage: compile
+  signature: {includes: ["targetConflict", "incompatible", "sourceInvalid", "sourceMissing"]}
+  diagnosis: target has partial/damaged Jugg state or source cache is incompatible (missing commit, deleted/renamed inputs, missing dependencies, or invalidated by global settings)
+  fix_strategy: do_not_delete_target_cache_blindly; fall_back_to_target_normal_compile_or_rebuild_source_baseline
+  fix_scope: low
+  confidence_hint: 0.93
+  auto_apply: false
+
+- id: cache_quota_exceeded
+  stage: compile
+  signature: {includes: ["quotaExceeded", "insufficientDiskSpace"]}
+  diagnosis: snapshot save exceeds maxCacheSnapshotsPerProject, maxCacheSnapshotSizeGiB, or free disk space; existing snapshots were preserved
+  fix_strategy: report_deficit_and_droppable_ids_to_user; do_not_auto_drop_without_authorization
+  fix_scope: low
+  confidence_hint: 0.98
+  auto_apply: false
+
+- id: cache_detached_head_or_not_found
+  stage: compile
+  signature: {includes: ["detachedHeadRequiresName", "snapshotNotFound"]}
+  diagnosis: detached HEAD requires explicit --name for save/restore, or requested snapshot/ID does not exist
+  fix_strategy: inspect_jugg_cache_list_or_pass_explicit_name
+  fix_scope: low
+  confidence_hint: 0.96
+  auto_apply: false
+
 ```
