@@ -112,7 +112,7 @@ Install Jugg CLI and configure skills/hooks for my installed AI coding agents:
 3. Verify with `jugg version` and `jugg install-skills --list` and summarize the result.
 ```
 
-> By default, the installer selects the latest `4.0+` stable GitHub release and automatically falls back to `canary-nightly` while the latest stable release is `< 4.0`. Pass `--channel canary|dev` or `--version <ver>` (`$env:JUGG_CHANNEL` / `$env:JUGG_VERSION` on Windows) to override. Omit `--install-skills` if you only want the CLI.
+> By default, the installer downloads the latest stable GitHub release. Pass `--channel canary|dev` or `--version <ver>` (`$env:JUGG_CHANNEL` / `$env:JUGG_VERSION` on Windows) to override. Omit `--install-skills` if you only want the CLI.
 
 Then run inside any Android project:
 

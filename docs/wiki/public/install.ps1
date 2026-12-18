@@ -14,7 +14,7 @@ try {
 
 $GitHubBase = if ($env:JUGG_GITHUB_BASE) { $env:JUGG_GITHUB_BASE.TrimEnd('/') } else { "https://github.com" }
 $GitHubRepo = if ($env:JUGG_GITHUB_REPO) { $env:JUGG_GITHUB_REPO } else { "tencentmusic/jugg" }
-$Channel = if ($env:JUGG_CHANNEL) { $env:JUGG_CHANNEL } else { "auto" }
+$Channel = if ($env:JUGG_CHANNEL) { $env:JUGG_CHANNEL } else { "stable" }
 $Version = if ($env:JUGG_VERSION) { $env:JUGG_VERSION } else { "" }
 $DownloadUrl = if ($env:JUGG_DOWNLOAD_URL) { $env:JUGG_DOWNLOAD_URL } else { "" }
 $ExplicitSha256Url = [bool]$env:JUGG_SHA256_URL
@@ -185,59 +185,35 @@ if ($DownloadUrl) {
     $JuggChannelLabel = "release"
 } else {
     switch ($Channel) {
-        { $_ -in @("auto", "stable") } {
+        "stable" {
             $latestTag = Resolve-LatestTag "$GitHubBase/$GitHubRepo/releases/latest"
-            if ($latestTag) {
-                $cleanVersion = $latestTag -replace '^v', ''
-                if (Test-CliSupportedVersion $cleanVersion) {
-                    $DownloadUrl = "$GitHubBase/$GitHubRepo/releases/download/$latestTag/jugg-$cleanVersion-release.zip"
-                    if (-not $ExplicitSha256Url) {
-                        $Sha256Url = "$DownloadUrl.sha256"
-                    }
-                    $JuggLabel = $cleanVersion
-                    $JuggChannelLabel = "release"
-                } elseif ($Channel -eq "auto") {
-                    Write-Host "Latest stable release $latestTag does not include standalone CLI (requires 4.0+); falling back to canary-nightly."
-                    $DownloadUrl = "$GitHubBase/$GitHubRepo/releases/download/canary-nightly/jugg-canary-nightly.zip"
-                    if (-not $ExplicitSha256Url) {
-                        $Sha256Url = "$DownloadUrl.sha256"
-                    }
-                    $JuggLabel = "canary-nightly"
-                    $JuggChannelLabel = "canary"
-                } else {
-                    throw "jugg-cli: latest stable release $latestTag does not include standalone CLI (requires 4.0+). Re-run with `$env:JUGG_CHANNEL='canary' or 'dev'."
-                }
-            } elseif ($Channel -eq "auto") {
-                Write-Host "Could not resolve latest stable release; falling back to canary-nightly."
-                $DownloadUrl = "$GitHubBase/$GitHubRepo/releases/download/canary-nightly/jugg-canary-nightly.zip"
-                if (-not $ExplicitSha256Url) {
-                    $Sha256Url = "$DownloadUrl.sha256"
-                }
-                $JuggLabel = "canary-nightly"
-                $JuggChannelLabel = "canary"
-            } else {
+            if (-not $latestTag) {
                 throw "jugg-cli: failed to resolve latest stable release from $GitHubBase/$GitHubRepo/releases/latest."
             }
+            $cleanVersion = $latestTag -replace '^v', ''
+            if (-not (Test-CliSupportedVersion $cleanVersion)) {
+                throw "jugg-cli: latest stable release $latestTag does not include standalone CLI (requires 4.0+). Re-run with `$env:JUGG_CHANNEL='canary' or 'dev'."
+            }
+            $DownloadUrl = "$GitHubBase/$GitHubRepo/releases/download/$latestTag/jugg-$cleanVersion-release.zip"
+            $JuggLabel = $cleanVersion
+            $JuggChannelLabel = "release"
         }
         "canary" {
             $DownloadUrl = "$GitHubBase/$GitHubRepo/releases/download/canary-nightly/jugg-canary-nightly.zip"
-            if (-not $ExplicitSha256Url) {
-                $Sha256Url = "$DownloadUrl.sha256"
-            }
             $JuggLabel = "canary-nightly"
             $JuggChannelLabel = "canary"
         }
         "dev" {
             $DownloadUrl = "$GitHubBase/$GitHubRepo/releases/download/dev-latest/jugg-dev.zip"
-            if (-not $ExplicitSha256Url) {
-                $Sha256Url = "$DownloadUrl.sha256"
-            }
             $JuggLabel = "dev-latest"
             $JuggChannelLabel = "dev"
         }
         default {
-            throw "jugg-cli: unsupported channel '$Channel' (expected auto, stable, canary, or dev)."
+            throw "jugg-cli: unsupported channel '$Channel' (expected stable, canary, or dev)."
         }
+    }
+    if (-not $ExplicitSha256Url) {
+        $Sha256Url = "$DownloadUrl.sha256"
     }
 }
 

@@ -219,8 +219,8 @@ class InstallCliScriptsTest(unittest.TestCase):
         proc = subprocess.run(["/bin/sh", "-n", str(INSTALL_SH)], text=True, capture_output=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
-    def test_auto_channel_falls_back_to_canary_when_latest_stable_is_below_4(self) -> None:
-        canary_zip = build_fake_plugin_zip("4.0.7-canary.20261217.30")
+    def test_canary_channel_installs_and_forwards_install_skills_args(self) -> None:
+        canary_zip = build_fake_plugin_zip("4.0.8-canary.20261218.30")
         canary_sha = hashlib.sha256(canary_zip).hexdigest()
         assets = {
             "/tencentmusic/jugg/releases/download/canary-nightly/jugg-canary-nightly.zip": canary_zip,
@@ -228,15 +228,14 @@ class InstallCliScriptsTest(unittest.TestCase):
                 f"{canary_sha}  jugg-canary-nightly.zip\n".encode("utf-8")
             ),
         }
-        with _MockGitHubServer(latest_tag="3.6.11", assets=assets) as server:
+        with _MockGitHubServer(latest_tag="4.0.8", assets=assets) as server:
             proc = self._run_install_sh(
-                ["--install-skills", "--agents", "claude,codex", "--no-hooks"],
+                ["--channel", "canary", "--install-skills", "--agents", "claude,codex", "--no-hooks"],
                 {"JUGG_GITHUB_BASE": server.base_url},
             )
             self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
-            self.assertIn("3.6.11", proc.stdout)
             self.assertIn("canary-nightly", proc.stdout)
-            self.assertIn("4.0.7-canary.20261217.30", proc.stdout)
+            self.assertIn("4.0.8-canary.20261218.30", proc.stdout)
 
         symlink_path = self.fake_home / ".local" / "bin" / "jugg"
         self.assertTrue(symlink_path.is_symlink())
@@ -253,26 +252,26 @@ class InstallCliScriptsTest(unittest.TestCase):
             (self.fake_home / ".jugg" / "install_skills_java_opts.txt").read_text(encoding="utf-8"),
         )
 
-    def test_auto_channel_selects_stable_release_when_latest_is_4_or_newer(self) -> None:
-        stable_zip = build_fake_plugin_zip("4.0.7-release")
+    def test_default_stable_channel_selects_latest_release(self) -> None:
+        stable_zip = build_fake_plugin_zip("4.0.8-release")
         stable_sha = hashlib.sha256(stable_zip).hexdigest()
         assets = {
-            "/tencentmusic/jugg/releases/download/4.0.7/jugg-4.0.7-release.zip": stable_zip,
-            "/tencentmusic/jugg/releases/download/4.0.7/jugg-4.0.7-release.zip.sha256": (
-                f"{stable_sha}  jugg-4.0.7-release.zip\n".encode("utf-8")
+            "/tencentmusic/jugg/releases/download/4.0.8/jugg-4.0.8-release.zip": stable_zip,
+            "/tencentmusic/jugg/releases/download/4.0.8/jugg-4.0.8-release.zip.sha256": (
+                f"{stable_sha}  jugg-4.0.8-release.zip\n".encode("utf-8")
             ),
         }
-        with _MockGitHubServer(latest_tag="4.0.7", assets=assets) as server:
+        with _MockGitHubServer(latest_tag="4.0.8", assets=assets) as server:
             proc = self._run_install_sh([], {"JUGG_GITHUB_BASE": server.base_url})
             self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
-            self.assertIn("4.0.7-release", proc.stdout)
+            self.assertIn("4.0.8-release", proc.stdout)
             self.assertIn("Next step: run 'jugg install-skills'", proc.stdout)
             self.assertFalse((self.fake_home / ".jugg" / "install_skills_args.txt").exists())
 
-    def test_explicit_stable_channel_fails_when_latest_stable_is_below_4(self) -> None:
+    def test_default_stable_channel_fails_when_latest_stable_is_below_4(self) -> None:
         with _MockGitHubServer(latest_tag="3.6.11", assets={}) as server:
             proc = self._run_install_sh(
-                ["--channel", "stable"],
+                [],
                 {"JUGG_GITHUB_BASE": server.base_url},
             )
             self.assertNotEqual(proc.returncode, 0)
@@ -321,15 +320,15 @@ class InstallCliScriptsTest(unittest.TestCase):
             self.assertFalse((self.fake_home / ".jugg" / "bin" / "jugg").exists())
 
     def test_piped_stdin_install_skills_without_trailing_args_succeeds(self) -> None:
-        canary_zip = build_fake_plugin_zip("4.0.7-canary.20261217.31")
-        canary_sha = hashlib.sha256(canary_zip).hexdigest()
+        stable_zip = build_fake_plugin_zip("4.0.8-release")
+        stable_sha = hashlib.sha256(stable_zip).hexdigest()
         assets = {
-            "/tencentmusic/jugg/releases/download/canary-nightly/jugg-canary-nightly.zip": canary_zip,
-            "/tencentmusic/jugg/releases/download/canary-nightly/jugg-canary-nightly.zip.sha256": (
-                f"{canary_sha}  jugg-canary-nightly.zip\n".encode("utf-8")
+            "/tencentmusic/jugg/releases/download/4.0.8/jugg-4.0.8-release.zip": stable_zip,
+            "/tencentmusic/jugg/releases/download/4.0.8/jugg-4.0.8-release.zip.sha256": (
+                f"{stable_sha}  jugg-4.0.8-release.zip\n".encode("utf-8")
             ),
         }
-        with _MockGitHubServer(latest_tag="3.6.11", assets=assets) as server:
+        with _MockGitHubServer(latest_tag="4.0.8", assets=assets) as server:
             env = os.environ.copy()
             env["HOME"] = str(self.fake_home)
             env["PATH"] = f"{self.fake_bin}:{env.get('PATH', '')}"

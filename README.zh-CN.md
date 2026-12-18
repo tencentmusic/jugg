@@ -112,7 +112,7 @@ $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps
 3. 执行 `jugg version` 和 `jugg install-skills --list` 验证安装结果并汇总输出。
 ```
 
-> 默认优先选择最新的 `4.0+` 稳定版 GitHub Release；在稳定版尚未发布 `4.0+` 时，自动回退到 `canary-nightly`。可通过 `--channel canary|dev` 或 `--version <ver>`（Windows 下设置 `$env:JUGG_CHANNEL` / `$env:JUGG_VERSION`）显式指定；若只需安装 CLI，去掉 `--install-skills` 即可。
+> 默认安装最新的稳定版 GitHub Release。可通过 `--channel canary|dev` 或 `--version <ver>`（Windows 下设置 `$env:JUGG_CHANNEL` / `$env:JUGG_VERSION`）显式指定；若只需安装 CLI，去掉 `--install-skills` 即可。
 
 安装完成后，在任意 Android 工程目录下直接运行：
 

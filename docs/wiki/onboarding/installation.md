@@ -67,11 +67,10 @@ Install Jugg CLI and configure skills/hooks for my installed AI coding agents:
 
 | Option / Env var | Behavior |
 |---|---|
-| Default (`--channel auto`) | Checks GitHub `releases/latest` (via redirect, without GitHub REST API rate limits). Uses the latest `4.0+` stable release when available, and automatically falls back to `canary-nightly` while `releases/latest` is `< 4.0`. |
-| `--channel stable` (`JUGG_CHANNEL=stable`) | Requires a `4.0+` stable release; fails instead of falling back to prereleases. |
+| Default (`--channel stable`) | Resolves GitHub `releases/latest` (via redirect, without GitHub REST API rate limits) and installs the latest `4.0+` stable release. |
 | `--channel canary` (`JUGG_CHANNEL=canary`) | Installs the rolling `canary-nightly` build (potentially unverified prerelease). |
 | `--channel dev` (`JUGG_CHANNEL=dev`) | Installs the rolling `dev-latest` build from `main` (unverified). |
-| `--version <ver>` (`JUGG_VERSION=<ver>`) | Installs a specific `4.0+` tagged release (for example `4.0.7`). |
+| `--version <ver>` (`JUGG_VERSION=<ver>`) | Installs a specific `4.0+` tagged release (for example `4.0.8`). |
 | `--install-skills [args...]` (`JUGG_INSTALL_SKILLS=1`) | Runs `jugg install-skills` after installation; any trailing flags (such as `--agents claude,codex --no-hooks`) are forwarded. On Windows, pass extra arguments via `JUGG_INSTALL_SKILLS_ARGS`. |
 | `JUGG_GITHUB_BASE` | Replaces `https://github.com` with a custom mirror prefix when direct GitHub access is slow. |
 

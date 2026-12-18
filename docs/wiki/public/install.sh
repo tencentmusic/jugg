@@ -13,10 +13,8 @@ print_usage() {
 Usage: install.sh [options] [--install-skills [install-skills args...]]
 
 Options:
-  --channel <auto|stable|canary|dev>  Release channel (default: auto).
-                                      'auto' prefers the latest 4.0+ stable release and
-                                      falls back to canary-nightly while latest is < 4.0.
-  --version <ver>                     Install a specific 4.0+ release version (e.g. 4.0.7).
+  --channel <stable|canary|dev>       Release channel (default: stable).
+  --version <ver>                     Install a specific 4.0+ release version (e.g. 4.0.8).
   --managed-by=<owner>                Pass installer ownership metadata to standalone install.sh.
   --install-skills [args...]          Run 'jugg install-skills' after installing CLI; remaining
                                       arguments are forwarded to 'jugg install-skills'.
@@ -175,7 +173,7 @@ main() {
   GITHUB_BASE="${JUGG_GITHUB_BASE:-https://github.com}"
   GITHUB_BASE="${GITHUB_BASE%/}"
   GITHUB_REPO="${JUGG_GITHUB_REPO:-tencentmusic/jugg}"
-  CHANNEL="${JUGG_CHANNEL:-auto}"
+  CHANNEL="${JUGG_CHANNEL:-stable}"
   VERSION="${JUGG_VERSION:-}"
   DOWNLOAD_URL="${JUGG_DOWNLOAD_URL:-}"
   EXPLICIT_SHA256_URL=0
@@ -198,7 +196,7 @@ main() {
         ;;
       --channel)
         if [ "$#" -lt 2 ]; then
-          echo "jugg-cli: --channel requires a value (auto|stable|canary|dev)." >&2
+          echo "jugg-cli: --channel requires a value (stable|canary|dev)." >&2
           exit 2
         fi
         CHANNEL="$2"
@@ -288,65 +286,39 @@ main() {
     JUGG_CHANNEL_LABEL="release"
   else
     case "$CHANNEL" in
-      auto|stable)
+      stable)
         LATEST_URL="${GITHUB_BASE}/${GITHUB_REPO}/releases/latest"
-        if LATEST_TAG="$(resolve_latest_tag "$LATEST_URL")"; then
-          CLEAN_VERSION="${LATEST_TAG#v}"
-          if is_cli_supported_version "$CLEAN_VERSION"; then
-            DOWNLOAD_URL="${GITHUB_BASE}/${GITHUB_REPO}/releases/download/${LATEST_TAG}/jugg-${CLEAN_VERSION}-release.zip"
-            if [ "$EXPLICIT_SHA256_URL" = "0" ]; then
-              SHA256_URL="${DOWNLOAD_URL}.sha256"
-            fi
-            JUGG_LABEL="$CLEAN_VERSION"
-            JUGG_CHANNEL_LABEL="release"
-          elif [ "$CHANNEL" = "auto" ]; then
-            echo "Latest stable release ${LATEST_TAG} does not include standalone CLI (requires 4.0+); falling back to canary-nightly."
-            DOWNLOAD_URL="${GITHUB_BASE}/${GITHUB_REPO}/releases/download/canary-nightly/jugg-canary-nightly.zip"
-            if [ "$EXPLICIT_SHA256_URL" = "0" ]; then
-              SHA256_URL="${DOWNLOAD_URL}.sha256"
-            fi
-            JUGG_LABEL="canary-nightly"
-            JUGG_CHANNEL_LABEL="canary"
-          else
-            echo "jugg-cli: latest stable release ${LATEST_TAG} does not include standalone CLI (requires 4.0+). Re-run with --channel canary or --channel dev." >&2
-            exit 1
-          fi
-        else
-          if [ "$CHANNEL" = "auto" ]; then
-            echo "Could not resolve latest stable release; falling back to canary-nightly."
-            DOWNLOAD_URL="${GITHUB_BASE}/${GITHUB_REPO}/releases/download/canary-nightly/jugg-canary-nightly.zip"
-            if [ "$EXPLICIT_SHA256_URL" = "0" ]; then
-              SHA256_URL="${DOWNLOAD_URL}.sha256"
-            fi
-            JUGG_LABEL="canary-nightly"
-            JUGG_CHANNEL_LABEL="canary"
-          else
-            echo "jugg-cli: failed to resolve latest stable release from ${LATEST_URL}." >&2
-            exit 1
-          fi
+        if ! LATEST_TAG="$(resolve_latest_tag "$LATEST_URL")"; then
+          echo "jugg-cli: failed to resolve latest stable release from ${LATEST_URL}." >&2
+          exit 1
         fi
+        CLEAN_VERSION="${LATEST_TAG#v}"
+        if ! is_cli_supported_version "$CLEAN_VERSION"; then
+          echo "jugg-cli: latest stable release ${LATEST_TAG} does not include standalone CLI (requires 4.0+). Re-run with --channel canary or --channel dev." >&2
+          exit 1
+        fi
+        DOWNLOAD_URL="${GITHUB_BASE}/${GITHUB_REPO}/releases/download/${LATEST_TAG}/jugg-${CLEAN_VERSION}-release.zip"
+        JUGG_LABEL="$CLEAN_VERSION"
+        JUGG_CHANNEL_LABEL="release"
         ;;
       canary)
         DOWNLOAD_URL="${GITHUB_BASE}/${GITHUB_REPO}/releases/download/canary-nightly/jugg-canary-nightly.zip"
-        if [ "$EXPLICIT_SHA256_URL" = "0" ]; then
-          SHA256_URL="${DOWNLOAD_URL}.sha256"
-        fi
         JUGG_LABEL="canary-nightly"
         JUGG_CHANNEL_LABEL="canary"
         ;;
       dev)
         DOWNLOAD_URL="${GITHUB_BASE}/${GITHUB_REPO}/releases/download/dev-latest/jugg-dev.zip"
-        if [ "$EXPLICIT_SHA256_URL" = "0" ]; then
-          SHA256_URL="${DOWNLOAD_URL}.sha256"
-        fi
         JUGG_LABEL="dev-latest"
         JUGG_CHANNEL_LABEL="dev"
         ;;
       *)
-        echo "jugg-cli: unsupported channel '$CHANNEL' (expected auto, stable, canary, or dev)." >&2
+        echo "jugg-cli: unsupported channel '$CHANNEL' (expected stable, canary, or dev)." >&2
         exit 2
         ;;
     esac
+    if [ "$EXPLICIT_SHA256_URL" = "0" ]; then
+      SHA256_URL="${DOWNLOAD_URL}.sha256"
+    fi
   fi
 
   TMP_ROOT="${TMPDIR:-/tmp}"

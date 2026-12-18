@@ -67,11 +67,10 @@ irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 
 | 参数 / 环境变量 | 行为说明 |
 |---|---|
-| 默认（`--channel auto`） | 通过重定向检查 GitHub `releases/latest`（不消耗 GitHub REST API 限流配额）。当存在 `4.0+` 稳定版时优先安装；当 `releases/latest` 仍 `< 4.0` 时自动回退到 `canary-nightly`。 |
-| `--channel stable`（`JUGG_CHANNEL=stable`） | 严格要求 `4.0+` 稳定版；若尚无 4.0+ 正式版则报错退出，不回退预览版。 |
+| 默认（`--channel stable`） | 通过重定向解析 GitHub `releases/latest`（不消耗 GitHub REST API 限流配额），安装最新的 `4.0+` 稳定版。 |
 | `--channel canary`（`JUGG_CHANNEL=canary`） | 安装滚动 `canary-nightly` 构建（可能未经完整验证的预览版）。 |
 | `--channel dev`（`JUGG_CHANNEL=dev`） | 安装 `main` 分支滚动 `dev-latest` 构建（未验证）。 |
-| `--version <ver>`（`JUGG_VERSION=<ver>`） | 安装指定的 `4.0+` 正式发布版本（如 `4.0.7`）。 |
+| `--version <ver>`（`JUGG_VERSION=<ver>`） | 安装指定的 `4.0+` 正式发布版本（如 `4.0.8`）。 |
 | `--install-skills [args...]`（`JUGG_INSTALL_SKILLS=1`） | 安装完成后执行 `jugg install-skills`，后续参数（如 `--agents claude,codex --no-hooks`）原样透传。Windows 下可通过 `JUGG_INSTALL_SKILLS_ARGS` 传递额外参数。 |
 | `JUGG_GITHUB_BASE` | 将默认的 `https://github.com` 替换为自定义镜像前缀，用于直连 GitHub 较慢的环境。 |
 
