@@ -1,72 +1,42 @@
 # Compilation System: Release Obfuscation
 
-> Last verified: 2026-10-07
+> Last verified: 2026-12-19
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
-## 1. Purpose
+## 1. Scope & Entry Points
 
-This page explains how incremental DEX output keeps the installed minified APK's names, how inline effects produce `_jugg_fix` bridges, and what release runtime failures establish. General source-to-DEX order is in `02_compile_source.md`; effect analysis is in `03_deploy_data_generator.md`.
+Explains how incremental DEX preserves an installed minified APK's names, how inline effects produce `_jugg_fix` bridges, and what release runtime errors prove. Source/D8: `02_compile_source.md`; minify effects: `03_deploy_data_generator.md`.
 
-## 2. Core Source Index
+Entry points:
+- `SourceCompiler.compileDexOutputs()` (`compiler/source/`); `CompileEffectAnalyzer.getMinifyInfo()` (`deploy/`)
+- `DexMinifyCompiler.initIfNeeded()`, `preObfuscateForMinifyInfo()`, `generateJuggFixClasses()` (`compiler/obfuscation/`)
+- `DexObfuscator.obfuscateWithInlineRedirect()`, `renameDexClassDeclaration()`, `R8MappingReader`, `R8UsageReader`; `GradleApplicationInjector`
+- Unused path: `ClassMinifyCompiler`/`ClassObfuscator` have no production call site—follow `SourceCompiler` -> `DexMinifyCompiler`.
 
-| Entry | Location | Responsibility |
-|---|---|---|
-| `SourceCompiler.compileDexOutputs()` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/source/SourceCompiler.kt` | Sends minified variants through D8 and DEX remapping. |
-| `DexMinifyCompiler` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/obfuscation/DexMinifyCompiler.kt` | Loads mapping and optional usage data, asks deployment analysis for inline effects, and emits ordinary and bridge DEX. |
-| `DexObfuscator` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/obfuscation/DexObfuscator.kt` | Maps DEX definitions and references, redirects eligible inline effects, and renames bridge declarations. |
-| `R8MappingReader` / `R8UsageReader` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/obfuscation/` | Read R8 name mappings and removed-member records. |
-| `CompileEffectAnalyzer.getMinifyInfo()` | `main/src/main/java/com/sickworm/intellij/jugg/deploy/CompileEffectAnalyzer.kt` | Uses deployment data to identify affected classes and locate original `.class` inputs for bridges. |
+## 2. Cross-Stage Flow and State Boundaries
 
-`ClassMinifyCompiler` and `ClassObfuscator` provide class-file remapping in the same directory, but no production compilation call site currently constructs `ClassMinifyCompiler`. Follow `SourceCompiler` → `DexMinifyCompiler` for the active path.
+Handoff: `minifyEnabled == true` -> D8 (`temp/un_minify`) -> `DexMinifyCompiler.initIfNeeded()` (`mapping.txt`) -> `preObfuscateForMinifyInfo()` -> `MinifyInfo` + original `.class` -> `generateJuggFixClasses()` (`usage.txt` rewrite -> D8 -> remap -> `renameDexClassDeclaration()` to `<obf>_jugg_fix`) -> `obfuscateWithInlineRedirect()` -> staging.
 
-## 3. Data and State Boundaries
+- `ICompileContext.isMinified` & `mapping.txt`: `isMinified` is true only for explicit `ModuleInfo.minifyEnabled == true` (stale `mapping.txt` never enables minify; disabled minify skips this stage). When enabled, missing `build/outputs/mapping/<variant>/mapping.txt` warns and fails before DEX remapping.
+- `GradleApplicationInjector`: injects `build/jugg/proguard-rules.pro` for minified build types to keep `Application`/`AppComponentFactory` subclasses and suppress R8 warnings for Dragonfly Kotlin refs, `org.jetbrains.annotations.NotNull`/`Nullable`, and optional `androidx.compose.runtime.tooling.CompositionGroup` (omitted in Java-only apps). Suppressed warnings never prove incremental DEX remapping is valid.
+- `preObfuscateForMinifyInfo()`: deploy DB stores APK obfuscated names while D8 emits original names; failed temp remap falls back to original DEX for that query, so "missing class" requires checking both temp input and DB names.
+- `R8UsageReader` (`usage.txt`): optional; affects only `_jugg_fix` input methods (exact signature preferred; name-only only when both usage and bytecode have one method of that name; recorded fields ignored here). Missing/unreadable file warns and disables bridge rewrite only, without stopping ordinary remapping.
+- `DexMinifyCompiler.initIfNeeded()`: cache `DexObfuscator` and `R8UsageReader` by `fileCacheKey()` (`path + lastModified + length`), not path/init-flag alone; otherwise rebuilding and overwriting `mapping.txt`/`usage.txt` reuses stale mappings.
+- `_jugg_fix` bridge & partial failure: `renameDexClassDeclaration()` keeps code-body refs to original obfuscated class while renaming its declaration and stripping fields/`<clinit>` (not a second initialized copy). Bridge generation catches errors and can emit fewer files while ordinary DEX continues, yet `MinifyInfo` still drives redirects—`Generated N _jugg_fix DEX files` never proves every redirect target exists.
+- `Obfuscated:` log: debug summary of processed DEX only (unremapped DEX copies verbatim); never proves every definition or ref was remapped.
 
-| Input or state | Origin | Consequence |
-|---|---|---|
-| `ModuleInfo.minifyEnabled` | Selected `buildVariant` in project info | `ICompileContext.isMinified` is true only for explicit `true`; an old mapping file cannot enable minify. |
-| `mapping.txt` | Application module's `build/outputs/mapping/<variant>/` | Required for a minified run. Missing mapping fails the incremental task before DEX remapping. |
-| `usage.txt` | Same variant mapping directory | Optional for replacing R8-removed methods in bridge inputs with compatibility stubs. Its absence or read failure does not stop ordinary remapping. |
-| `MinifyInfo` | `CompileEffectAnalyzer` and deployment database | Carries affected class names plus original `.class` files. Redirect targets are limited to affected classes with a matching class file. |
+## 3. Diagnostic Boundaries
 
-At the application Gradle boundary, `GradleApplicationInjector` writes `build/jugg/proguard-rules.pro` and attaches it to build types it judges minified. The rules keep `Application` and `AppComponentFactory` subclasses and suppress R8 warnings for selected bundled Dragonfly Kotlin references, `org.jetbrains.annotations.NotNull`/`Nullable`, and the optional `androidx.compose.runtime.tooling.CompositionGroup` reference from Dragonfly. A Java-only app can omit these classes from its classpath. A warning suppressed there does not establish that a later incremental DEX reference was correctly remapped; use the selected variant's mapping and staged/APK DEX for that diagnosis.
+| Observation | Proves | Does NOT prove | Next check |
+|---|---|---|---|
+| Annotation / reflection lookup fails | Runtime descriptor/name mismatch | Which visitor step failed | Staged annotation `DexType`/nested values vs APK DEX and `mapping.txt` |
+| `NoClassDefFoundError` | Unresolved type ref in staged DEX | Mapping file absent | Class literal/array/proto/invoke-custom/exception/type op in `dexdump -a` vs APK |
+| `IllegalAccessError` / `IncompatibleClassChangeError` | Access widening or invoke opcode mismatch vs `-allowaccessmodification` | Source visibility invalid | Access flags and same-class non-ctor direct->virtual invoke in staged vs APK DEX |
+| `AbstractMethodError` on new class / lambda | Unmapped declaration missed interface/superclass rename | Superclass mapping absent | Implemented method names vs mapped hierarchy in `mapping.txt` |
+| `NoSuchMethodError` on Kotlin facade / kept class | Proto or synthesized/identity mapping collision | Method stripped | DEX proto vs normalized mapping (identity must not override real renames) and APK |
 
-## 4. Cross-Stage Flow
+Confirm selected variant and loaded `mapping.txt` first, then compare staged vs APK DEX (`dexdump -a`), keeping exact exception and descriptor.
 
-```text
-Selected variant enables minify
-  -> SourceCompiler writes D8 output under temp/un_minify
-  -> DexMinifyCompiler.initIfNeeded() requires mapping.txt from that variant
-  -> preObfuscateForMinifyInfo(): temporary plain remapping gives CompileEffectAnalyzer APK-compatible class names
-  -> deployment analysis returns MinifyInfo and available original class files
-  -> generateJuggFixClasses(): rewrite usage.txt-removed methods, run D8, fully remap DEX,
-     then renameDexClassDeclaration() changes only the declared class name to <obfuscated-name>_jugg_fix
-  -> DexObfuscator.obfuscateWithInlineRedirect() redirects eligible inline effects to those bridge names
-  -> source compilation hands both output sets to deployment staging
-```
+## 4. Related Documents
 
-Temporary remapping matters because deployment data describes classes by the installed APK's obfuscated names, while D8 first emits original names. A failed temporary remap falls back to original DEX for that query; a surprising “missing class” result therefore needs the temporary input and database names checked together.
-
-The bridge keeps code-body references to the original obfuscated class while changing its own declaration. `renameDexClassDeclaration()` also strips bridge fields and `<clinit>`; the bridge is not a second independently initialized copy of the class.
-
-## 5. Failure and Diagnostic Boundaries
-
-- When minify is enabled and `mapping.txt` is absent, `DexMinifyCompiler` warns and fails the incremental task. When minify is disabled, `SourceCompiler` skips this stage even if an old mapping remains. Check variant metadata before treating file presence as evidence.
-- `usage.txt` only affects `_jugg_fix` input methods. Exact signatures are preferred; name-only matching is used only when both the usage record and bytecode have one method of that name. The reader records removed fields too, but this bridge rewrite consumes removed methods. An unreadable file produces a warning and disables this rewrite; individual unrecognized lines may yield no matching record.
-- Bridge generation catches failures and can return fewer outputs while ordinary DEX processing continues. `MinifyInfo` still drives redirect selection, so a “Generated N _jugg_fix DEX files” message alone does not prove every redirected target exists. Compare `MinifyInfo.classFiles`, generated bridge paths, and staged DEX when a redirect target is missing.
-- `Obfuscated:` is a debug summary of successfully processed DEX files. It does not prove that every definition or reference was remapped; DEX with no remapping is copied to output. A runtime exception is a lead for inspecting the relevant DEX position, not proof of a particular visitor defect.
-
-| Observation | Candidate mapping boundary | Next discriminating evidence |
-|---|---|---|
-| Annotation or reflection lookup fails | Annotation type and nested `DexType` values | Compare the staged annotation descriptor with APK DEX and `mapping.txt`. |
-| `NoClassDefFoundError` | Class literals, arrays, field/method prototypes, invoke-custom arguments, exception types, or type instructions | Locate the unresolved reference in staged DEX, then compare its APK counterpart. |
-| `IllegalAccessError` or `IncompatibleClassChangeError` | Access widening relative to R8 `-allowaccessmodification`; same-class non-constructor direct invoke must become virtual when widened | Compare access flags and invoke opcode in staged and APK DEX. |
-| `AbstractMethodError` on a new class or lambda | A declaration without its own mapping may need the interface/superclass method name | Compare implemented method names against the mapped hierarchy. |
-| `NoSuchMethodError` on a Kotlin facade or kept class | Synthesized entries can contain qualified names or intermediate parameter types; identity entries must not replace real renames | Compare the actual method prototype with the normalized mapping entry and APK method. |
-
-For these runtime comparisons, first confirm the selected variant and mapping loaded, then compare staged and APK DEX (for example with `dexdump -a`). Preserve the exact exception and referenced descriptor; the exception category does not establish which mapping step failed.
-
-## 6. Related Documents
-
-- `02_compile_source.md` — source and D8 stages.
-- `03_deploy_data_generator.md` — minify effect types and deployment-data analysis.
-- `09_plugin_runtime_debug.md` — runtime evidence and investigation scope.
+- Source/D8, minify effects & runtime logs: `02_compile_source.md`, `03_deploy_data_generator.md`, `09_plugin_runtime_debug.md`

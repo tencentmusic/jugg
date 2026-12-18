@@ -1,46 +1,46 @@
 # Engineering: Jugg Debug Attach
 
-> Last checked: 2026-10-07
-> If this page conflicts with implementation, follow the code.
+> Last verified: 2026-12-19
+> Consistency rule: If documentation conflicts with code, code takes precedence.
 
-## Scope and owners
+## 1. Scope and Entry Points
 
-An ordinary `JuggRunConfiguration` under the Debug executor still uses Jugg's compile/deploy flow. `JuggDebugProgramRunner` (`idea/src/ide_entry/java/com/sickworm/intellij/jugg/ide/`) owns IDE preflight and separate Run output; `JuggManager.runTask()` sets debug restart flags and completion callback; `JuggDebugSessionManager` (`idea/src/main/java/com/sickworm/intellij/jugg/ide/logic/`) asks the Android Studio compatibility layer to attach. androidTest Debug does not enter this path. See `04_engineering_ide.md` for Run lifecycle and `03_deploy_complete.md` for deploy results.
+Ordinary `JuggRunConfiguration` runs under the Debug executor reuse Jugg's compile/deploy flow, then hand off to Android Studio's native Java debugger. androidTest Debug does not enter this path. See `04_engineering_ide.md` for Run lifecycle and `03_deploy_complete.md` for deploy results.
 
-## Cross-system lifecycle
+Entry points:
+- Runner & task setup: `idea/src/ide_entry/.../ide/JuggDebugProgramRunner.kt`, `idea/src/main/.../JuggManager.kt`.
+- Attach & Studio bridge: `idea/src/main/.../ide/logic/JuggDebugSessionManager.kt`, `deploy_compat/interface/.../deploy/run/IAsDeployerCompat.kt`, `deploy_compat/v_*/.../deploy/run/`.
+
+## 2. Cross-System Lifecycle
 
 ```text
 Debug executor + JuggRunConfiguration
-  → JuggDebugProgramRunner.doExecute(): save documents and refresh open files/VFS
-  → Jugg compile/deploy output in Run Content; successful deploy starts app with am start -D -S
-  → JuggDebugSessionManager.attachAfterSuccessfulRun(): require one device and resolve package
-  → IAsDeployerCompat.attachJavaDebugger(): delegate through the selected Android Studio version adapter
-  → AndroidDebugClientReadyWaiter.waitForWaitingDebuggerClient(): observe WAITING
-  → AndroidStudioDebuggerAttachStarter.attachExistingProcess(): call AndroidConnectDebugger.closeOldSessionAndRun()
-  → Android Studio creates or activates XDebugSession
+  -> JuggDebugProgramRunner.doExecute(): save documents and refresh open files/VFS
+  -> Jugg compile/deploy in Run Content; successful deploy launches app via am start -D -S
+  -> JuggDebugSessionManager.attachAfterSuccessfulRun(): require 1 device, resolve package
+  -> IAsDeployerCompat.attachJavaDebugger(): dispatch through selected Studio adapter
+  -> AndroidDebugClientReadyWaiter.waitForWaitingDebuggerClient(): observe WAITING
+  -> AndroidStudioDebuggerAttachStarter.attachExistingProcess(): AndroidConnectDebugger.closeOldSessionAndRun()
+  -> Android Studio creates or activates XDebugSession
 ```
 
-The `JuggDebugProgramRunner` preflight is necessary because its custom runner bypasses ordinary Run file synchronization. Without it, Debug can report `No file changes` for an unsaved edit. Jugg output appears under the Run executor while native Java debugging owns Debug content. `JuggRunningTask` detaches Jugg's Run process when the task ends so successful Debug does not leave two active sessions.
+## 3. Core Constraints and Success Boundaries
 
-`JuggManager.runTask()` sets both `isAlwaysRestartApp` and `isDebugRun` only for ordinary Jugg Debug. The shared `JuggDeployOrchestrator` chooses `restartAppForDebug()` after successful deployment; IDEA's `DeployTargetManager` reaches `AdbCmdHelper` to emit `am start -D -S`. The forced restart matters even for empty incremental deployment or a foreground app: reusing a running process would never enter debugger `WAITING`. An empty-change Debug run remains incremental and attaches without asking for Gradle fallback.
+- `[JuggDebugProgramRunner]` Custom Debug runner bypasses ordinary Run file sync, so preflight saves documents and refreshes open files/VFS; without it, Debug reports `No file changes` on unsaved edits. Jugg output stays in Run Content while native Java debugging owns Debug Content; `JuggRunningTask` detaches Jugg's Run process on completion to avoid two active sessions.
+- `[JuggManager.runTask / JuggDeployOrchestrator]` Sets both `isAlwaysRestartApp` and `isDebugRun` only for ordinary Jugg Debug, routing post-deploy restart through `restartAppForDebug()` → `AdbCmdHelper` `am start -D -S`. Forced restart is required even for empty incremental runs or foreground apps (reusing a process never enters `WAITING`); empty-change Debug stays incremental without Gradle fallback.
+- `[JuggDebugSessionManager.attachAfterSuccessfulRun]` Aborts on compile/deploy failure or cancellation and reports device/package/attach errors in Run output plus a balloon. Requires exactly one device (multiple devices fail pre-attach). Retries only `App process not found` (≤ 20 attempts × 250 ms); all other errors are final. Older adapters without this path report unsupported.
+- `[AndroidStudioDebuggerAttachStarter]` Observing ddmlib `ClientData.DebuggerStatus.WAITING` is only a precondition, not VM connection. Reflectively calls `AndroidConnectDebugger.closeOldSessionAndRun(project, AndroidJavaDebugger(), client, null)` (nullable config keeps internal debugger types out of Jugg's Run Config contract) so Android Studio owns `XDebugSession`, Debug window, and breakpoints.
+- `[JavaDebuggerSessionStarter ban]` Never substitute historical `startAndroidJavaDebuggerSession` (returns `DebuggerSession` without proving VM connection or activating `XDebugSession`), and never add sleeps around it. Jugg's `Debugger attached` log only means the request returned; user-visible success requires `Connected to the target VM`, active Debug window, and breakpoint suspension.
 
-`JuggDebugSessionManager.attachAfterSuccessfulRun()` returns on compile/deploy failure or cancellation. It reports device selection, package resolution, and attach errors in Run output and a balloon. Exactly one device is required; several devices fail before attach. Only `App process not found` is retried, up to 20 attempts with a 250 ms delay; other errors are final. Current Giraffe/Quail adapters wait for the target client and call the native attach starter. The compatibility interface and older adapters report unsupported where this path is unavailable.
-
-## Android Studio API and success boundary
-
-`AndroidDebugClientReadyWaiter` observes ddmlib `ClientData.DebuggerStatus.WAITING`. This is a precondition, not evidence of a connected VM. `AndroidStudioDebuggerAttachStarter` reflectively calls `AndroidConnectDebugger.closeOldSessionAndRun(project, AndroidJavaDebugger(), client, null)` so Android Studio creates or activates its `XDebugSession`, Debug tool window, and breakpoint state. The nullable run-configuration argument keeps internal debugger types out of Jugg's Run Configuration contract. Inspect `deploy_compat/interface/src/main/java/com/sickworm/intellij/jugg/deploy/run/` and version adapters for API failures.
-
-The historical `JavaDebuggerSessionStarter` uses lower-level `startAndroidJavaDebuggerSession` and yields a `DebuggerSession`. Completion only says the object was created: it neither proves a VM connection nor creates/activates `XDebugSession`. Do not substitute it for native attach or add sleeps around it. Jugg's `Debugger attached` log means the attach request returned, not that breakpoints work. User-visible success requires Android Studio's `Connected to the target VM`, an active Debug tool window, and a breakpoint that suspends execution.
-
-## Diagnosis and verification
+## 4. Diagnosis and Verification
 
 | Observation | Check next |
 |---|---|
-| No `Waiting for <package> to enter debugger WAITING state` | Compile/deploy result, cancellation, Debug executor marker, and `JuggManager` completion callback. |
-| Waiting log but no debuggable client | Package/activity, `am start -D -S`, device process, then `AndroidDebugClientReadyWaiter`. |
-| Client debuggable but no Debug window | Version adapter and reflective `AndroidStudioDebuggerAttachStarter` call. |
-| `Connecting to the target VM` but never `Connected` | Native Android Studio attach result; confirm lower-level starter was not used. |
-| Run output exists but breakpoints do not suspend | Active `XDebugSession` and VM connection before investigating Run Content. |
+| No `Waiting for <package> to enter debugger WAITING state` | Compile/deploy result, cancellation, Debug executor marker, `JuggManager` callback. |
+| Waiting log but no debuggable client | Package/activity, `am start -D -S`, device process, `AndroidDebugClientReadyWaiter`. |
+| Client debuggable but no Debug window | Studio version adapter and reflective `AndroidStudioDebuggerAttachStarter` call. |
+| `Connecting to the target VM` never reaches `Connected` | Native Android Studio attach result; confirm lower-level starter was not used. |
+| Run output exists, breakpoints do not suspend | Active `XDebugSession` and VM connection before investigating Run Content. |
 | Immediate failure with multiple devices | `JuggDebugSessionManager` single-device guard. |
 
-Use `06_testing.md` to select verification evidence. Targeted wiring tests exercise runner preflight and attach error propagation; a real `android_demo_project` Debug Flow is required to verify VM connection, Debug window activation, and breakpoint suspension. For log locations, use `09_plugin_runtime_debug.md`.
+Targeted wiring tests cover runner preflight and attach error propagation; real `android_demo_project` Debug Flow is required for VM connection, Debug window activation, and breakpoint suspension (`06_testing.md`, `09_plugin_runtime_debug.md`).

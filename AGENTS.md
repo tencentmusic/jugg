@@ -5,7 +5,7 @@
 - Write code comments in English; Chinese comments are not allowed. Write current maintainer documentation in English in `docs/ai/`, the sole current knowledge base. Respond in Chinese when the user communicates in Chinese.
 - Use sentence case for English UI text (buttons, menus, dialogs, labels, messages); preserve proper names and acronyms (`Jugg`, `Gradle`, `Android Studio`, `APK`, `CLI`, `AI`), and keep action IDs, config keys, and protocol fields unchanged.
 - Write new Wiki facts in the English root page first, then sync the `docs/wiki/zh/` mirror in the same task.
-- Save new task plans and investigation records in `docs/task/YYYY-MM/` in the reviewer's/user's language; start non-English records with a concise English `Purpose / Decision / Impact` abstract.
+- Save new task plans and investigation records in `docs/task/YYYY-MM/` in the reviewer's/user's language; start non-English records with a concise English `Purpose / Decision / Impact` abstract. (Skip creating `docs/task/` for trivial single-file fixes.)
 - Keep changes minimal and scoped to the actual behavior owner (Occam's razor / YAGNI): avoid speculative abstractions, single-implementation interfaces, or unrelated refactoring in a bug fix.
 - Prefer incremental capability: evaluate local adaptation and invalidation before falling back a module or flow to Gradle; recommend automatic Gradle fallback only when no minimum valid incremental result is possible, stating the failure boundary and scope.
 - Follow best-effort and explicit compatibility: contain auxiliary failures locally while preserving the main flow and final exception (never swallow errors or fabricate success); retry only known recoverable errors at most once; gate compatibility logic with explicit triggers and read old data compatibly when deterministic.
@@ -36,13 +36,32 @@
 - GitHub Issue URLs (`https://github.com/{owner}/{repo}/issues/{number}`): run `python3 tools/fetch_github_issue.py <url>` first (pass tokens only via `GITHUB_TOKEN` env; fall back to Browser if it fails; never invent contents).
 - Plugin runtime/compile/deploy failures: follow [09_plugin_runtime_debug.md](docs/ai/09_plugin_runtime_debug.md) and inspect the original incident logs (ASK AI snapshot or failure window from `{projectDir}/build/jugg/log/compile_latest.log`), not a later Run's latest log.
 
-## Mandatory AI workflow
+## Knowledge-base routing (inline map & tiered reading)
 
-**Complete steps 1 and 2 before reading code or using Edit/Write tools** — even when the user names an external path (e.g. `AndroidStudioProjects/`), because build, dex, or `R` errors may involve Jugg incremental compilation. Commit verified changes per `Commit and PR conventions` before outputting the step 3 checklist.
+Use tiered reading to avoid loading unneeded documentation while still catching cross-file traps:
 
-1. **First read in a new session**: [00_overview.md](docs/ai/00_overview.md) and [99_index.md](docs/ai/99_index.md).
-2. **Locate and verify**: find paths/owners in [98_code_map.md](docs/ai/98_code_map.md), read only the relevant topic from `99_index.md` (never the whole knowledge base), and verify API/behavior claims in source code.
-3. **Execute and respond**: for read-only external Android investigations under [local-agent-investigation-guide.md](.agents/skills/issue-handler/references/local-agent-investigation-guide.md), use that guide's format; for all other tasks, end with this exact checklist (record the resulting commit hash/message or skip reason under `Commit`; list every doc read in steps 1–2 under `Basis`; omit meaningless `N/A` entries):
+- **Tier 1 (localized edit)**: for single-file fixes, UI copy tweaks, or already-located logic not crossing module/Host/cache/lock boundaries, inspect source directly; run `rg -in "<symbol>" docs/ai/` if you hit an unfamiliar constraint or error.
+- **Tier 2 (cross-module, core domain, tests, or debugging)**: read ONLY the 1–2 relevant `docs/ai/*.md` pages below before editing or diagnosing — even when the user names an external Android project path, because build/DEX/`R` errors often involve Jugg incremental compilation. Verify all claims in code (code takes precedence). Open [99_index.md](docs/ai/99_index.md) or [98_code_map.md](docs/ai/98_code_map.md) only when the inline map below is insufficient.
+
+| Domain | Read (`docs/ai/`) | Primary owners & hard boundary |
+|---|---|---|
+| Compile core / fallback / Flutter-C++ | `02_compile_core.md` | `JuggCompilerHelper`, `JuggCompiler`, `ExternalBuildCompiler` (source error fails Run; `needFallback` can be device state) |
+| Java / Kotlin / KMP / D8 / Hilt / APT | `02_compile_source.md`, `02_compile_annotations.md` | `SourceCompiler`, `KotlinCompilerInvoker`, `DexCompiler`, `FrameworkJarDetector`, `JuggAptCompiler` |
+| Resources / AAPT2 / DataBinding / Manifest / R8 | `02_compile_resource.md`, `02_compile_aapt2_{inclink,build}.md`, `02_compile_{databinding,manifest,obfuscation,custom_ui}.md` | `ResourceOverlayCompiler`, `DexMinifyCompiler` (Compose skips AAPT2; `ClassMinifyCompiler` unused) |
+| Deploy / Direct Overlay / Native SO / System App | `03_deploy_core.md`, `03_deploy_{complete,system_app}.md`, `03_runtime_jvmti.md` | `JuggDeployerHelper`, `DeployStateRecover`, `NativeSandboxWriter`, `jvmti_agent/` (only success advances history; delete != remove overlay; ARM-only JVMTI) |
+| ConstRef & Effect Analysis | `03_deploy_const_ref.md`, `03_deploy_data_generator.md` | `ConstRefEngine` (best-effort, never blocks compile), `DeployDataGenerator` |
+| Project Model & Gradle Reader | `04_engineering_project.md` | `GradleProjectInfoReader`, `JuggProjectInfoMerger` (merged info is memory-only; `gradle/script` must pass Kotlin DSL 1.x & `allWarningsAsErrors`; Groovy 4 drops boxed `is*()`) |
+| IDE Lifecycle, RunConfig & Debug | `04_engineering_ide.md`, `04_engineering_debug_attach.md` | `JuggManager`, `JuggRunningTask`, `IdeaCliRunConfigurationManager`, `JuggLoader` (ClassLoader boundary) |
+| AS Compat, Stubs, Standalone & CI | `04_engineering_compat.md` | `deploy_compat/`, `StandaloneProjectRegistry`, `cmdline/ci/` (**CLI != CI**: never read CI to infer CLI or generalize CI-only bugs into shared readers) |
+| Shared Paths, Locks, Cache Copy & Hot Update | `05_utilities.md` | `JuggPathManager`, `ExecutionLockManager` (strict leaf `global.lock`), `CompileCacheCopier`, `JuggHotUpdateManager`, `JuggServer` |
+| Testing, E2E & AndroidTest | `06_testing.md`, `06_e2e_testing.md`, `06_android_test.md` | Sole testing authority; `tools/e2e/run_e2e.py`, `IdeE2eServer`, `TestLauncher` |
+| MCP & `jugg` CLI / UI Verify | `08_mcp_design.md`, `08_mcp_tools_list.md`, `08_cli_tools_list.md`, `08_mcp_layout_verify_design.md` | `McpToolRegistry` (check process `tools/list`, not source existence; no `uiautomator` fallback) |
+| Runtime Investigation | `09_plugin_runtime_debug.md` | Original incident logs + counter-evidence gate before conclusions |
+| Wiki & AI Docs Maintenance | `10_wiki_{architecture,authoring}.md`, `97_maintenance_manual.md` | `validate_wiki.py`, `tools/check_ai_docs.py` |
+
+## Response & documentation workflow
+
+1. **Execute and respond**: commit verified changes per `Commit and PR conventions` before finishing. For read-only external Android investigations under [local-agent-investigation-guide.md](.agents/skills/issue-handler/references/local-agent-investigation-guide.md), use that guide's format; for all other tasks, end with this exact checklist (list every `docs/ai/` doc actually read under `Basis`; omit meaningless `N/A` entries):
    ```text
    ### 📋 Task execution checklist
    - Basis: [documents actually read; key code, logs, or other location evidence]
@@ -50,4 +69,4 @@
    - Documentation: [synchronized content and consistency checks / no functional or architectural change]
    - Commit: [commit hash + message / no changes produced]
    ```
-4. **Update docs when needed**: after code changes, sync affected durable facts in `docs/ai/` (read [97_maintenance_manual.md](docs/ai/97_maintenance_manual.md) when editing `docs/ai/`; keep implementation-local reasons in English code comments) and affected user pages in [docs/wiki](docs/wiki).
+2. **Update docs when needed**: after code changes, sync affected durable facts in `docs/ai/` (follow [97_maintenance_manual.md](docs/ai/97_maintenance_manual.md) and run `python3 tools/check_ai_docs.py`; keep single-file reasons in English code comments) and affected user pages in [docs/wiki](docs/wiki).

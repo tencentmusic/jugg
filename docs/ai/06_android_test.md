@@ -1,71 +1,60 @@
-# Android instrumentation tests
+# Android Instrumentation Tests
 
-> Last checked: 2026-10-07. Code is authoritative if this page drifts. For verification policy and targeted tests, see [06_testing.md](06_testing.md).
+> Last verified: 2026-12-19
+> Consistency rule: If documentation conflicts with code, code takes precedence.
 
-## Source map
+## 1. Scope
 
-| Boundary | Owner |
-| --- | --- |
-| Build scope and project model | `BuildTarget`, `JuggCompilerHelper`, `GradleProjectInfoReader`, `IdeaProjectModelSource`, `ModulePathMergePolicy` |
-| Test APK identity and source selection | `ApkInfoReader`, `AndroidTestTargetResolver`, `AndroidTestApkSelector` |
-| Missing library Test APK | `LibraryTestApkBackfillHelper` (shared in `main`), `LibraryTestApkBuildHistory` |
-| APK ownership and deployment | `ModuleApkBelongsUtils`, `JuggDeployData`, `AndroidTestPackageDeployPolicy`, `JuggDeployerHelper` |
-| Run and results | `JuggAndroidTestRunConfiguration`, `JuggAndroidTestLineMarkerContributor`, `JuggConfigurationRunner`, `StandaloneConfigurationRunner`, `TestLauncher` (shared in `main`), `InstrumentationSmRunnerBridge`, `AndroidTestLogAttributor` (shared in `main`) |
+Covers app and library `androidTest` execution: build scope, synthetic test modules, APK identity and ownership, library Test APK backfill, deploy-vs-test commit separation, instrumentation parsing, and logcat attribution. Verification policy and targeted test commands live in `06_testing.md`.
 
-## Build scope, model, and baseline
+Entry points (full paths in `98_code_map.md`):
+- Build & model: `BuildTarget`, `JuggCompilerHelper`, `GradleProjectInfoReader`, `IdeaProjectModelSource`, `ModulePathMergePolicy`, `KotlinCompilerInvoker`.
+- APK identity & backfill: `ApkInfoReader`, `AndroidTestTargetResolver`, `AndroidTestApkSelector`, `LibraryTestApkBackfillHelper`, `LibraryTestApkBuildHistory`, `ModuleApkBelongsUtils`, `AndroidTestPackageDeployPolicy`.
+- Run & results: `JuggAndroidTestRunConfiguration`, `JuggAndroidTestLineMarkerContributor`, `JuggConfigurationRunner`, `StandaloneConfigurationRunner`, `TestLauncher`, `InstrumentationSmRunnerBridge`, `AndroidTestLogAttributor`.
 
-### Run scope and full-build baseline
+## 2. Build Scope, Synthetic Modules, and Classpath
 
-`BuildTarget.ANDROID_TEST` includes app and androidTest sources in compilation; `AndroidTestRunSpec` requests instrumentation **for this run**. An App Run configuration with `enableAndroidTest` can maintain both APK baselines and still launch the app normally when its run spec is null. The no-change direct-deploy path requires both `ANDROID_TEST` and a nonnull run spec; the target alone must not turn an ordinary App Run into a test run. A changed target or missing `full_build_info.json` requires a full Gradle build, so outputs from the other scope are not reused.
+- **`BuildTarget.ANDROID_TEST` vs `AndroidTestRunSpec`**: `BuildTarget.ANDROID_TEST` compiles app + androidTest sources, whereas `AndroidTestRunSpec` requests instrumentation **for this Run**. An App Run with `enableAndroidTest` maintains both baselines while still launching the app when `runSpec == null`.
+  - No-change direct-deploy requires **both** `ANDROID_TEST` and nonnull `runSpec` (target alone never turns an App Run into a test run). Changing target or missing `full_build_info.json` forces a full Gradle build so cross-scope outputs are not reused.
+- **Full-build init script & history replay**: Prepends same-variant `assemble<Variant>AndroidTest` and passes `-Pjugg.buildTarget=ANDROID_TEST`. Requires app APK + app Test APK; missing optional library Test APKs do not fail the build.
+  - App Test APK path derives from actual app output path (with module build-dir fallback) without rewriting Run config. Recent library backfill history replays up to 3 same-variant tasks from the last 30 days on `ANDROID_TEST` full builds (`APP` builds skip them).
+- **Synthetic `.androidTest` `ModuleInfo`**: Emitted only for `ANDROID_TEST` with its own source roots and `<ownerVariant>AndroidTest` build paths. `ModuleInfo.isAndroidTestModule` requires a valid `instrumentationTargetPackage` (the `.androidTest` suffix is only a candidate).
+  - Under `APP`, IDE and Gradle test modules are excluded; under `ANDROID_TEST`, IDE candidates supply early source roots while nonempty Gradle fields win (IDE data must supply valid test & target package IDs; saved Test APK manifests do not backfill missing model fields).
+- **Local target-switch compensation**: On the first **local** target switch after a successful full build, `JuggCompilerHelper` merges a `localFetch` model for the new target before deploy (not performed for remote compile).
+- **Classpath & Kotlin `internal` friend visibility**:
+  - Test-variant aggregate `R.jar` precedes owner `R.jar` on source classpath (resolves full-build test resources; incremental androidTest resources and `androidTestAnnotationProcessor`/`androidTestKapt` remain unsupported).
+  - `KotlinCompilerInvoker` preserves test-baseline friend paths and grants `internal` visibility **only** to the direct same-module-root main owner whose variant matches `${ownerVariant}AndroidTest`; other dependency modules stay ordinary classpath (`KotlinAndroidTestInternalCompileTest`).
+  - Zero-change reruns skip Kotlin/D8 and proceed to deploy while still carrying any pending staged outputs.
 
-The Gradle init script adds the same-variant `assemble<Variant>AndroidTest` before the configured task and passes `-Pjugg.buildTarget=ANDROID_TEST`. APK lookup requires the app APK and its Test APK; missing optional library Test APK outputs do not fail the full build. The client derives the app Test APK path from the actual app output path, with a module build-directory fallback for custom output locations. It does not rewrite the saved Run configuration. Recent library backfill records can add their tasks to a later `ANDROID_TEST` full build: at most three same-variant records from the last 30 days. `APP` builds do not replay them.
+## 3. APK Identity, Ownership, Backfill, and Commit Separation
 
-### Synthetic modules and model merge
+- **`ApkInfoReader`**: Identifies Test APKs solely from manifest `<instrumentation>` metadata (`instrumentationTargetPackage` sets `isTestApk=true`, `instrumentationRunner` supplies default runner). Paths and filenames are never identity evidence.
+- **`AndroidTestTargetResolver`**: Requires `sourcePath` to be an existing file under exactly one androidTest source root, mapping deterministically to one Test APK. Absent `sourcePath` picks the first Test APK (only when ambiguity is acceptable); missing or ambiguous matches fail explicitly.
+- **APK ownership (`getAllBelongsApk()` / `targetApkPaths`)**: Other-targeting app androidTest belongs to the target app's runtime APK; self-targeting library test (`applicationId == instrumentationTargetPackage`) belongs to its own Test APK; ordinary library code can belong to both (`getBelongsApk()` is the legacy single-APK view).
+- **`LibraryTestApkBackfillHelper` (shared in `main`)**: Runs only for source-anchored self-targeting library runs missing a Test APK (never app-style other-targeting Test APKs). Builds `:<module>:assemble<Variant>AndroidTest`, validates against `sourcePath`, writes history (task/time/output pattern—does **not** prove install succeeded), installs full APK, and updates APK lists + overlay history.
+  - **Diagnostic & backfill traps**: the balloon reads `Library Test APK missing. Run Gradle compile once to build the test APK.` even though this branch auto-builds. `LibraryTestApkBackfillHelper.createBackfillOptions()` must set `isCleanupFetchedApks=false` (`BuildTarget.APP`), or backfill prunes fetched main app APKs (`FileNotFoundException`). `inferLibraryTestApkHistoryBuildVariant()` infers history variant by longest app-task `variant.camelCompat` and returns `null` on ambiguity (fail-closed).
+- **Package scoping & install order**: `JuggDeployData.groupByApplicationId()` applies `ApkInstallOrder.sortedForInstall()` (app before Test APKs) and `filterForApks()` scopes payload per package for **transport only** (never commit scoped data). Base APK and self-targeting library Test APK use normal install/swap; an other-targeting Test APK may install, but non-INSTALL swaps for its package warn and skip (test code rides app runtime).
+- **Separate deploy-vs-test commit boundary**: `am instrument` runs after Jugg deployment. If an assertion, abort, or command fails post-deploy, staging files, history, and overlay IDs **remain committed** so a rerun does not recompile or reinstall solely because the test failed.
 
-Gradle project info creates separate synthetic `.androidTest` `ModuleInfo` entries only for the androidTest target, including AndroidTest compile-classpath dependencies and an owner-module dependency. The test module has its own source roots and `<ownerVariant>AndroidTest` build paths. `ModuleInfo.isAndroidTestModule` depends on a valid `instrumentationTargetPackage`; the name suffix is only a model candidate.
+## 4. Entry Points, CLI/MCP, and SM Test Runner UI
 
-Under `APP`, IDE and Gradle androidTest modules are excluded. Under `ANDROID_TEST`, IDE-only candidates can supply source roots before the Gradle snapshot merges, while nonempty Gradle test fields take precedence. IDE data must provide valid test and target package IDs; a saved Test APK manifest is not used to fill missing model fields.
+- **IDE entry (`JuggAndroidTestRunConfiguration`, `JuggAndroidTestLineMarkerContributor`)**: Gutter detects JUnit 4/5 tests under androidTest roots, validates class/method pre-deploy, and notifies if Android Test is disabled instead of mutating App Run config.
+  - `AndroidTestRunSpec` flows through `JuggManager` -> `JuggConfigurationRunner` -> `JuggRunningTask` -> `DeployOptions` (null for ordinary App Run). Rerun-failed `testFilters` override class/method without rewriting config and preserve runner/extra args. `InstrumentCommandBuilder` invokes `am instrument -w -r`.
+- **CLI / Agent (`TestLauncher`, `LibraryTestApkBackfillHelper`, `AndroidTestLogAttributor` shared by IDEA & Standalone)**: Requires `jugg status` `data.enabledAndroidTest=true` (persisted full-build baseline uses `ANDROID_TEST`); otherwise MCP returns `INVALID_PARAMS`. `sourcePath` anchors Jugg runs; once APKs are refreshed, broader regressions can use plain `adb shell am instrument`.
+- **SM Test Runner (`InstrumentationSmRunnerBridge`)**: Single bridge per run across devices (single device -> direct test nodes; multi-device -> device suites + matrix). Compile/deploy `info`/`warn` stay in Run output; Test Results shows instrumentation events + method logcat (class/suite nodes carry no method logcat; device details retain raw instrumentation + logcat).
+  - For a missing tree, verify `JuggAndroidTestConsoleProperties.TEST_FRAMEWORK_NAME` matches `SMTestRunnerConnectionUtil.createAndAttachConsole()` in `JuggConfigurationRunner`.
 
-On the first **local** target switch after a successful full build, `JuggCompilerHelper` immediately merges a localFetch model for the new target before deployment; this compensation is not performed for remote compilation.
+## 5. Instrumentation Execution and Logcat Attribution
 
-### Source classpath and incremental limits
+- **`TestLauncher` & `InstrumentationOutputParser`**: Runs devices serially; nonzero exit, `INSTRUMENTATION_ABORTED`, test failure/error/assumption failure, or device exception fails the run. Parser opens a method once both class and test statuses arrive (does not wait for status code 1; does not parse logcat).
+- **Device-clock logcat capture**: Captures `logcat -T <device-run-start> -v threadtime` using the **device** clock (`date '+%m-%d %H:%M:%S.000'`; host clock fallback only if read fails, since skew can omit logs) and logs `Capturing logcat since ...`. Per-method output caps at 10,000 UTF-8 bytes (instrumentation failure stack is excluded from this cap).
+- **Attribution precedence (`AndroidTestLogAttributor`)**:
+  1. Complete AndroidX `TestRunner: started/finished` markers + PID (captures pre-protocol logs too).
+  2. Parser method lifecycle window filtered by exact target/test package PID (`pidof`, then `ps -A`).
+  3. Lifecycle time window alone if PID lookup fails.
+  Unowned logcat stays at device level (no tag/message/timestamp guessing). Attributed logs survive abort/device failure within the byte cap. Distinguish missing method logs from missing device logs by checking capture start, `TestRunner` markers, lifecycle events, and PID resolution.
 
-The synthetic test module's own test-variant aggregate R.jar precedes its owner's R.jar on the source classpath. This resolves fields from the full-build test-resource baseline, but incremental compilation of androidTest resources and `androidTestAnnotationProcessor`/`androidTestKapt` remains unsupported. With no changed or uncompiled files, an instrumentation rerun proceeds to deployment without another Kotlin/D8 compilation; pending staged outputs still participate if present.
+## 6. Capability Limits and Related Documents
 
-## APK identity and ownership
-
-`ApkInfoReader` identifies a Test APK from manifest `<instrumentation>` metadata: `instrumentationTargetPackage` makes `ApkInfo.isTestApk` true, and `instrumentationRunner` supplies the runner unless the run spec overrides it. Paths and file names are not identity evidence.
-
-`sourcePath` is the deterministic anchor for a class or method run. `AndroidTestTargetResolver` requires an existing file under exactly one known androidTest source root, then resolves one matching Test APK. An absent source path uses the first Test APK and is suitable only when that ambiguity is acceptable. A missing or ambiguous model/APK match fails explicitly.
-
-App-style other-targeting androidTest code belongs to the target app's runtime APK; a self-targeting library test module (`applicationId == instrumentationTargetPackage`) belongs to its own Test APK. An ordinary library can belong to both base and library Test APKs. `getAllBelongsApk()` and `targetApkPaths` carry that ownership from compilation through deploy-data generation and overlay updates; `getBelongsApk()` retains the single-APK view.
-
-If a source-anchored self-targeting library run has no matching Test APK, `LibraryTestApkBackfillHelper` builds only that module's `:<module>:assemble<Variant>AndroidTest`. Other-targeting app Test APKs are not backfilled this way. The helper validates the resulting APK set against the source anchor, records the Gradle task/time/output pattern after a successful build and resolution, then installs the complete APK and updates the run's APK lists and overlay history. The history record does not mean installation succeeded. The Run balloon says `Library Test APK missing. Run Gradle compile once to build the test APK.` even though this branch attempts the build itself; inspect the subsequent Gradle and resolution result before asking for a separate manual build.
-
-`JuggDeployData.groupByApplicationId()` applies `ApkInstallOrder.sortedForInstall()` so the app is installed before Test APKs, then `filterForApks()` scopes classes, overlays, and APK updates to each package before deployment. Package-scoped data must not commit global lifecycle state. The base APK and self-targeting library Test APK retain normal install/code-swap/full-swap policy. An other-targeting Test APK may be installed, but a non-INSTALL pass for its package is warned and skipped; its changed test code is routed through the app runtime.
-
-**Deployment state and test result have separate commit points.** `am instrument` runs after Jugg deployment. If an assertion, abort, or instrumentation command fails after successful deployment, the run fails as a test, while deployed staging files, history, and overlay IDs remain advanced. A rerun must not recompile or reinstall solely because the test failed.
-
-## Run entry points and result UI
-
-The Android Test Run configuration exposes class and method scopes, an optional runner override, and instrumentation arguments. The Java/Kotlin gutter recognizes JUnit 4 and JUnit 5 tests under androidTest roots and creates a source-anchored class or method run. The entry point validates the selected class or method before deployment; the deploy stage resolves its module and APK from the same source file. With Android Test disabled, the gutter shows a notification rather than silently changing the App Run configuration. `AndroidTestRunSpec` travels through `JuggManager`, `JuggConfigurationRunner`, and `JuggRunningTask` to `DeployOptions`; ordinary App Run passes null. `testFilters` from rerun-failed takes precedence over the original class/method and preserves runner override and extra arguments. `InstrumentCommandBuilder` uses `am instrument -w -r`, with manifest runner or the default AndroidX runner when there is no override.
-
-For CLI/Agent instrumentation (supported by both IDEA and Standalone runtimes via shared `TestLauncher`, `LibraryTestApkBackfillHelper`, and `AndroidTestLogAttributor`), `jugg status` must report `data.enabledAndroidTest=true`, meaning the latest persisted full-build baseline uses the Android Test target. If false, enable Android Test in the App Run configuration and establish a full Android Test build before invoking `instrument`; the MCP action otherwise returns `INVALID_PARAMS`. `sourcePath` remains the target anchor for a Jugg instrument run. Once a source-anchored Jugg run has refreshed the APKs, a broader regression can use ordinary `adb shell am instrument`.
-
-Android Test runs use the SM Test Runner console; ordinary App Runs retain the text console. One bridge serves the whole run, including multiple devices, and produces class/method nodes with Java source location hints. A single device shows tests directly; multiple devices show device suites and a result matrix. Jugg compile/deploy `info` and `warn` output remains in the Run output. Test Results receives instrumentation events and attributed method logcat; class and suite nodes carry no method logcat, while device details retain raw instrumentation and logcat. For a missing tree, compare `JuggAndroidTestConsoleProperties.TEST_FRAMEWORK_NAME` with the framework passed to `SMTestRunnerConnectionUtil.createAndAttachConsole()` in `JuggConfigurationRunner`; they must match. Rerun-failed creates `testFilters` without rewriting the configuration's class/method scope.
-
-## Instrumentation and log diagnosis
-
-`TestLauncher` runs devices serially. Any nonzero instrumentation exit, `INSTRUMENTATION_ABORTED`, failed/error/assumption-failed test, or device exception fails the overall run. `InstrumentationOutputParser` reads the `am instrument` protocol; it opens a method after both class and test statuses arrive, without waiting for status code 1. It does not parse logcat.
-
-Each device captures its own `logcat -T <device-run-start> -v threadtime`. The start time comes from the **device** (`date '+%m-%d %H:%M:%S.000'`), falling back to host time only when that read fails; host/device skew can otherwise omit the run's logs. The Run output prints `Capturing logcat since ...`. Full device logs and raw instrumentation remain available in device details. Method output is bounded to 10,000 UTF-8 bytes per method; the instrumentation failure stack is separate from that limit.
-
-Method ownership comes first from complete AndroidX `TestRunner: started/finished` markers and their PID, including logs that arrived before a protocol callback. Without complete markers, it uses the parser's method lifecycle window and filters by exact target/test package PID when available (`pidof`, then `ps -A`). If PID lookup fails, it retains the lifecycle time window. Unowned logcat stays at device level; no tag, message, or timestamp guess creates a method association. Logs already attributed to an active method survive an abort or device failure within the size bound. A missing method log is therefore distinct from a missing device log: compare capture start, TestRunner markers, lifecycle events, and PID resolution before diagnosing test execution.
-
-## Capability limits and verification
-
-The current path does not support incremental androidTest resources, test annotation processing/KAPT, app-style missing-Test-APK backfill, Debug executor, or a persistent in-process instrumentation harness. For verification evidence, test-value decisions, and targeted Gradle commands, follow [06_testing.md](06_testing.md); do not run the full `:main:test` or `:idea:test` suites.
-
-## 8. Kotlin friend visibility
-
-KotlinCompilerInvoker retains test-baseline friend paths and additionally grants access only to the direct same-module-root main owner whose variant matches the test variant `${ownerVariant}AndroidTest`. Other dependency modules remain ordinary classpath and do not expose internal declarations. KotlinAndroidTestInternalCompileTest verifies owner read/write, unrelated-dependency restriction and normal incremental compilation.
+- **Unsupported**: Incremental androidTest resources, `androidTestAnnotationProcessor`/`androidTestKapt`, app-style missing-Test-APK backfill, Debug executor, and persistent in-process instrumentation harness.
+- **Related**: Verification rules & targeted test commands (`06_testing.md`), core multi-APK deploy (`03_deploy_core.md`), E2E `test_instrument.py` (`06_e2e_testing.md`).

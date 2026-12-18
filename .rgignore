@@ -1,0 +1,3 @@
+# Exclude historical task plans from default ripgrep code searches.
+# Search explicitly via `rg <pattern> docs/task/` when tracing past decisions.
+docs/task/

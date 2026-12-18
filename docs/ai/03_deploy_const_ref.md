@@ -1,79 +1,74 @@
 # Constant-Reference Impact Analysis
 
-> Last verified: 2026-10-07
+> Last verified: 2026-12-19
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Scope
 
-ConstRef finds source that must recompile after an inlinable Java/Kotlin constant changes. This page covers its edit-to-commit state, cache boundaries, and diagnostic meaning. Structural class-reference propagation is in `03_deploy_data_generator.md`.
+ConstRef finds source files that must recompile after an inlinable Java/Kotlin constant changes. Covers edit-to-commit state, parser/schema boundaries, cross-worktree cache reuse, CI baseline indexing, and diagnostic limits. Structural class-reference propagation is in `03_deploy_data_generator.md`.
 
-## 2. Core Source Index
+Entry points (full paths in `98_code_map.md`):
+- Lifecycle & query handoff: `DeployFileManager`, `CompileEffectAnalyzer`, `DeployDataGenerator`, `ConstRefEffectProvider`, `ConstRefEngine`.
+- Parsing & resolution: `ConstRefAnalyzer`, `JavaConstParser`, `KotlinConstParser`, `ConstRefChangeTracker`, `ConstRefImpactResolver`.
+- Persistence & CI: `ConstRefCacheDatabase`, `RepoSharedFingerprintStore`, `CiConstRefBaseline`.
 
-| Owner | Location | Responsibility |
-|---|---|---|
-| `DeployFileManager` | `main/src/main/java/com/sickworm/intellij/jugg/deploy/DeployFileManager.kt` | Forwards save/delete/module events and acknowledges ConstRef after deployment commit |
-| `DeployDataGenerator` / `ConstRefEffectProvider` | `main/src/main/java/com/sickworm/intellij/jugg/deploy/data/` | Waits for current analysis, then puts affected paths in `JuggDeployData.constRefEffectedSourcePaths` |
-| `ConstRefEngine` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/constref/ConstRefEngine.kt` | Editing-file delay, full scan, pre-compile readiness, impact query, and lifecycle |
-| `ConstRefAnalyzer` / `JavaConstParser` / `KotlinConstParser` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/constref/` | Java/Kotlin definitions and syntax-only reference candidates; Kotlin PSI access is serialized |
-| `ConstRefChangeTracker` / `ConstRefImpactResolver` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/constref/` | Changed/removed definition keys and conservative affected-file lookup |
-| `ConstRefCacheDatabase` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/constref/ConstRefCacheDatabase.kt` | Shared SQLite definitions, candidates, per-worktree file baseline, and analysis versions |
-| `RepoSharedFingerprintStore` | `main/src/main/java/com/sickworm/intellij/jugg/compiler/constref/RepoSharedFingerprintStore.kt` | Content fingerprint reuse across worktrees of one Git repository |
-
-## 3. State and Call Chain
+## 2. State Lifecycle and Call Chain
 
 ```text
 DeployFileManager.addChangedFile(Java/Kotlin)
-  -> ConstRefEngine marks current file as editing and queues the previous file
+  -> ConstRefEngine marks current file editing and queues previous file
 DeployFileManager.removeChangedFile(Java/Kotlin source-root path)
-  -> ConstRefEngine clears pending/session/change state and schedules DB deletion cleanup
+  -> ConstRefEngine clears pending/session/change state; schedules DB delete (NO caller recompile)
 DeployFileManager.updateModuleInfos()
-  -> register source roots and schedule initial full scan after the 10s startup delay
-DeployFileManager.getRecompileFiles() → CompileEffectAnalyzer.getRecompileFiles() → DeployDataGenerator.buildDeployData(original changed source paths)
+  -> registers source roots; schedules background FULL_SCAN after 10s startup delay
+DeployFileManager.getRecompileFiles() -> CompileEffectAnalyzer -> DeployDataGenerator.buildDeployData(original paths)
   -> ConstRefEffectProvider.ensureReadyForRecompile(timeout 5s)
-     flush editing file; analyze target paths for this wait, independent of background full scan
+     flushes editing file; analyzes target paths on this wait, independent of FULL_SCAN
   -> ConstRefChangeTracker.peekDefinitionDiff() -> ConstRefImpactResolver queries DB candidates
-  -> write `constRefEffectedSourcePaths`; recursive affected-source rounds do not requery original changes
-successful deploy → DeployFileManager.commit() → ConstRefEngine.acknowledgeEffectedFilesAfterDeployCommit() consumes definition diff
+  -> populates JuggDeployData.constRefEffectedSourcePaths (recursive rounds do NOT requery originals)
+successful deploy -> DeployFileManager.commit() -> ConstRefEngine.acknowledgeEffectedFilesAfterDeployCommit()
 ```
 
-A definition key is `(fqClassName, constName)`. Changed keys represent actual type/value/signature differences, not whitespace edits; removed keys retain old reference candidates when a definition becomes a `val` or is removed from an analyzed file. A whole-file delete instead clears tracker state and schedules DB cleanup; it does not create a source-recompile input for callers. A reference candidate is syntax-only and does not require the target definition to have been scanned first. Java definitions cover inlinable `static final` fields (including interface fields); Kotlin covers top-level, object, companion, and nested `const val`. The resolver matches owner/import/package forms conservatively, including companion and same-package nested owners; an extra recompilation is preferable to a missed inlined constant. Private Java `static final` fields and private Kotlin `const val` definitions do not enter this cross-file index because they affect only the source already in the first compile batch. Parsers ignore comments and string literals.
+- **Definition keys & removal asymmetry**: Key is `(fqClassName, constName)`. Changed keys require actual type/value/signature differences (whitespace ignored). Removing a constant or converting `const -> val` inside an analyzed file creates a removed key that retains old reference candidates; deleting the whole source file instead runs cleanup-only state/DB removal and emits no caller-recompile input.
+- **Parser & visibility rules**:
+  - `JavaConstParser`: Indexes inlinable `static final` fields plus implicitly `static final` interface/annotation fields without explicit modifiers. Ordinary nested classes still require explicit modifiers; private, non-final, non-static, and non-inlineable values are excluded.
+  - `KotlinConstParser`: Serializes Kotlin PSI access; indexes top-level, object, companion, and nested `const val`. Named companions index both `Owner.CONST` and `Owner.Name.CONST` (including alias imports); recursive nested definitions preserve `Owner.Companion.Nested` or `Owner.Name.Nested`. Private `const val` is excluded (already in the first compile batch).
+  - Reference candidates are syntax-only (comments/string literals ignored) and do not require the target definition to be scanned first. `ConstRefImpactResolver` matches owner/import/package forms conservatively (extra recompile beats missed inline constant).
+- **Peek-vs-consume contract**: Impact lookup *peeks* changed/removed keys and records paths awaiting acknowledgment without consuming them. If compile or deploy fails, the diff stays pending for the next Run; only `DeployFileManager.commit()` after successful deploy clears it.
+  - `constRefEffectedSourcePaths` is separate from structural `effectedSourceAndClassNodes`. ConstRef propagation routes recompiled ARouter consumers through semantic comparison even when source text is unchanged.
+- **Readiness & degradation**: `awaitAnalysis()` clears stale completion timestamps, flushes the editing file, and waits on target paths independently of background `FULL_SCAN`. On timeout, it logs unready paths and still queries completed cache. Readiness or query exceptions warn and degrade ConstRef while main compile/deploy continues; an empty result therefore never proves zero constant references.
 
-The impact query *peeks* at changed and removed keys and records paths awaiting acknowledgment. It does not consume them. If dependent compilation or deployment fails, the same difference remains available next Run. Only successful deployment commit clears it. `constRefEffectedSourcePaths` is separate from structural `effectedSourceAndClassNodes`; neither is a deployment result until downstream work succeeds.
+## 3. Cache, Schema, and Recovery Boundaries
 
-`awaitAnalysis()` clears stale completion timestamps before this wait, flushes the editing file, and waits for target files to be analyzed on this timeline. The delayed `FULL_SCAN` is background indexing, not a prerequisite to compile. A timeout reports unready paths and then queries completed cache anyway. Query or readiness exceptions warn and degrade ConstRef for this operation, while the main compile/deploy path continues. An empty affected-path list therefore does not prove no constant references exist.
+- **Two-tier SQLite model (`ConstRefCacheDatabase`)**: Separates per-worktree `path + mtime -> checksum` baselines from repo-wide `path + checksum -> analysis` versions. Definitions and syntax candidates point to an analysis version; affected files are reconstructed only for locally existing paths.
+- **Cross-worktree repo identity (`RepoSharedFingerprintStore`)**: Normalizes network Git origin (host, nondefault port, path; credentials and `.git` stripped) to unify clones and linked worktrees; falls back to common Git dir in IDE when no usable origin exists.
+  - Queries span all registered repos, prefer each worktree's mapped checksum over newest analysis, and prune versions only when unreferenced. On constant revert (`A -> B -> A`), `touchFileAnalysis()` hits cache reuse—`analyzeFiles()` must read `previousMtimeChecksum` first and update `ConstRefChangeTracker` when reused definitions differ from prior snapshot (preserving unconsumed diffs when equal). An in-process LRU/TTL cache accelerates recent lookups independently.
+- **Lazy init, corruption recovery & locking**: `ConstRefEngine` initializes DB/fingerprint runtime lazily from `JuggPathManager` paths. Failed initial setup disables ConstRef as a no-op for the process. For an initialized DB, recognized runtime corruption closes/rebuilds the DB and retries the operation once; if recovery fails, only that call degrades. Writes to the same DB path serialize across Projects in-process; reads do not take that lock.
+- **Schema versions**: Changes to parser visibility or index semantics require a schema bump and full reparse (never reuse stale snapshots): v7 may miss implicit Java interface/annotation constants; v8 and earlier miss named-companion aliases/nested definitions; v10 rebuilds indices previously keyed by absolute repository path.
+- **Throttling & cleanup**: Background full scan and file-change analysis may throttle, while pre-compile/on-demand paths default to zero delay. SQLite busy/locked delete cleanup uses bounded background retries with deduplicated requeue. Reschedule/release cancellation is not a runtime failure.
 
-## 4. Cache and Recovery Boundaries
+## 4. CI Baseline Index
 
-The shared SQLite cache separates a worktree's `path + mtime -> checksum` baseline from repo-wide `path + checksum -> analysis` versions. Definitions and syntax candidates point to one analysis version; affected-file results are reconstructed only for locally existing paths. A normalized network origin identifies independent clones and linked worktrees of one repository (host, nondefault port and path, with credentials and the .git suffix removed). With no usable origin, IDE falls back to the common Git directory. Candidate queries span all registered repositories, prefer each worktree's mapped checksum over the newest analysis, and only delete versions once no worktree references them. A later overlapping analysis with an empty delta preserves an earlier difference pending acknowledgment. An in-process LRU/TTL cache accelerates recent files and point lookups; cleanup is independent of compilation.
-
-`DeployFileManager` supplies DB paths from `JuggPathManager`. `ConstRefEngine` creates its database/fingerprint runtime lazily at first need, avoiding eager shared DB work when the manager is constructed. Failed initial runtime setup turns ConstRef into a no-op for this process. For an initialized DB, recognized runtime corruption closes/rebuilds the DB and retries the original operation once; if recovery fails, only that operation degrades and later calls can try again. Schema version 10 rebuilds indices keyed by the old absolute repository path; changes to parser visibility or index meaning require a version bump. Writes to the same DB path serialize across Projects in one process; reads are not serialized by that lock.
-
-Background full scan and file-change analysis can be throttled, whereas pre-compile and on-demand paths default to no delay. SQLite busy/locked delete cleanup has bounded background retries and can requeue a deduplicated path. Scheduling cancellation during reschedule/release is not a runtime failure. These mechanisms cannot make an incomplete analysis a proven negative result.
+- `CiConstRefBaseline`: Runs in parallel with baseline backup after Gradle completes, skipping build outputs and declared external generated roots.
+- Seeding & atomic publish: Optionally seeds a temp DB from extracted `previousBaselineDir`, reuses analyses by content checksum, prunes stale versions, and publishes the closed DB atomically at `database/const_ref/const_ref_shared.db`. Missing/unreadable seed falls back to cold scan; failed scan discards partial index.
+- CI identity & incremental use: Keyed by project-relative paths plus normalized origin when available (omits `RepoSharedFingerprintStore`). Incremental CI registers model roots and changed files before impact analysis and collects outputs from all rounds before DEX merge; missing/incompatible baseline index limits caller discovery.
 
 ## 5. Diagnostic Boundaries
 
-| Observation | What it establishes | Next evidence |
+| Observation | What it establishes | Next discriminating evidence |
 |---|---|---|
-| `constRefEffectedSourcePaths` is empty | No path was returned by this query; readiness, query failure, or unchanged keys remain possible | Original changed-source paths passed by `CompileEffectAnalyzer`, `ConstRefEngine` definition diff, readiness, and candidate query |
-| `analysis not ready` / `awaitAnalysis timeout` | Target analysis was incomplete within the wait; full scan alone is not the compile gate | `unreadyPathCount`, `pendingSourceDirCount`, target file's analysis timeline, completed-cache result |
-| `ConstRefEngine effected definition changes` shows `<missing> -> [type:value]` | The old baseline was unavailable; the log cannot establish that this Run changed the constant | Previous DB/version, save/delete timeline, actual old and new source |
-| ConstRef recompiles the same source next Run | A failed compile/deploy may have correctly preserved the diff | Whether `DeployFileManager.commit()` and acknowledgment ran after successful deployment |
-| `const -> val` or removing a definition within an analyzed file misses callers | The removed-key lookup may be incomplete; whole-file deletion is a different, cleanup-only path | `ConstRefChangeTracker` removed keys, candidate rows, and source-root classification |
-| IDE stalls while ConstRef runs | A ConstRef log alone does not locate the blocking owner | Align `compile_latest.log`, `idea.log` or freeze dump, and `ConstRefEngine` timeline; see `09_plugin_runtime_debug.md` |
+| `constRefEffectedSourcePaths` is empty | No path returned by this query; readiness timeout, query error, or unchanged keys remain possible. | Original changed paths from `CompileEffectAnalyzer`, `ConstRefEngine` diff, readiness, candidate query. |
+| `analysis not ready` / `awaitAnalysis timeout` | Target analysis missed the wait window; background full scan is not the compile gate. | `unreadyPathCount`, `pendingSourceDirCount`, target file timeline, completed-cache result. |
+| `ConstRefEngine effected definition changes` shows `<missing> -> [type:value]` | Old baseline was absent; log cannot prove this Run changed the constant. | Prior DB/schema version, save/delete timeline, actual old/new source. |
+| Same source recompiles on next Run | Prior failed compile/deploy may have preserved the unacknowledged diff. | Confirm whether `DeployFileManager.commit()` and acknowledgment ran after deploy. |
+| `const -> val` or in-file removal misses callers | Removed-key lookup may be incomplete (distinct from cleanup-only whole-file delete). | `ConstRefChangeTracker` removed keys, candidate rows, source-root classification. |
+| IDE stalls during ConstRef | ConstRef log alone does not identify the blocking owner. | Align `compile_latest.log`, `idea.log`/freeze dump, and `ConstRefEngine` timeline (`09_plugin_runtime_debug.md`). |
 
-For cache misses or slow cold scans, start with `ConstRefEngine checksum resolve stats`, `RepoSharedFingerprintStore`, and the per-worktree mtime map. A missing log line is evidence only after confirming the compile log and time span collected for that Run.
+For cache misses or slow cold scans, inspect `ConstRefEngine checksum resolve stats`, `RepoSharedFingerprintStore`, and the per-worktree `mtime` map. Missing log lines are evidence only after verifying the log window collected.
 
 ## 6. Related Documents
 
-- Class-reference propagation and deploy data: `03_deploy_data_generator.md`
-- Compile/deploy scheduling: `02_compile_core.md`, `03_deploy_core.md`
-- Verification ownership and test-value gate: `06_testing.md`
+- Class-reference propagation: `03_deploy_data_generator.md`
+- Compile/deploy orchestration: `02_compile_core.md`, `03_deploy_core.md`
+- Verification ownership (`JavaConstParserTest`, `ConstRefIntegrationTest`, `ConstRefCacheDatabaseTest`): `06_testing.md`
 - Runtime investigation: `09_plugin_runtime_debug.md`
-
-## 9. Implicit Java and named companion constants
-
-Java interface/annotation fields are implicitly static final; parser accepts inlineable values without explicit modifiers. Ordinary nested classes still require their own field modifiers; private/non-final/nonstatic/non-inlineable values remain excluded. Kotlin named companions index both Owner.CONST and Owner.Name.CONST source-owner aliases, including alias imports; recursive nested definitions preserve Owner.Companion.Nested or Owner.Name.Nested. Rebuilding old schemas also reparses older syntax snapshots: version 7 may miss implicit Java constants, version 8 and earlier named-companion aliases/nested definitions. Reparse instead of reusing apparently unchanged stale snapshots. Owners: JavaConstParserTest, ConstRefIntegrationTest and ConstRefCacheDatabaseTest. ConstRef propagation sends recompiled ARouter consumers through current semantic comparison even when source text is unchanged.
-
-## CI baseline index
-
-After Gradle completes, `CiConstRefBaseline` scans model source roots in parallel with baseline backup, skipping build outputs and declared external generated roots. It can seed a temporary database from a separate extracted `previousBaselineDir`, reuses analyses by content checksum, prunes stale versions and publishes the closed database atomically at `database/const_ref/const_ref_shared.db`. Missing or unreadable seeds trigger a cold scan. A failed scan discards its partial index. CI identifies worktrees by paths relative to the source project, uses the same normalized origin when available, and omits the fingerprint store. During incremental compilation the context registers model roots and changed files before impact analysis, then collects outputs from all rounds before merging DEX. Missing or incompatible baseline indices limit caller discovery.

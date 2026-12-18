@@ -1,43 +1,57 @@
-# Annotation Incremental Support: Integration Guide
+# Annotation Incremental Support: Integration Guide & Built-in Adapters
 
+> Last verified: 2026-12-19
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
-## 1. Scope and owners
+## 1. Scope & Entry Points
 
-`IJuggAptProcessor` is the generated-source entry point, not a restriction to JSR 269. Integrate through `JuggAptCompiler` and `ProcessorRegistration`; reuse `SourceCompiler`, normal Kotlin/Java compilation, D8/minify, and deployment. Do not create a second compilation chain. Concrete processor behavior is in `02_compile_custom_ui.md` and `02_compile_source.md`; verification policy remains in `06_testing.md`.
+Single source for `IJuggAptProcessor` integration, detection cost, APT/KAPT/KSP execution, publication lifecycle, and all built-in adapters (`Kuikly`, `ARouter`, `ButterKnife`). Reuse `SourceCompiler`, Kotlin/Java compile, D8/minify, and staging—never build a second compilation chain.
 
-| Existing adapter | Generation and input | Boundary |
+Entry points:
+- `IJuggAptProcessor`, `JuggAptCompiler`, `ProcessorRegistration`, `GeneratedSourceCheckpoint` (`compiler/source/apt/`)
+- `AptSourceAnalysis.facts()`, `AptSemanticResolver`, `AnnotationProcessorClasspath`, `AnnotationProcessorRunner.generate()` (`compiler/source/apt/`); `KspProcessorRunner` (`compiler/source/kotlin/`)
+- Built-in adapters: `ARouterProcessorCompatibility`, `ButterKnifeJuggAptProcessor`, `compiler/source/apt/processors/`
+
+| Adapter | Generation & Closure | Boundary |
 |---|---|---|
-| Kuikly Page | Appends missing registrations to existing `KuiklyCoreEntry.kt`; current Kotlin candidates | Does not run project KSP; existing-route deletion/rename/change needs Gradle |
-| ARouter | Compares current annotation semantics with business classes, then runs project APT/KAPT or KSP over the module | Full-module aggregation is paid only after a real trigger; annotation-free inputs do not recover old annotation identity |
-| ButterKnife | Runs project official APT/KAPT for current candidates plus affected same-module binding descendants | Parent facts can come from classpath; inheritance queries alone do not require every source file |
+| Kuikly Page | Appends missing routes to `KuiklyCoreEntry.kt` from current Kotlin files | No project KSP; deleting/renaming/editing existing routes needs Gradle |
+| ARouter | Diffs annotation semantics vs business classes -> project APT/KAPT/KSP over full module | Full-module aggregation paid only on trigger; annotation-free edits never recover removed final annotation |
+| ButterKnife | Runs official project APT/KAPT for candidates + affected same-module bound descendants | Parent facts from classpath; removal/rename or cross-module descendants need Gradle |
 
-Owners under `main/src/main/java/com/sickworm/intellij/jugg/`: `compiler/source/apt/AptSourceAnalysis.kt` owns shared text, lazy Java AST/Kotlin PSI, declaration facts and invalidation after rewriting; `AptSemanticResolver.kt` owns lazy constant/type/source resolution with current source ahead of old classes. `AnnotationProcessorClasspath` reads processor SPI after candidate detection. `AnnotationProcessorRunner` and `compiler/source/kotlin/KspProcessorRunner` execute project engines. `GeneratedSourceCheckpoint` publishes complete aggregate directories; adapter-specific semantics remain under `compiler/source/apt/processors/`.
+## 2. Detection Cost & Analysis Contract
 
-## 2. Decide the supported contract before implementation
+- Integration discipline: verify actual processor version, runtime lookup, and Gradle wiring before coding; record output ownership (per-type/aggregate/append-only), source vs classpath facts, deletion/rename, JDK/options, and restart/cache rules. Never prebuild generic annotation DSLs, global dep graphs, or signature DBs.
+- Detection funnel: cheap module config/dep/entry gate -> text filter -> `AptSourceAnalysis.facts()` -> lazy `AptSemanticResolver` diff (current source ahead of old classes) -> only then open JARs, build classpath, expand closure, or execute processors.
+- `AptSourceAnalysis`: shared per module/round and invalidated after rewrite. Read-only Kotlin PSI strips header BOM and normalizes CRLF/CR to LF, keeping raw rewrite offsets and normalized syntax-error offsets. Lazy resolver results (including misses) cache within preparation only; shared facts are not a full symbol system.
+- `APT summary` logging: `debug`/`trace` for skip/cost, `info` for exec/module/start/finally duration, `warn` for unexpected failures. Stage times are **inclusive, not additive**; counts expose avoided work without brittle wall-clock assertions.
 
-Read the actual project processor version, runtime lookup and Gradle wiring. Record output ownership (per type, module aggregate, or append-only), required source versus classpath facts, baseline and change semantics, add/edit/delete/rename behavior, engine/parameters/JDK requirements, processor dependencies, and runtime consumption/restart/cache requirements in the task plan. Report both retained incremental scope in normal runs and the local failure boundary; reuse the explicit user Gradle entry only where local handling cannot produce a valid result.
+## 3. Built-in Adapter Boundaries
 
-## 3. Detection cost and input closure
+### 3.1 ARouter (APT / KAPT / KSP)
 
-Use available module configuration/dependency or generated-entry gates, shared conservative text filtering, then syntax confirmation, lazy semantics/baseline comparison where valuable, and only then expand inputs and run generation. Skip a gate when it cannot be reliable. Do not open JARs, prepare classpath or walk source trees every round just to discover unrelated modules.
+- `ARouter` trigger & baseline diff: uses project `annotationProcessor`/`kapt`/`ksp` deps (never bundled; external `IJuggAptProcessor` with id `ARouter` overrides built-in—`02_compile_custom_ui.md`). Text filter -> `AptSourceAnalysis.facts()` confirms `Route`/`Autowired`/`Interceptor` (normal/star/qualified imports, Kotlin aliases) -> diffs annotation inputs, declaration identity, and inheritance vs business-class baseline pre-aggregation.
+- `ARouter` skip & shrink rules: body/format/unrelated edits skip; ConstRef recompiles recheck semantics even with unchanged text. Annotation-free old identities and indirect users after unannotated parent/interface/type edits are not recovered (old output stays until Gradle); triggered runs that shrink generated class identity fail closed.
+- `ARouterProcessorCompatibility`: discovers JSR 269 or KSP SPI—never artifact names (missing/ambiguous/incomplete providers, APT/KAPT+KSP mix, or multiple KSP JARs fail explicitly). Java accepts `AROUTER_MODULE_NAME`/`moduleName` (kapt overrides duplicate Java options); KSP accepts `AROUTER_MODULE_NAME`/`MODULE_NAME` without inventing APT options.
+- `ARouterProcessorCompatibility` Fragment rewrite: selects Support ONLY for an unambiguous Support-only APK, else AndroidX (missing APK DB != class absence). Converts only a private processor copy (replacing both exec and auxiliary paths and verifying SPI/Fragment refs without editing project files).
+- `KspProcessorRunner`: runs fresh full-module aggregation in temp output—KSP1 via `K2JVMCompilerIsolate` (Kotlin 2.x KSP1 stays classic frontend capped at 1.9); KSP2 via selected task's Analysis API runtime + `KSPJvmConfig`/`KotlinSymbolProcessing` in isolated classloader (preserves options/common sources; never uses stale Gradle output or embedded fallback; Moshi KSP excluded).
+- `AnnotationProcessorRunner.generate()`: picks native KAPT for mixed modules and javac for pure Java (selected processors only; ordinary language compile keeps APT/KAPT off).
 
-Specify normal/star/qualified imports, Kotlin alias/use-site and unsupported indirect forms explicitly. Text may overmatch comments/strings; syntax filters them. Whether annotation-free text can return depends on deletion semantics: ButterKnife associates prior bindings including `Outer$Inner_ViewBinding`; ARouter does not recover the removed final annotation. Shared facts are not a complete compiler symbol system; method annotations beyond that model need explicit handling. Start with current files plus classpath; extend only the affected closure unless outputs really aggregate the whole module. Semantic deduplication is not mandatory: ButterKnife currently regenerates annotated files after method-body edits.
+### 3.2 ButterKnife (APT / KAPT & R2)
 
-## 4. Execution and artifact lifecycle
+- `ButterKnifeJuggAptProcessor` gate & detection: gates on resolved `butterknife-compiler` artifact names pre-read (zero candidate = zero classpath/inheritance/exec cost). Text + field/method annotation checks cover normal/star/qualified imports, Kotlin alias/use-site, and prior bindings (`Outer$Inner_ViewBinding` for last-binding removal; cross-file typealias excluded; method-body edits currently regenerate).
+- `ButterKnifeJuggAptProcessor` execution: runs official project `ButterKnifeProcessor` via isolated javac `-proc:only` (`JAVA_HOME`/host `java.home`, JDK 9+ scoped exports, `-Xlint:-options`, ButterKnife-specific not shared runner) or isolated KAPT for Kotlin, passing only `butterknife.minSdk`/`debuggable` and logging start/finally duration at info.
+- `ButterKnifeJuggAptProcessor` closure & output: reads binding parents from classpath and pulls only affected same-module bound descendant sources (cross-module bound descendants failing atomic commit stop the round). Publishes per-file under `incrementalDataDir/butterknife/<module>/<variant>/sources` keeping unrelated types; removed binding output, deletion/rename, or gen error fails closed (needs Gradle).
+- R2 placeholders & reflection cache: R2 placeholders are compile-time constants only (preserve baseline names, add missing names, compile temp R2 with bindings so processor converts symbolic R refs; layout rename never rewrites annotations). Reflection lookup can cache absence—verify a first new ButterKnife binding after App restart.
 
-Select actual project processors explicitly and retain their compiler/classpath/parameters. Verify joint execution only for real processor dependencies. Reuse Java, KAPT and KSP runners; KAPT owns Kotlin stub semantics. Confirmed javac internal-API conflicts may use an isolated JVM with scoped exports/opens. Current KAPT supports explicit isolation; ButterKnife isolated javac remains specific, not a shared general runner.
+## 4. Publication, IDE Mirrors, and Failure/Retry Boundaries
 
-Generate to temporary output, validate expected outputs and unsupported shrinkage, publish compile-ready sources, register generated changed files and invalidate rewritten snapshots, compile business/generated inputs together, then pass normal DEX/staging to deployment. Generation success is neither language-compile nor deploy success. Do not advance a semantic baseline merely after generation; ARouter compares business classes. These stages are not a single transaction.
+- `GeneratedSourceCheckpoint` lifecycle: generate to temp -> validate outputs & shrinkage -> publish compile-ready sources -> register generated changed files & invalidate rewritten snapshots -> compile business + generated together (keeping valid module/`baseDir` and appended business inputs in failure attribution) -> DEX/staging. Generation, compile, and deploy are NOT one transaction; never advance semantic baseline on generation alone.
+- Ownership replacement rules: aggregate output replaces whole dir only after shrink check (ARouter; KSP compares package/class names independent of java/kotlin layout); per-type overwrites current files keeping unrelated types (ButterKnife; never whole-dir replace partial output); append-only keeps prior entries (Kuikly). Full Gradle clears incremental dirs and restores baseline.
+- Best-effort IDE mirrors: overwrite current generated files without clearing shared dirs (APT/KAPT prefers existing generated roots else `ap_generated_sources/<variant>/out` or `source/kapt/<variant>`; KSP prefers existing module source roots keeping java/kotlin layout else `ksp/<variant>`). Mirror failure warns with module/dir/cause and keeps compile sources; runs pre-compile and proves neither compile nor deploy success.
+- Failure & skip boundaries: no candidate emits no user-visible processor logs. ARouter detection/aggregate-input errors debug and skip this module round (may leave stale indices; identical retry may not regenerate—Gradle restores consistency); ButterKnife errors fail closed.
+- Fail-closed & downstream retries: exec failure, missing output, shrink, or direct generated-language errors fail closed (`failClosed` + `ownsGeneratedFile()` stop no-JuggApt retry from masking them). After D8/deploy failure with unchanged business input, skip generation and retry downstream. Processor JAR/dep/option edits belong to project-model/full-build lifecycle (no in-place JAR watcher).
 
-Complete aggregate output may replace its directory only after shrink validation (ARouter). Per-type output overwrites this round's files while preserving unrelated types (ButterKnife). Append-only entry updates preserve prior registrations (Kuikly). Do not apply whole-directory replacement to partial output. Return Java/Kotlin `CompileFile` with correct module/baseDir; appended business inputs must remain in failure attribution.
+## 5. Verification & Related Documents
 
-R2 placeholders are compilation constants, not runtime IDs: preserve baseline names, add only missing names, compile temporary R2 with bindings and let the official processor retain/convert symbolic R references. Resource/layout delivery remains in the resource pipeline. Layout rename does not rewrite business annotations. Reflection-based lookup can cache absence, so first new ButterKnife binding should be checked after App restart.
-
-## 5. Failure, diagnostics and verification
-
-No candidate leaves normal compilation intact without user-visible processor execution logs. ARouter detection/baseline errors currently debug and skip this module round; ButterKnife errors fail closed. Neither failure means semantically unchanged. Real execution failure, missing required output or unsupported shrinkage must fail the affected round instead of silently claiming old output as current. `failClosed` and `ownsGeneratedFile` stop a retry without generated code from masking direct language errors or appended business-input failures. IDE navigation mirror failure is auxiliary and preserves valid compile output.
-
-Use debug/trace for skip/cost details, info for actual execution/module/start/finally duration, warn for unexpected failures. `APT summary` stage times are inclusive, not additive; counts expose work avoided without brittle wall-clock assertions.
-
-Apply the test-value gate first. Verify unaffected no-candidate compilation, real processor-version naming and generated references, input closure, consecutive rounds and generation-then-compile failure recovery, supported deletion/rename boundaries, SourceCompiler-to-DEX/staging flow, and runtime consumption where required. Existing owners include `JuggAptCompilerTest`, `ARouterJuggAptProcessorTest`, `ButterKnifeJuggAptProcessorTest`, `ARouterKspCompileFlowTest`, and IDEA `JuggCompilerTest`; distinguish host staging from device evidence. Refresh demo baselines under `06_testing.md` before using changed fixtures. Do not prebuild annotation DSLs, global dependency graphs, inheritance frameworks or signature databases for hypothetical future adapters.
+- Owners (`06_testing.md` test-value gate): `JuggAptCompilerTest`, `ARouterJuggAptProcessorTest`, `ButterKnifeJuggAptProcessorTest`, `ARouterKspCompileFlowTest`, IDEA `JuggCompilerTest` (verify no-candidate pass-through, real processor version/refs, closure, gen-then-compile recovery, deletion/rename; host staging != device E2E; refresh demo baselines before changed fixtures).
+- Related: `02_compile_source.md`, `02_compile_custom_ui.md`, `06_testing.md`.
