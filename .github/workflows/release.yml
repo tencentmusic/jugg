@@ -8,12 +8,23 @@ on:
       - "!nightly-*"
       - "!canary-*"
       - "!dev-latest"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or publish (defaults to build.gradle versionName)"
+        required: false
+        type: string
+      publish_marketplace:
+        description: "Publish plugin to JetBrains Marketplace"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && (inputs.tag || github.ref_name) || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -21,23 +32,39 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       should_release: ${{ steps.check.outputs.should_release }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
 
     steps:
-      - name: Check out tagged commit
+      - name: Check out target commit
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
-      - name: Check whether tag commit is on main
+      - name: Check whether release commit is on main and resolve tag
         id: check
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
           git fetch --no-tags origin main:refs/remotes/origin/main
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            resolved_tag="$INPUT_TAG"
+            if [[ -z "$resolved_tag" ]]; then
+              resolved_tag="$(sed -n "s/^def versionName = '\([^']*\)'$/\1/p" build.gradle)"
+            fi
+          else
+            resolved_tag="$GITHUB_REF_NAME"
+          fi
+          if [[ -z "$resolved_tag" ]]; then
+            echo "Could not resolve release tag." >&2
+            exit 1
+          fi
+          echo "release_tag=$resolved_tag" >> "$GITHUB_OUTPUT"
           if git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "Tag commit is reachable from main."
+            echo "Release commit is reachable from main (tag: $resolved_tag)."
             echo "should_release=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Tag commit is not reachable from main; skipping release build."
+            echo "Release commit is not reachable from main; skipping release build."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -47,16 +74,18 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out tagged commit
+      - name: Check out target commit
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
           lfs: true
 
       - name: Validate tag version
+        env:
+          RELEASE_TAG: ${{ needs.check-release-branch.outputs.release_tag }}
         shell: bash
         run: |
-          tag_version="${GITHUB_REF_NAME#v}"
+          tag_version="${RELEASE_TAG#v}"
           project_version="$(sed -n "s/^def versionName = '\([^']*\)'$/\1/p" build.gradle)"
           if [[ -z "$project_version" || "$tag_version" != "$project_version" ]]; then
             echo "Tag version '$tag_version' does not match build.gradle version '$project_version'." >&2
@@ -66,11 +95,12 @@ jobs:
       - name: Generate bilingual release notes
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.check-release-branch.outputs.release_tag }}
         shell: bash
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             > "$RUNNER_TEMP/releases.json"
-          ruby tools/generate_release_notes.rb "$GITHUB_REF_NAME" "$RUNNER_TEMP/releases.json" \
+          ruby tools/generate_release_notes.rb "$RELEASE_TAG" "$RUNNER_TEMP/releases.json" \
             > "$RUNNER_TEMP/release-notes.md"
           cat "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
 
@@ -115,7 +145,7 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v7
         with:
-          name: jugg-${{ github.ref_name }}
+          name: jugg-${{ needs.check-release-branch.outputs.release_tag }}
           path: |
             idea/build/distributions/*.zip
             idea/build/distributions/*.zip.sha256
@@ -124,21 +154,35 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.check-release-branch.outputs.release_tag }}
         shell: bash
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" \
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            existing_sha="$(git ls-remote --refs origin "refs/tags/$RELEASE_TAG" | awk '{print $1}')"
+            if [[ -n "$existing_sha" && "$existing_sha" != "$GITHUB_SHA" ]]; then
+              echo "Remote tag '$RELEASE_TAG' already exists at $existing_sha (expected $GITHUB_SHA)." >&2
+              exit 1
+            fi
+            if [[ -z "$existing_sha" ]]; then
+              # GITHUB_TOKEN tag pushes do not re-trigger the push-tags release workflow.
+              git tag "$RELEASE_TAG" "$GITHUB_SHA"
+              git push origin "refs/tags/$RELEASE_TAG"
+            fi
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" \
               --notes-file "$RUNNER_TEMP/release-notes.md"
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
               --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
-          gh release upload "$GITHUB_REF_NAME" \
+          gh release upload "$RELEASE_TAG" \
             idea/build/distributions/*.zip \
             idea/build/distributions/*.zip.sha256 \
             --clobber
 
       - name: Publish to JetBrains Marketplace
+        if: github.event_name != 'workflow_dispatch' || inputs.publish_marketplace == true
         env:
           JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN || secrets.JETBRAINS_TOKEN }}
         shell: bash
