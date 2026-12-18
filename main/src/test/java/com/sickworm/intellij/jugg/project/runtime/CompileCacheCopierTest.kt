@@ -319,6 +319,19 @@ class CompileCacheCopierTest {
         assertTrue("Must not delete target state on conflict", corruptMarker.isFile)
         JuggPathManager(repoB).databaseDir.deleteRecursively()
 
+        // 2b. Target with a previous failed Gradle full-build marker is replaceable via cache copy.
+        val failedFlag = File(JuggPathManager(repoB).compileContextDbDir, "last_full_compile_failed_flag").apply {
+            parentFile.mkdirs()
+            createNewFile()
+        }
+        val overwriteFailedRes = copier.copyProjectCache(repoA, FakeHostBridge(repoB))
+        assertTrue("Expected cache copy to replace failed full-build marker: ${overwriteFailedRes.message}", overwriteFailedRes.isSuccess)
+        assertEquals("copied", overwriteFailedRes.outcome)
+        assertFalse("Imported baseline must clear last_full_compile_failed_flag", failedFlag.exists())
+        assertTrue(File(JuggPathManager(repoB).compileContextDbDir, "complete_flag").isFile)
+        JuggPathManager(repoB).databaseDir.deleteRecursively()
+        JuggPathManager(repoB).localClasspathStoragePathManager.rootDir.deleteRecursively()
+
         // 3. Reload failure rolls back B cleanly without leaving partial state.
         val failingHost = FakeHostBridge(repoB, failReload = true)
         val failedCopy = copier.copyProjectCache(repoA, failingHost)

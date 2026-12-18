@@ -1739,10 +1739,8 @@ class CompileCacheCopier(
         val pathManager = targetHost.pathManager
         val compileContextDb = CompileContextDb(pathManager.juggRootDir, pathManager.compileContextDbDir, logger)
         if (compileContextDb.isLastFullCompileFailed) {
-            return TargetReadinessReport(
-                TargetReadiness.CONFLICT,
-                "Target project has a previous failed Gradle full-build marker; resolve or run Gradle first.",
-            )
+            // A failed Gradle full build leaves no usable baseline; let explicit cache copy replace it transactionally.
+            return TargetReadinessReport(TargetReadiness.EMPTY, null)
         }
         val historyDb = DeployHistoryDb(
             pathManager.projectDir,
