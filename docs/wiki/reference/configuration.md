@@ -25,7 +25,7 @@ Users normally need to change configuration only through the Jugg UI or CLI para
 
 UI labels may vary slightly between Android Studio versions, but the current Run Configuration display defines their meaning.
 
-When initializing a newly created linked Git worktree for the first time, Jugg automatically detects existing Run Configurations from sibling checkouts of the same repository (including Android Test, custom Gradle commands, APK paths, custom scripts, and remote settings) and performs a one-time migration. Subsequent edits remain independent per worktree, and unrelated new projects are unaffected.
+When initializing a newly created linked Git worktree or Google `repo --reference` checkout for the first time, Jugg automatically detects existing Run Configurations from sibling checkouts of the same repository (including Android Test, custom Gradle commands, APK paths, custom scripts, and remote settings) and performs a one-time migration. Subsequent edits remain independent per worktree, and unrelated new projects are unaffected.
 
 ## Global behavior switches
 

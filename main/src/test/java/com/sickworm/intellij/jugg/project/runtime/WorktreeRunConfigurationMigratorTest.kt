@@ -16,6 +16,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 
 /** Verifies linked-worktree discovery, source ranking, migration, idempotency, and rsync exclusion. */
@@ -209,6 +210,128 @@ class WorktreeRunConfigurationMigratorTest {
     }
 
     @Test
+    fun `migrates run configurations from Google repo reference workspace`() {
+        val mainWs = initRepoWorkspace("repo_main_ws", projectRelPath = "android", projectName = "jojo-android")
+        val mainAndroid = File(mainWs, "android")
+        val appConfig = sampleConfig(name = "app debug", buildTarget = BuildTarget.APP)
+        val androidTestConfig = sampleConfig(
+            name = "jugg:app",
+            buildTarget = BuildTarget.ANDROID_TEST,
+            isRemoteCompile = true,
+            remoteSshIp = "10.0.0.9",
+        )
+        CliRunConfigurationStore(JuggPathManager(mainAndroid)).apply {
+            save(appConfig)
+            save(androidTestConfig)
+            select(androidTestConfig.id)
+        }
+
+        val refWs = initRepoWorkspace(
+            name = "repo_ref_ws",
+            projectRelPath = "android",
+            projectName = "jojo-android",
+            referenceWorkspace = mainWs,
+            writeManifestReference = true,
+            writeAlternates = true,
+        )
+        val refAndroid = File(refWs, "android")
+
+        assertFalse(GitManager(mainAndroid).isRepoReferenceWorktree)
+        assertTrue(GitManager(refAndroid).isRepoReferenceWorktree)
+        assertFalse(GitManager(refAndroid).isLinkedWorktree)
+
+        val refPath = JuggPathManager(refAndroid)
+        val refStore = CliRunConfigurationStore(refPath)
+        val result = WorktreeRunConfigurationMigrator(refPath, refStore, logger)
+            .migrateIfEligible(ideaAdopted = false)
+
+        assertTrue(result.migrated)
+        assertEquals(mainAndroid.canonicalFile, result.sourceProjectDir?.canonicalFile)
+        assertEquals(2, result.configurations.size)
+        assertEquals(androidTestConfig.id, result.selectedConfigurationId)
+        val current = refStore.loadCurrent()!!
+        assertEquals(BuildTarget.ANDROID_TEST, current.buildTarget)
+        assertEquals("10.0.0.9", current.remoteSshIp)
+    }
+
+    @Test
+    fun `discovers repo reference via alternates alone and skips standalone or mismatched repo`() {
+        val mainWs = initRepoWorkspace("repo_alt_main", projectRelPath = "packages/android", projectName = "jojo-android")
+        val mainAndroid = File(mainWs, "packages/android")
+        val mainConfig = sampleConfig(name = "main androidTest", buildTarget = BuildTarget.ANDROID_TEST)
+        CliRunConfigurationStore(JuggPathManager(mainAndroid)).apply {
+            save(mainConfig)
+            select(mainConfig.id)
+        }
+
+        val alternatesOnlyWs = initRepoWorkspace(
+            name = "repo_alt_only",
+            projectRelPath = "packages/android",
+            projectName = "jojo-android",
+            referenceWorkspace = mainWs,
+            writeManifestReference = false,
+            writeAlternates = true,
+        )
+        val altAndroid = File(alternatesOnlyWs, "packages/android")
+        val altPath = JuggPathManager(altAndroid)
+        val altStore = CliRunConfigurationStore(altPath)
+        val altResult = WorktreeRunConfigurationMigrator(altPath, altStore, logger)
+            .migrateIfEligible(ideaAdopted = true)
+        assertTrue(altResult.migrated)
+        assertEquals(mainAndroid.canonicalFile, altResult.sourceProjectDir?.canonicalFile)
+        assertEquals(BuildTarget.ANDROID_TEST, altStore.loadCurrent()?.buildTarget)
+
+        val independentWs = initRepoWorkspace("repo_independent", projectRelPath = "packages/android", projectName = "jojo-android")
+        val independentAndroid = File(independentWs, "packages/android")
+        assertFalse(GitManager(independentAndroid).isRepoReferenceWorktree)
+        assertFalse(WorktreeRunConfigurationMigrator(
+            JuggPathManager(independentAndroid),
+            CliRunConfigurationStore(JuggPathManager(independentAndroid)),
+            logger,
+        ).migrateIfEligible(ideaAdopted = true).migrated)
+
+        val mismatchedWs = initRepoWorkspace(
+            name = "repo_mismatched",
+            projectRelPath = "packages/android",
+            projectName = "other-android",
+            remoteUrl = "https://example.com/other/other-android",
+            referenceWorkspace = mainWs,
+            writeManifestReference = true,
+            writeAlternates = false,
+        )
+        val mismatchedAndroid = File(mismatchedWs, "packages/android")
+        assertFalse(GitManager(mismatchedAndroid).isRepoReferenceWorktree)
+        assertFalse(WorktreeRunConfigurationMigrator(
+            JuggPathManager(mismatchedAndroid),
+            CliRunConfigurationStore(JuggPathManager(mismatchedAndroid)),
+            logger,
+        ).migrateIfEligible(ideaAdopted = true).migrated)
+    }
+
+    @Test
+    fun `discovers main repo checkout from native git worktree created inside Google repo project`() {
+        val mainWs = initRepoWorkspace("repo_native_wt_main", projectRelPath = "android", projectName = "jojo-android")
+        val mainAndroid = File(mainWs, "android")
+        val mainConfig = sampleConfig(name = "repo main test", buildTarget = BuildTarget.ANDROID_TEST)
+        CliRunConfigurationStore(JuggPathManager(mainAndroid)).apply {
+            save(mainConfig)
+            select(mainConfig.id)
+        }
+
+        val nativeWt = addWorktree(mainAndroid, "repo_native_wt_child", "feat/native-wt")
+        assertTrue(GitManager(nativeWt).isLinkedWorktree)
+
+        val wtPath = JuggPathManager(nativeWt)
+        val wtStore = CliRunConfigurationStore(wtPath)
+        val result = WorktreeRunConfigurationMigrator(wtPath, wtStore, logger)
+            .migrateIfEligible(ideaAdopted = false)
+
+        assertTrue(result.migrated)
+        assertEquals(mainAndroid.canonicalFile, result.sourceProjectDir?.canonicalFile)
+        assertEquals(BuildTarget.ANDROID_TEST, wtStore.loadCurrent()?.buildTarget)
+    }
+
+    @Test
     fun `rsync rules exclude run_configuration_init json before dot-gradle jugg wildcard include`() {
         val tokens = SyncFileCommand.getRsyncArgumentTokens("app", emptyList())
         val excludeIdx = tokens.indexOf("--exclude=/app/.gradle/jugg/run_configuration_init.json")
@@ -289,6 +412,66 @@ class WorktreeRunConfigurationMigratorTest {
         val wtDir = File(temporaryFolder.root, dirName)
         runGit(mainRepo, "worktree", "add", "-b", branchName, wtDir.absolutePath)
         return wtDir
+    }
+
+    private fun initRepoWorkspace(
+        name: String,
+        projectRelPath: String,
+        projectName: String,
+        remoteUrl: String = "https://example.com/jojo/$projectName",
+        referenceWorkspace: File? = null,
+        writeManifestReference: Boolean = false,
+        writeAlternates: Boolean = false,
+    ): File {
+        val ws = temporaryFolder.newFolder(name)
+        val repoDir = File(ws, ".repo").apply { mkdirs() }
+        val projectGitDir = File(repoDir, "projects/$projectRelPath.git").apply { mkdirs() }
+        val projectObjectsDir = File(repoDir, "project-objects/$projectName.git/objects").apply { mkdirs() }
+        val projectDir = File(ws, projectRelPath).apply { mkdirs() }
+
+        runGit(projectDir, "init", "--separate-git-dir", projectGitDir.absolutePath)
+        // Replace `.git` pointer file with a Google repo style symlink to `.repo/projects/<rel>.git`.
+        val dotGit = File(projectDir, ".git")
+        dotGit.delete()
+        val relGitTarget = projectDir.toPath().relativize(projectGitDir.toPath())
+        Files.createSymbolicLink(dotGit.toPath(), relGitTarget)
+
+        // Move objects directory into `.repo/project-objects/<projectName>.git/objects` and symlink it.
+        val localObjects = File(projectGitDir, "objects")
+        localObjects.copyRecursively(projectObjectsDir, overwrite = true)
+        localObjects.deleteRecursively()
+        val relObjectsTarget = projectGitDir.toPath().relativize(projectObjectsDir.toPath())
+        Files.createSymbolicLink(localObjects.toPath(), relObjectsTarget)
+
+        runGit(projectDir, "config", "user.email", "test@example.com")
+        runGit(projectDir, "config", "user.name", "Test")
+        runGit(projectDir, "config", "remote.origin.url", remoteUrl)
+        runGit(projectDir, "config", "remote.origin.projectname", projectName)
+        File(projectDir, "README.md").writeText("init\n")
+        runGit(projectDir, "add", ".")
+        runGit(projectDir, "commit", "-m", "initial")
+
+        if (referenceWorkspace != null) {
+            if (writeManifestReference) {
+                val manifestsGitDir = File(repoDir, "manifests.git").apply { mkdirs() }
+                File(manifestsGitDir, "config").writeText(
+                    """
+                    [core]
+                        repositoryformatversion = 0
+                    [repo]
+                        reference = ${referenceWorkspace.canonicalPath}
+                    """.trimIndent() + "\n",
+                    Charsets.UTF_8,
+                )
+            }
+            if (writeAlternates) {
+                val refObjectsDir = File(referenceWorkspace, ".repo/project-objects/$projectName.git/objects")
+                val alternatesFile = File(projectObjectsDir, "info/alternates")
+                alternatesFile.parentFile.mkdirs()
+                alternatesFile.writeText(refObjectsDir.canonicalPath + "\n", Charsets.UTF_8)
+            }
+        }
+        return ws
     }
 
     private fun runGit(workingDir: File, vararg args: String) {

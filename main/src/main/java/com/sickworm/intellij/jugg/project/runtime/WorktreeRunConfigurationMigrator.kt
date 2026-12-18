@@ -114,7 +114,8 @@ class WorktreeRunConfigurationMigrator(
 
     /**
      * Migrates all valid Jugg run configurations from the best sibling checkout when the target
-     * is a fresh linked Git worktree with no local configuration files or prior init marker.
+     * is a fresh linked Git worktree or Google `repo --reference` checkout with no local
+     * configuration files or prior init marker.
      */
     fun migrateIfEligible(ideaAdopted: Boolean): WorktreeRunConfigurationMigrationResult {
         if (hasInitMarker()) {
@@ -126,7 +127,7 @@ class WorktreeRunConfigurationMigrator(
 
         val gitManager = GitManager.createGitManagerAndTrySearchParent(pathManager.projectDir) as? GitManager
             ?: return WorktreeRunConfigurationMigrationResult.NOT_MIGRATED
-        if (!gitManager.hasInitGit || !gitManager.isLinkedWorktree) {
+        if (!gitManager.hasInitGit || (!gitManager.isLinkedWorktree && !gitManager.isRepoReferenceWorktree)) {
             return WorktreeRunConfigurationMigrationResult.NOT_MIGRATED
         }
 

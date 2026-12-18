@@ -74,8 +74,18 @@ class GitManager (
     }.getOrDefault(false)
 
     /**
-     * Lists existing sibling checkouts (main working tree plus other linked worktrees) sharing [commonGitDir],
-     * excluding [rootDir] itself and any bare or missing working trees.
+     * Returns true when [rootDir] is a Google `repo` project checkout whose workspace references
+     * another existing non-bare `repo` workspace containing the same project (via `[repo] reference`
+     * in `.repo/manifests.git/config` or `objects/info/alternates`).
+     */
+    val isRepoReferenceWorktree: Boolean get() = runCatching {
+        hasInitGit && resolveDirectRepoReferenceCheckouts().isNotEmpty()
+    }.getOrDefault(false)
+
+    /**
+     * Lists existing sibling checkouts (main working tree plus other linked worktrees sharing
+     * [commonGitDir], plus referenced Google `repo` checkouts when applicable), excluding
+     * [rootDir] itself and any bare or missing working trees.
      */
     fun listSiblingWorktrees(): List<GitWorktreeEntry> {
         if (!hasInitGit) return emptyList()
@@ -83,11 +93,23 @@ class GitManager (
         if (!common.isDirectory) return emptyList()
         val currentRoot = canonicalOrNormalized(rootDir)
         val siblings = LinkedHashMap<String, GitWorktreeEntry>()
+        var commonMainManager: GitManager? = null
 
-        if (!isBareRepository(common) && common.name == ".git") {
-            val mainRoot = common.parentFile?.let(::canonicalOrNormalized)
-            if (mainRoot != null && mainRoot.isDirectory && File(mainRoot, ".git").isDirectory && mainRoot != currentRoot) {
-                siblings[mainRoot.path] = GitWorktreeEntry(mainRoot, isMain = true)
+        if (!isBareRepository(common)) {
+            val mainRoot = if (common.name == ".git") {
+                common.parentFile?.let(::canonicalOrNormalized)?.takeIf { File(it, ".git").isDirectory }
+            } else {
+                parseRepoProjectLayout(common)?.let { layout ->
+                    canonicalOrNormalized(File(layout.workspaceRoot, layout.projectRelPath))
+                        .takeIf { it.isDirectory && File(it, ".git").exists() }
+                }
+            }
+            if (mainRoot != null && mainRoot.isDirectory && mainRoot != currentRoot) {
+                val mainManager = GitManager(mainRoot)
+                if (mainManager.hasInitGit && mainManager.commonGitDir == common) {
+                    siblings[mainRoot.path] = GitWorktreeEntry(mainRoot, isMain = !mainManager.isRepoReferenceWorktree)
+                    commonMainManager = mainManager
+                }
             }
         }
 
@@ -108,8 +130,196 @@ class GitManager (
             }
         }
 
+        val repoRefSeed = if (resolveCurrentRepoProjectLayout() != null) this else commonMainManager
+        repoRefSeed?.resolveRepoReferenceSiblings(excludedRoot = currentRoot)?.forEach { entry ->
+            if (entry.rootDir.path !in siblings) {
+                siblings[entry.rootDir.path] = entry
+            }
+        }
+
         return siblings.values.toList()
     }
+
+    private fun resolveCurrentRepoProjectLayout(): RepoProjectLayout? {
+        if (isLinkedWorktree) return null
+        val layout = parseRepoProjectLayout(canonicalOrNormalized(targetGitDir)) ?: return null
+        val expectedRoot = canonicalOrNormalized(File(layout.workspaceRoot, layout.projectRelPath))
+        return layout.takeIf { expectedRoot == canonicalOrNormalized(rootDir) }
+    }
+
+    private fun resolveRepoReferenceSiblings(excludedRoot: File): List<GitWorktreeEntry> {
+        val result = LinkedHashMap<String, GitWorktreeEntry>()
+        val visited = HashSet<String>().apply {
+            add(excludedRoot.path)
+            add(canonicalOrNormalized(rootDir).path)
+        }
+        val queue = ArrayDeque<Pair<GitManager, Int>>()
+        queue.addLast(this to 0)
+        while (queue.isNotEmpty()) {
+            val (current, depth) = queue.removeFirst()
+            if (depth >= MAX_REPO_REFERENCE_DEPTH) continue
+            for (candidate in current.resolveDirectRepoReferenceCheckouts()) {
+                val candidateRoot = canonicalOrNormalized(candidate.rootDir)
+                if (!visited.add(candidateRoot.path)) continue
+                val hasUpstream = candidate.resolveDirectRepoReferenceCheckouts().isNotEmpty()
+                result[candidateRoot.path] = GitWorktreeEntry(candidateRoot, isMain = !hasUpstream)
+                if (hasUpstream) {
+                    queue.addLast(candidate to (depth + 1))
+                }
+            }
+        }
+        return result.values.toList()
+    }
+
+    private fun resolveDirectRepoReferenceCheckouts(): List<GitManager> {
+        val layout = resolveCurrentRepoProjectLayout() ?: return emptyList()
+        val currentRoot = canonicalOrNormalized(rootDir)
+        val localAlternates = readAlternateObjectsDirs(layout.projectGitDir)
+        val refWorkspaces = readRepoReferenceWorkspaceRoots(layout, localAlternates)
+        if (refWorkspaces.isEmpty()) return emptyList()
+
+        val matches = LinkedHashMap<String, GitManager>()
+        for (refWorkspace in refWorkspaces) {
+            val candidateDir = canonicalOrNormalized(File(refWorkspace, layout.projectRelPath))
+            if (!candidateDir.isDirectory || candidateDir == currentRoot || candidateDir.path in matches) continue
+            if (!File(candidateDir, ".git").exists()) continue
+            val candidateManager = GitManager(candidateDir)
+            if (!candidateManager.hasInitGit) continue
+            if (!isSameRepoProject(candidateManager, localAlternates)) continue
+            matches[candidateDir.path] = candidateManager
+        }
+        return matches.values.toList()
+    }
+
+    private fun readRepoReferenceWorkspaceRoots(
+        layout: RepoProjectLayout,
+        localAlternates: Set<File>,
+    ): List<File> {
+        val workspaces = LinkedHashMap<String, File>()
+
+        fun addWorkspace(raw: File?) {
+            val dir = raw?.let(::canonicalOrNormalized) ?: return
+            if (!dir.isDirectory || dir == layout.workspaceRoot) return
+            workspaces[dir.path] = dir
+        }
+
+        val manifestsConfig = File(layout.repoDir, "manifests.git/config")
+        if (manifestsConfig.isFile) {
+            runCatching {
+                val config = FileBasedConfig(manifestsConfig, FS.DETECTED)
+                config.load()
+                listOfNotNull(
+                    config.getString("repo", null, "reference"),
+                    config.getString("repo", "syncstate.repo", "reference"),
+                ).forEach { rawRef ->
+                    val trimmed = rawRef.trim()
+                    if (trimmed.isNotEmpty()) {
+                        val refDir = if (File(trimmed).isAbsolute) File(trimmed) else File(layout.workspaceRoot, trimmed)
+                        addWorkspace(refDir)
+                    }
+                }
+            }
+        }
+
+        for (altObjectsDir in localAlternates) {
+            extractRepoWorkspaceFromObjectsDir(altObjectsDir)?.let(::addWorkspace)
+        }
+        return workspaces.values.toList()
+    }
+
+    private fun readAlternateObjectsDirs(projectGitDir: File): Set<File> {
+        val objectsDir = File(projectGitDir, "objects")
+        val alternatesFile = File(objectsDir, "info/alternates")
+        if (!alternatesFile.isFile) return emptySet()
+        return runCatching {
+            val resolvedObjectsDir = canonicalOrNormalized(objectsDir)
+            alternatesFile.readLines(Charsets.UTF_8)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .map { rawPath ->
+                    val file = if (File(rawPath).isAbsolute) File(rawPath) else File(resolvedObjectsDir, rawPath)
+                    canonicalOrNormalized(file)
+                }
+                .filter { it.isDirectory }
+                .toCollection(LinkedHashSet())
+        }.getOrDefault(emptySet())
+    }
+
+    private fun isSameRepoProject(other: GitManager, localAlternates: Set<File>): Boolean {
+        val otherObjects = canonicalOrNormalized(File(other.targetGitDir, "objects"))
+        if (otherObjects in localAlternates) return true
+
+        val localProjectName = readOriginConfigValue("projectname")
+        val otherProjectName = other.readOriginConfigValue("projectname")
+        if (!localProjectName.isNullOrBlank() && localProjectName == otherProjectName) return true
+
+        val localUrl = normalizeRemoteUrl(readOriginConfigValue("url"))
+        val otherUrl = normalizeRemoteUrl(other.readOriginConfigValue("url"))
+        return !localUrl.isNullOrBlank() && localUrl == otherUrl
+    }
+
+    private fun readOriginConfigValue(key: String): String? {
+        return runCatching {
+            val configFile = File(targetGitDir, "config").takeIf { it.isFile }
+                ?: File(commonGitDir, "config").takeIf { it.isFile }
+                ?: return@runCatching null
+            val config = FileBasedConfig(configFile, FS.DETECTED)
+            config.load()
+            config.getString("remote", "origin", key)?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    private fun normalizeRemoteUrl(rawUrl: String?): String? {
+        val trimmed = rawUrl?.trim()?.trimEnd('/') ?: return null
+        if (trimmed.isEmpty()) return null
+        return trimmed.removeSuffix(".git")
+    }
+
+    private fun parseRepoProjectLayout(gitDir: File): RepoProjectLayout? {
+        val canonicalGitDir = canonicalOrNormalized(gitDir)
+        var cursor: File? = canonicalGitDir.parentFile
+        while (cursor != null) {
+            if (cursor.name == "projects") {
+                val repoDir = cursor.parentFile
+                val workspaceRoot = repoDir?.parentFile
+                if (repoDir?.name == ".repo" && workspaceRoot != null) {
+                    val rel = cursor.toPath().relativize(canonicalGitDir.toPath()).toString().replace('\\', '/')
+                    if (!rel.endsWith(".git") || rel.length <= 4) return null
+                    val projectRelPath = rel.removeSuffix(".git")
+                    val segments = projectRelPath.split('/')
+                    if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
+                    return RepoProjectLayout(
+                        workspaceRoot = canonicalOrNormalized(workspaceRoot),
+                        repoDir = canonicalOrNormalized(repoDir),
+                        projectRelPath = projectRelPath,
+                        projectGitDir = canonicalGitDir,
+                    )
+                }
+            }
+            cursor = cursor.parentFile
+        }
+        return null
+    }
+
+    private fun extractRepoWorkspaceFromObjectsDir(objectsDir: File): File? {
+        var child: File = canonicalOrNormalized(objectsDir)
+        var parent: File? = child.parentFile
+        while (parent != null) {
+            if (parent.name == ".repo" && (child.name == "project-objects" || child.name == "projects")) {
+                return parent.parentFile?.let(::canonicalOrNormalized)
+            }
+            child = parent
+            parent = parent.parentFile
+        }
+        return null
+    }
+
+    private data class RepoProjectLayout(
+        val workspaceRoot: File,
+        val repoDir: File,
+        val projectRelPath: String,
+        val projectGitDir: File,
+    )
 
     private fun isBareRepository(commonDir: File): Boolean {
         return runCatching {
@@ -461,6 +671,7 @@ class GitManager (
     }
 
     companion object {
+        private const val MAX_REPO_REFERENCE_DEPTH = 4
 
         fun createGitManagerAndTrySearchParent(dir: File): IGitManager {
             var rootDir: File? = dir

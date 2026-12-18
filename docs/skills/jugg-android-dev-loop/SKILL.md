@@ -1,7 +1,7 @@
 ---
 name: jugg-android-dev-loop
-version: 1.0.63
-date: 2026-12-17
+version: 1.0.64
+date: 2026-12-18
 description: >-
   Use when editing source files (Java/Kotlin/XML/layout/AndroidManifest/Gradle)
   in an Android project, building/deploying/verifying an Android app, or
@@ -68,7 +68,7 @@ else:
 | compile/deploy | `references/flow_compile_deploy.md` | `references/error_patterns.md`, `references/policy_incremental_compile_limits.md`, `references/special_build_environments.md` |
 | verify with auto-run entry | `references/flow_with_auto_run.md` | `references/guide_write_auto_run_entry_code.md`, `references/error_patterns.md` |
 
-Before any build command, check `references/policy_incremental_compile_limits.md` and—when working in a newly created linked worktree without a baseline—follow the cross-worktree cache reuse steps in `references/flow_compile_deploy.md`. Load `references/special_build_environments.md` only when changes involve Flutter/C++(NDK), minified/release variants, non-debuggable APKs, system apps, or custom install/sign scripts; load other supplementary references on demand.
+Before any build command, check `references/policy_incremental_compile_limits.md` and—when working in a newly created linked Git worktree or Google `repo --reference` checkout without a baseline—follow the cross-worktree cache reuse steps in `references/flow_compile_deploy.md`. Load `references/special_build_environments.md` only when changes involve Flutter/C++(NDK), minified/release variants, non-debuggable APKs, system apps, or custom install/sign scripts; load other supplementary references on demand.
 
 ---
 
