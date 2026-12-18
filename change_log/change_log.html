@@ -1,5 +1,5 @@
 <h1>Change Log</h1>
-<h2>4.0.7 (2026.12.09)</h2>
+<h2>4.0.8 (2026.12.18)</h2>
 <ol>
     <li>[feature] Run Jugg compile and deploy workflows from a standalone cross-platform CLI without Android Studio</li>
     <li>[feature][settings] Support moving the global storage directory with automatic data migration</li>
@@ -9,11 +9,20 @@
     <li>[feature][cli] Support targeting devices by --serial, managing global settings (settings), and uploading redacted diagnostic reports (report) from CLI</li>
     <li>[feature][cli] Require explicit units (dp or px) for absolute coordinates in CLI tap commands</li>
     <li>[feature][agent] Support matching nested Android subprojects in workspace roots for AI agent hooks and improve file verification across clients</li>
+    <li>[feature][cli] Support installing Jugg standalone CLI directly from GitHub with one-line scripts (install.sh / install.ps1) and configuring AI agent skills and hooks via jugg install-skills</li>
+    <li>[feature][compile] Support reusing incremental compilation baselines across Git worktrees and branch switches via jugg cache (copy, save, restore, list, drop) with automatic pre-fallback snapshot recovery</li>
+    <li>[feature][compile] Support multi-variant compile cache backup and recovery when switching compile commands, with configurable prompt policies and Control Panel snapshot management</li>
+    <li>[feature][project] Automatically inherit existing Jugg run configurations (including Android Test, custom commands, scripts, and remote build settings) when initializing a new linked Git worktree</li>
+    <li>[feature][cli] Support creating, updating, and switching project and remote compile run configurations from CLI and MCP via jugg run-config</li>
+    <li>[feature][mcp] Return targetDevices details in device-targeting MCP and CLI responses</li>
     <li>[optimize][deploy] Automatically clean up expired JVMTI agent bundles older than 30 days</li>
     <li>[optimize][project] Improve file change watch sensitivity in Standalone mode to reduce change detection latency</li>
     <li>[optimize][cli] Automatically resolve the unique Android child project when running CLI commands from a parent workspace directory</li>
     <li>[optimize][project] Optimize IDEA and Standalone runtime switching to avoid unnecessary blocking or redundant recovery on project open and reads, with switch logs shown in the console</li>
     <li>[optimize][ide] Keep Restart app and Jugg quick actions enabled during active runs, and allow Ask AI diagnostics to collect evidence without blocking on build locks</li>
+    <li>[optimize][ide] Rename the IDE setup action from "Install Jugg skills" to "Install Jugg CLI"</li>
+    <li>[optimize][ide] Allow monotonic updates for externally installed standalone CLI runtimes</li>
+    <li>[optimize][cli] Group top-level jugg --help subcommands by usage frequency for clearer command discovery</li>
     <li>[bugfix][ide] Avoid duplicate running status indicator on the Run tool window in Android Studio Quail 4</li>
     <li>[bugfix][mcp] Fix local MCP server security issue by binding strictly to loopback addresses and validating Host and Origin headers</li>
     <li>[bugfix][project] Fix missing buildType and productFlavor source set collection for flavored variants</li>
@@ -25,6 +34,12 @@
     <li>[bugfix][ide] Fix faint Jugg run configuration icon visibility in light themes</li>
     <li>[bugfix][mcp] Fix missing Compose controls and text content in layout-dump</li>
     <li>[bugfix][mcp] Fix wait-logs missing main-process crashes before or during log attachment and failing to match deploy timestamps when --serial is omitted</li>
+    <li>[bugfix][compile] Fix configuration cache build failures when Gradle configuration cache is enabled in user-level gradle.properties</li>
+    <li>[bugfix][project] Fix missing Compose, ViewBinding, and DataBinding feature flags in Gradle 9 / AGP 9.5+ project snapshots (Android Studio Rabbit 3 compatibility)</li>
+    <li>[bugfix][compile] Fix incremental effect propagation mistakenly recompiling inactive modules that share duplicate class or file names</li>
+    <li>[bugfix][project] Fix Gradle 5 and 6 init script compilation failures during project info collection</li>
+    <li>[bugfix][cli] Fix delayed or stale build progress updates in Standalone CLI during Gradle, rsync, and incremental compilation</li>
+    <li>[bugfix][mcp] Fix missing run results in get-compile-status and incomplete CLI polling for clean-reinstall</li>
 </ol>
 <h2>3.6.11 (2026.12.04)</h2>
 <ol>

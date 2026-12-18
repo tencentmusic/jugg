@@ -1,3 +1,23 @@
+- version: 4.0.8
+  date: 2026.12.18
+  isNeedReinstall: true
+  updates:
+    - "[feature][cli] 支持通过 GitHub 一键安装脚本（install.sh / install.ps1）直接安装独立 Jugg CLI，并通过 jugg install-skills 自动配置 AI 编程助手的 skills 与 hooks"
+    - "[feature][compile] 支持通过 jugg cache（copy / save / restore / list / drop）在 Git worktree 与分支切换间复用增量编译基线，并在回退 Gradle 前自动尝试恢复匹配快照"
+    - "[feature][compile] 支持切换编译命令时的多变体编译缓存备份与恢复，并提供可配置的提示策略与控制面板快照管理"
+    - "[feature][project] 初始化新建 Git worktree 时自动继承已有 Jugg 运行配置（包含 Android Test、自定义命令、脚本与远端编译配置）"
+    - "[feature][cli] 支持通过 CLI 与 MCP 的 jugg run-config 命令创建、修改和切换项目及远端编译运行配置"
+    - "[feature][mcp] 设备类 MCP 与 CLI 命令返回结果中补充 targetDevices 目标设备详情"
+    - "[optimize][ide] 将 IDE 中的安装入口名称由「Install Jugg skills」统一更名为「Install Jugg CLI」"
+    - "[optimize][ide] 支持外部独立安装的 Standalone CLI 运行时按版本单调升级"
+    - "[optimize][cli] 按使用频率对 jugg --help 顶层子命令分组，提升命令查找体验"
+    - "[bugfix][compile] 修复用户级 gradle.properties 开启 Gradle Configuration Cache 时导致构建失败的问题"
+    - "[bugfix][project] 修复 Gradle 9 / AGP 9.5+（Android Studio Rabbit 3）工程信息快照中丢失 Compose、ViewBinding 和 DataBinding 开关的问题"
+    - "[bugfix][compile] 修复增量影响扩散时误重编包含同名类或文件的非激活模块的问题"
+    - "[bugfix][project] 修复 Gradle 5 和 6 收集工程信息时初始化脚本编译失败的问题"
+    - "[bugfix][cli] 修复 Standalone CLI 在执行 Gradle、rsync 与增量编译期间构建进度延迟或停滞不刷新的问题"
+    - "[bugfix][mcp] 修复 get-compile-status 缺失运行结果及 CLI clean-reinstall 轮询不完整的问题"
+
 - version: 4.0.7
   date: 2026.12.09
   isNeedReinstall: true

@@ -1,5 +1,5 @@
 <h1>更新日志</h1>
-<h2>4.0.7 (2026.12.09)</h2>
+<h2>4.0.8 (2026.12.18)</h2>
 <ol>
     <li>[feature] 支持 Standalone Jugg CLI，不依赖 Android Studio 执行编译和部署</li>
     <li>[feature][settings] 支持迁移全局存储目录并自动同步历史数据</li>
@@ -9,11 +9,20 @@
     <li>[feature][cli] CLI 支持通过 --serial 指定目标设备、管理全局设置（settings）及确认上报脱敏诊断日志（report）</li>
     <li>[feature][cli] CLI tap 绝对坐标点击要求显式指定单位（dp / px），避免不同分辨率下误点</li>
     <li>[feature][agent] AI Agent Hook 支持自动匹配工作区内的嵌套 Android 子工程，并提升多客户端文件路径校验准确性</li>
+    <li>[feature][cli] 支持通过 GitHub 一键安装脚本（install.sh / install.ps1）直接安装独立 Jugg CLI，并通过 jugg install-skills 自动配置 AI 编程助手的 skills 与 hooks</li>
+    <li>[feature][compile] 支持通过 jugg cache（copy / save / restore / list / drop）在 Git worktree 与分支切换间复用增量编译基线，并在回退 Gradle 前自动尝试恢复匹配快照</li>
+    <li>[feature][compile] 支持切换编译命令时的多变体编译缓存备份与恢复，并提供可配置的提示策略与控制面板快照管理</li>
+    <li>[feature][project] 初始化新建 Git worktree 时自动继承已有 Jugg 运行配置（包含 Android Test、自定义命令、脚本与远端编译配置）</li>
+    <li>[feature][cli] 支持通过 CLI 与 MCP 的 jugg run-config 命令创建、修改和切换项目及远端编译运行配置</li>
+    <li>[feature][mcp] 设备类 MCP 与 CLI 命令返回结果中补充 targetDevices 目标设备详情</li>
     <li>[optimize][deploy] 自动清理超过 30 天的历史 JVMTI agent 缓存文件</li>
     <li>[optimize][project] 提升 Standalone 模式下的文件变更监听灵敏度，减少变更检测延迟</li>
     <li>[optimize][cli] 从父级工作区目录运行 CLI 时，自动定位唯一的 Android 子工程</li>
     <li>[optimize][project] 优化 IDEA 与 Standalone 跨运行时切换体验，避免打开工程或只读查询时触发不必要的阻塞与重复恢复，并在控制台输出切换日志</li>
     <li>[optimize][ide] 构建运行期间保持「Restart app」及 Jugg 快捷操作可用，同时避免 Ask AI 诊断收集被构建任务阻塞</li>
+    <li>[optimize][ide] 将 IDE 中的安装入口名称由「Install Jugg skills」统一更名为「Install Jugg CLI」</li>
+    <li>[optimize][ide] 支持外部独立安装的 Standalone CLI 运行时按版本单调升级</li>
+    <li>[optimize][cli] 按使用频率对 jugg --help 顶层子命令分组，提升命令查找体验</li>
     <li>[bugfix][ide] 修复 Android Studio Quail 4 下 Run 工具窗口运行状态指示器重复显示的问题</li>
     <li>[bugfix][mcp] 修复本地 MCP 服务监听所有网卡且未校验来源的安全问题，改为仅监听本机回环地址并校验 Host 与 Origin</li>
     <li>[bugfix][project] 修复多变体工程（Flavor / BuildType）未正确收集对应变体源码目录的问题</li>
@@ -25,6 +34,12 @@
     <li>[bugfix][ide] 修复浅色主题下 Jugg 运行配置图标颜色过淡不易辨识的问题</li>
     <li>[bugfix][mcp] 修复 layout-dump 遗漏部分 Compose 控件及文本内容的问题</li>
     <li>[bugfix][mcp] 修复 wait-logs 在进程早退或监听期间崩溃时漏检，以及未指定 --serial 时无法匹配部署时间基线的问题</li>
+    <li>[bugfix][compile] 修复用户级 gradle.properties 开启 Gradle Configuration Cache 时导致构建失败的问题</li>
+    <li>[bugfix][project] 修复 Gradle 9 / AGP 9.5+（Android Studio Rabbit 3）工程信息快照中丢失 Compose、ViewBinding 和 DataBinding 开关的问题</li>
+    <li>[bugfix][compile] 修复增量影响扩散时误重编包含同名类或文件的非激活模块的问题</li>
+    <li>[bugfix][project] 修复 Gradle 5 和 6 收集工程信息时初始化脚本编译失败的问题</li>
+    <li>[bugfix][cli] 修复 Standalone CLI 在执行 Gradle、rsync 与增量编译期间构建进度延迟或停滞不刷新的问题</li>
+    <li>[bugfix][mcp] 修复 get-compile-status 缺失运行结果及 CLI clean-reinstall 轮询不完整的问题</li>
 </ol>
 <h2>3.6.11 (2026.12.04)</h2>
 <ol>

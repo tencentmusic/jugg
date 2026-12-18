@@ -1,3 +1,23 @@
+- version: 4.0.8
+  date: 2026.12.18
+  isNeedReinstall: true
+  updates:
+    - "[feature][cli] Support installing Jugg standalone CLI directly from GitHub with one-line scripts (install.sh / install.ps1) and configuring AI agent skills and hooks via jugg install-skills"
+    - "[feature][compile] Support reusing incremental compilation baselines across Git worktrees and branch switches via jugg cache (copy, save, restore, list, drop) with automatic pre-fallback snapshot recovery"
+    - "[feature][compile] Support multi-variant compile cache backup and recovery when switching compile commands, with configurable prompt policies and Control Panel snapshot management"
+    - "[feature][project] Automatically inherit existing Jugg run configurations (including Android Test, custom commands, scripts, and remote build settings) when initializing a new linked Git worktree"
+    - "[feature][cli] Support creating, updating, and switching project and remote compile run configurations from CLI and MCP via jugg run-config"
+    - "[feature][mcp] Return targetDevices details in device-targeting MCP and CLI responses"
+    - "[optimize][ide] Rename the IDE setup action from \"Install Jugg skills\" to \"Install Jugg CLI\""
+    - "[optimize][ide] Allow monotonic updates for externally installed standalone CLI runtimes"
+    - "[optimize][cli] Group top-level jugg --help subcommands by usage frequency for clearer command discovery"
+    - "[bugfix][compile] Fix configuration cache build failures when Gradle configuration cache is enabled in user-level gradle.properties"
+    - "[bugfix][project] Fix missing Compose, ViewBinding, and DataBinding feature flags in Gradle 9 / AGP 9.5+ project snapshots (Android Studio Rabbit 3 compatibility)"
+    - "[bugfix][compile] Fix incremental effect propagation mistakenly recompiling inactive modules that share duplicate class or file names"
+    - "[bugfix][project] Fix Gradle 5 and 6 init script compilation failures during project info collection"
+    - "[bugfix][cli] Fix delayed or stale build progress updates in Standalone CLI during Gradle, rsync, and incremental compilation"
+    - "[bugfix][mcp] Fix missing run results in get-compile-status and incomplete CLI polling for clean-reinstall"
+
 - version: 4.0.7
   date: 2026.12.09
   isNeedReinstall: true
