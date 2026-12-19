@@ -901,9 +901,11 @@ class TestCompileAndCli(E2eTestCase):
             f"Expected server progress indicator during gradle-build; captured stderr:\n{captured_stderr[-2000:]}",
         )
         assert first_server_indicator_s is not None
+        # Keep the budget well under the old 25s soft-timeout + 5s poll delay
+        # while tolerating concurrent Gradle startup jitter on shared CI runners.
         self.assertLess(
             first_server_indicator_s,
-            10.0,
+            20.0,
             f"Server progress took too long ({first_server_indicator_s:.2f}s); captured:\n{captured_stderr[-2000:]}",
         )
         self.assertNotIn(
