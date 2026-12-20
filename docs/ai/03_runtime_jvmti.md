@@ -54,6 +54,8 @@ Entry points (`98_code_map.md`): `JuggDeployOrchestrator`, `JuggJvmtiAgentManage
 - **Packaging & ABI**: ViewHierarchy/Dragonfly belong **only** in APK `jugg-runtime.jar` (never bootstrap `jugg-instruments.jar`), initialized via Context App ClassLoader (`buildAgentBundle.gradle` guards DEX defs).
   - `preprocess.sh` pins SHA Kotlin stdlib 2.0.0 in private namespace and normalizes dex2jar Java 8 classes missing `StackMapTable` after replacing old Kotlin & removing `dexlib2`. Host Compose ABI keeps `Function3` on `mapTree$default` and callback factory via source-only jarjar rules (`DragonflyRuntimeAbiTest`). Install newly Gradle-built APK after runtime updates.
 - **AGP 7.3.1 / D8 3.3 pitfall**: Capturing anonymous classes in `jugg-runtime.jar` can emit unnamed synthetic constructor params breaking D8 3.3 desugaring; use Java lambdas and verify JAR with Build Tools 33.0.1 D8. JDK 21 vs 17 `:jvmti_agent:buildInstrumentJar`: `06_testing.md`.
+- **Android 17 DEX v41 container (`reader.cc` / `writer.cc`)**: Boot-classpath multi-DEX containers use DEX v41 (`0x78` header) with container-relative offsets; `reader.cc` must adjust `image_ -= ContainerOff(); size_ = ContainerSize()`, and `writer.cc` must emit zeroed `data_{size,off}` + `SetContainer(0, file_size)` or Android 17+ startup retransform crashes.
+- **`DexPatchLoader.installEmbeddedClassesOnly()` canonical path ordering**: Must insert embedded DEX **after** the last overlay DEX in `dexElements` using `File.getCanonicalPath()` (bridging `/data/data` vs `/data/user/0` symlinks); using `getAbsolutePath()` misses `overlayFilesDir` (`lastOverlayIndex = -1`) and prepends stale embedded DEX ahead of newer overlays.
 
 ## 6. Investigation Entry Points
 
