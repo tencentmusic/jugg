@@ -59,6 +59,17 @@ interface IGradleCompileClient : Disposable {
     fun cancelAction(isByUser: Boolean)
 
     /**
+     * Marks the start of a full-compile session whose remote build directory lock should remain held
+     * across [compileAndFetchResult] and the subsequent [fetchClasspathResult] call.
+     */
+    fun beginRemoteBuildSession() = Unit
+
+    /**
+     * Ends a full-compile session and releases any retained remote build directory lock.
+     */
+    fun endRemoteBuildSession() = Unit
+
+    /**
      * TerminalOutputListener abstracts stdout/stderr/progress callbacks during Gradle command execution.
      */
     interface TerminalOutputListener {

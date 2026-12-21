@@ -308,16 +308,52 @@ class CompileCacheCopierTest {
         assertFalse(busyRes.isSuccess)
         assertEquals("sourceBusy", busyRes.reason)
 
-        // 2. Target conflict (corrupt partial compile_context.db without deleting it).
-        val corruptMarker = File(JuggPathManager(repoB).compileContextDbDir, "complete_flag").apply {
+        // 2. Incomplete partial compile_context.db is atomically replaceable, while an unrecovered
+        //    import transaction journal still fails closed with targetConflict.
+        File(JuggPathManager(repoB).compileContextDbDir, "complete_flag").apply {
             parentFile.mkdirs()
             createNewFile()
+        }
+        val replaceIncompleteRes = copier.copyProjectCache(repoA, FakeHostBridge(repoB))
+        assertTrue("Incomplete derived cache should be replaceable: ${replaceIncompleteRes.message}", replaceIncompleteRes.isSuccess)
+        assertEquals("copied", replaceIncompleteRes.outcome)
+
+        // Mismatched build target does not false-succeed as targetReady, and rejects copying APP into ANDROID_TEST.
+        val mismatchedTargetHost = FakeHostBridge(
+            repoB,
+            compileTarget = BuildTarget.ANDROID_TEST to "./gradlew :app:assembleDebug",
+        )
+        val mismatchedTargetRes = copier.copyProjectCache(repoA, mismatchedTargetHost)
+        assertFalse("APP source cache must not be copied into ANDROID_TEST target", mismatchedTargetRes.isSuccess)
+        assertEquals("incompatible", mismatchedTargetRes.reason)
+
+        // Matching target returns targetReady.
+        val matchingTargetHost = FakeHostBridge(
+            repoB,
+            compileTarget = BuildTarget.APP to "./gradlew :app:assembleDebug",
+        )
+        val matchingTargetRes = copier.copyProjectCache(repoA, matchingTargetHost)
+        assertTrue(matchingTargetRes.isSuccess)
+        assertEquals("targetReady", matchingTargetRes.outcome)
+
+        // Same / overlapping source and target directories fail with invalidTarget (never falling back).
+        val overlapRes = copier.copyProjectCache(repoA, FakeHostBridge(repoA))
+        assertFalse(overlapRes.isSuccess)
+        assertEquals("invalidTarget", overlapRes.reason)
+
+        JuggPathManager(repoB).databaseDir.deleteRecursively()
+        JuggPathManager(repoB).localClasspathStoragePathManager.rootDir.deleteRecursively()
+
+        // Unrecovered import journal remains a real targetConflict without deleting it.
+        val txMarker = JuggPathManager(repoB).cacheImportTransactionFile.apply {
+            parentFile.mkdirs()
+            writeText("{unrecovered}")
         }
         val conflictRes = copier.copyProjectCache(repoA, FakeHostBridge(repoB))
         assertFalse(conflictRes.isSuccess)
         assertEquals("targetConflict", conflictRes.reason)
-        assertTrue("Must not delete target state on conflict", corruptMarker.isFile)
-        JuggPathManager(repoB).databaseDir.deleteRecursively()
+        assertTrue("Must not delete unrecovered transaction journal on conflict", txMarker.isFile)
+        txMarker.delete()
 
         // 2b. Target with a previous failed Gradle full-build marker is replaceable via cache copy.
         val failedFlag = File(JuggPathManager(repoB).compileContextDbDir, "last_full_compile_failed_flag").apply {
@@ -338,6 +374,38 @@ class CompileCacheCopierTest {
         assertFalse(failedCopy.isSuccess)
         assertEquals("copyFailed", failedCopy.reason)
         assertFalse(File(JuggPathManager(repoB).compileContextDbDir, "complete_flag").exists())
+
+        // 4b. Non-participating source-only files (src/test, src/androidTest for APP target, unrelated xml)
+        //     are ignored by residual checks.
+        val repoC = addLinkedWorktree(repoA, "repo-guard-c", "feature/guard-c")
+        val repoD = addLinkedWorktree(repoA, "repo-guard-d", "feature/guard-d")
+        seedFullBuildBaseline(repoC)
+        val nonParticipatingA = File(repoC, "app/src/test/java/com/demo/UnitOnly.kt").apply {
+            parentFile.mkdirs(); writeText("class UnitOnly")
+        }
+        val androidTestOnlyA = File(repoC, "app/src/androidTest/java/com/demo/InstrOnly.kt").apply {
+            parentFile.mkdirs(); writeText("class InstrOnly")
+        }
+        val docXmlA = File(repoC, "app/docs/note.xml").apply {
+            parentFile.mkdirs(); writeText("<note/>")
+        }
+        val historyFileC = File(JuggPathManager(repoC).deployHistoryDbDir, "deploy_history.json")
+        val headC = (GitManager.createGitManagerAndTrySearchParent(repoC) as GitManager).getLastCommitHash()!!
+        DeployHistoryData(
+            headC,
+            emptyMap(),
+            1,
+            mapOf(
+                "app/src/test/java/com/demo/UnitOnly.kt" to 1L,
+                "app/src/androidTest/java/com/demo/InstrOnly.kt" to 2L,
+                "app/docs/note.xml" to 3L,
+            ),
+        ).save(historyFileC)
+        DeployHistoryData.invalidateCache(historyFileC)
+        assertTrue(nonParticipatingA.isFile && androidTestOnlyA.isFile && docXmlA.isFile)
+        val narrowResidualRes = copier.copyProjectCache(repoC, FakeHostBridge(repoD))
+        assertTrue("Non-participating inputs should not trigger incompatible: ${narrowResidualRes.message}", narrowResidualRes.isSuccess)
+        assertEquals("copied", narrowResidualRes.outcome)
 
         // 4. Residual source-only added class in A absent in B -> incompatible.
         val extraClassRel = "app/src/main/java/com/demo/OnlyInA.kt"
@@ -568,6 +636,31 @@ class CompileCacheCopierTest {
         assertTrue(host.deployFileManager.getUncompiledFiles().any { it.file.name == "Main.kt" })
     }
 
+    @Test
+    fun `copy still rejects deleted native so, aidl, and custom gradle scripts`() {
+        val repoNativeA = initGitAndroidProject("repo-native-a")
+        File(repoNativeA, "app/src/main/jniLibs/arm64-v8a/libdemo.so").apply { parentFile.mkdirs(); writeText("so") }
+        File(repoNativeA, "app/src/main/aidl/com/demo/IService.aidl").apply { parentFile.mkdirs(); writeText("interface IService {}") }
+        File(repoNativeA, "app/dependencies.gradle").writeText("// custom gradle script\n")
+        runGit(repoNativeA, "add", ".")
+        runGit(repoNativeA, "commit", "-q", "-m", "Add native, aidl, and custom gradle inputs")
+        seedFullBuildBaseline(repoNativeA)
+
+        for ((idx, relPath) in listOf(
+            "app/src/main/jniLibs/arm64-v8a/libdemo.so",
+            "app/src/main/aidl/com/demo/IService.aidl",
+            "app/dependencies.gradle",
+        ).withIndex()) {
+            val wt = addLinkedWorktree(repoNativeA, "repo-native-wt-$idx", "feat/del-$idx")
+            assertTrue(File(wt, relPath).delete())
+            runGit(wt, "add", "-A")
+            runGit(wt, "commit", "-q", "-m", "Delete $relPath")
+            val delRes = CompileCacheCopier(logger).copyProjectCache(repoNativeA, FakeHostBridge(wt))
+            assertFalse("Deleting $relPath must reject cache copy", delRes.isSuccess)
+            assertEquals("incompatible", delRes.reason)
+        }
+    }
+
     private fun initGitAndroidProject(name: String): File {
         val dir = tempFolder.newFolder(name)
         File(dir, "settings.gradle").writeText("include ':app'\n")
@@ -721,8 +814,10 @@ class CompileCacheCopierTest {
         projectDir: File,
         private val liveSources: Map<File, ILiveCacheSourceHost> = emptyMap(),
         private val failReload: Boolean = false,
+        private val compileTarget: Pair<BuildTarget, String>? = null,
     ) : ICompileCacheHostBridge {
         override val pathManager = JuggPathManager(projectDir)
+        override fun currentCompileTarget(): Pair<BuildTarget, String>? = compileTarget
         private val fileChangesHandler = FileChangesHandler(projectDir, pathManager.juggRootDir, logger)
         override val deployHistoryManager: IDeployHistoryManager = DeployHistoryManager(pathManager, fileChangesHandler, logger)
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }

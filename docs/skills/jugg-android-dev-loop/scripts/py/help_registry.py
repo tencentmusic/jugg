@@ -372,7 +372,7 @@ COMMAND_HELP: dict[str, CommandHelp] = {
     "cache": CommandHelp(
         "cache",
         "Copy compilation cache from another worktree, or save, restore, list, and drop bounded cache snapshots.",
-        "jugg cache copy --from <source-dir> | save [--name <name>] | restore [--name <name>] | list [--all] | drop <id>",
+        "jugg cache copy --from <source-dir> | save [--name <name>] | restore [--name <name> | --id <id>] | list [--all] | drop <id>",
         (
             OptionHelp(
                 ("--from", "--source-project-dir", "--sourceProjectDir"),
@@ -382,9 +382,15 @@ COMMAND_HELP: dict[str, CommandHelp] = {
             ),
             OptionHelp(
                 ("--name",),
-                "Named snapshot slot for save/restore. Named snapshots are protected from automatic quota eviction; default branch snapshots may be evicted on later saves. Required on detached HEAD.",
+                "Named snapshot slot for save/restore. Named snapshots are protected from automatic quota eviction; default snapshots may be evicted on later saves.",
                 "<name>",
                 "name",
+            ),
+            OptionHelp(
+                ("--id",),
+                "Immutable snapshot ID reported by list for exact restore (restore only; mutually exclusive with --name).",
+                "<id>",
+                "id",
             ),
             OptionHelp(
                 ("--all",),
@@ -399,6 +405,7 @@ COMMAND_HELP: dict[str, CommandHelp] = {
             "jugg cache save --name before-rebase",
             "jugg cache restore",
             "jugg cache restore --name before-rebase",
+            "jugg cache restore --id snap_20261217120000_a1b2c3d4",
             "jugg cache list",
             "jugg cache list --all",
             "jugg cache drop snap_20261217120000_a1b2c3d4",

@@ -641,6 +641,14 @@ class CacheCommandTest(unittest.TestCase):
         self.assertEqual({"action": "save", "name": "before-rebase"}, self.command.build_params(["save", "--name", "before-rebase"]))
         self.assertEqual({"action": "restore"}, self.command.build_params(["restore"]))
         self.assertEqual({"action": "restore", "name": "before-rebase"}, self.command.build_params(["restore", "--name=before-rebase"]))
+        self.assertEqual(
+            {"action": "restore", "id": "snap_20261217120000_a1b2c3d4"},
+            self.command.build_params(["restore", "--id", "snap_20261217120000_a1b2c3d4"]),
+        )
+        self.assertEqual(
+            {"action": "restore", "id": "snap_20261217120000_a1b2c3d4"},
+            self.command.build_params(["restore", "--id=snap_20261217120000_a1b2c3d4"]),
+        )
         self.assertEqual({"action": "list"}, self.command.build_params(["list"]))
         self.assertEqual({"action": "list", "all": True}, self.command.build_params(["list", "--all"]))
         self.assertEqual(
@@ -656,6 +664,10 @@ class CacheCommandTest(unittest.TestCase):
             ["copy", "--name", "foo"],
             ["save", "--from", "/tmp/a"],
             ["restore", "--all"],
+            ["restore", "--name", "foo", "--id", "snap_20261217120000_a1b2c3d4"],
+            ["restore", "--name", "--id"],
+            ["restore", "--id"],
+            ["restore", "--id", "--name", "foo"],
             ["list", "--name", "foo"],
             ["drop"],
             ["drop", "id1", "id2"],

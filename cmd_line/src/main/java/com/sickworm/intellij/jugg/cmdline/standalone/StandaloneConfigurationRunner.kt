@@ -199,14 +199,26 @@ internal class StandaloneConfigurationRunner(
                 compileResult = null
                 lastTargetDevices = emptyList()
                 val startTime = System.currentTimeMillis()
-                val compiled = services.compilerHelper.compile(
-                    options, handler, isAndroidTestRun = request.androidTestRunSpec != null,
-                ).also { compileResult = it }
+                val compiled = try {
+                    if (options.isRemoteCompile) {
+                        services.compilerHelper.beginRemoteBuildSession()
+                    }
+                    val result = services.compilerHelper.compile(
+                        options, handler, isAndroidTestRun = request.androidTestRunSpec != null,
+                    ).also { compileResult = it }
+                    if (result.isSuccess && result.isGradleCompile) {
+                        services.initAfterFullBuild(startTime, options)
+                    }
+                    result
+                } finally {
+                    if (options.isRemoteCompile) {
+                        services.compilerHelper.endRemoteBuildSession()
+                    }
+                }
                 if (!compiled.isSuccess) {
                     attemptResult = compileFailure(compiled, handler, request.isSkipDeploy, logCollector)
                     break
                 }
-                if (compiled.isGradleCompile) services.initAfterFullBuild(startTime, options)
                 if (request.isSkipDeploy) {
                     attemptResult = result(RunResult(compiled.isGradleCompile, true, false, handler.isCanceled,
                         isNeedResetHasRun = true), true, logCollector)

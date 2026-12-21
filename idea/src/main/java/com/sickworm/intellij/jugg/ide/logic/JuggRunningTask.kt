@@ -351,11 +351,16 @@ class JuggRunningTask(
         val detailMap = mutableMapOf<String, String>()
         detailMap["isForceGradleCompile"] = compileUiHandler.isForceGradleCompile.toString()
 
-        val compileTaskResult = juggCompileHelper.compile(
-            options,
-            compileUiHandler,
-            isAndroidTestRun = androidTestRunSpec != null,
-        )
+        var handedOffRemoteSession = false
+        if (options.isRemoteCompile) {
+            juggCompileHelper.beginRemoteBuildSession()
+        }
+        try {
+            val compileTaskResult = juggCompileHelper.compile(
+                options,
+                compileUiHandler,
+                isAndroidTestRun = androidTestRunSpec != null,
+            )
         lastCompileResult = compileTaskResult
         compileMode = if (compileTaskResult.isGradleCompile) JuggEvent.CompileMode.GRADLE else JuggEvent.CompileMode.INCREMENTAL
         detailMap["isGradleCompile"] = compileTaskResult.isGradleCompile.toString()
@@ -414,6 +419,7 @@ class JuggRunningTask(
         if (compileUiHandler.isSkipDeploy) {
             logger.info("Skip deploy.")
             if (compileTaskResult.isGradleCompile) {
+                handedOffRemoteSession = true
                 initIncrementalCompileTask.invoke()
             }
             // reset hasRun so next user-triggered compile won't show "no file changes"
@@ -435,6 +441,7 @@ class JuggRunningTask(
             failedAndActiveRunWindowIfNotCanceled()
 
             if (compileTaskResult.isGradleCompile) {
+                handedOffRemoteSession = true
                 initIncrementalCompileTask.invoke()
             }
             finishEvent(
@@ -499,6 +506,7 @@ class JuggRunningTask(
             if (!isCanFallback) {
                 // not all device can fall back
                 if (compileTaskResult.isGradleCompile) {
+                    handedOffRemoteSession = true
                     initIncrementalCompileTask.invoke()
                 }
                 failedAndActiveRunWindowIfNotCanceled()
@@ -522,6 +530,8 @@ class JuggRunningTask(
                 fallbackPath = "Incremental failed → Gradle"
                 notifyFallback(project, failedReason, logger)
                 compileUiHandler.isForceGradleCompile = true
+                // Recursive doRun owns its own remote build session lifecycle.
+                handedOffRemoteSession = true
                 return doRun(options)
             }
         }
@@ -532,10 +542,16 @@ class JuggRunningTask(
         logger.info(successLog.followUp)
 
         if (compileTaskResult.isGradleCompile) {
+            handedOffRemoteSession = true
             initIncrementalCompileTask.invoke()
         }
 
         return RunResult(isGradleCompile = compileTaskResult.isGradleCompile, isCompileSuccess = true, isDeploySuccess = true, isCancel = processHandler.isCanceled, targetDevices = targetDeviceInfos)
+        } finally {
+            if (options.isRemoteCompile && !handedOffRemoteSession) {
+                juggCompileHelper.endRemoteBuildSession()
+            }
+        }
     }
 
     private fun deployDevice(

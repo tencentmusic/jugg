@@ -48,7 +48,7 @@ import java.util.concurrent.CancellationException
 interface ICompileCacheManager {
     fun copyFrom(sourceProjectDir: String): CacheOperationResult
     fun saveSnapshot(name: String?): CacheOperationResult
-    fun restoreSnapshot(name: String?): CacheOperationResult
+    fun restoreSnapshot(name: String? = null, id: String? = null): CacheOperationResult
     fun listSnapshots(all: Boolean): CacheOperationResult
     fun dropSnapshot(id: String): CacheOperationResult
 }
@@ -115,7 +115,6 @@ class CompileCacheCopier(
         private const val LOGICAL_PROJECT_ROOT = "/__jugg_logical_project_root__"
         private const val LOGICAL_JUGG_ROOT = "/__jugg_logical_project_root__/build/jugg"
 
-        private val COMPILABLE_EXTENSIONS = setOf("kt", "java", "xml", "so", "aidl", "gradle", "kts", "toml", "properties")
         private val PRIVATE_KEY = Regex(
             """(?i)password|passwd|secret|token|cookie|api[-_.]?key|private[-_.]?key|access[-_.]?key|auth|credential"""
         )
@@ -365,7 +364,7 @@ class CompileCacheCopier(
             return CacheOperationResult(
                 isSuccess = false,
                 outcome = "failed",
-                reason = "incompatible",
+                reason = "invalidTarget",
                 message = "Target directory is not a Gradle project root: ${targetProjectDir.path}",
             )
         }
@@ -380,7 +379,7 @@ class CompileCacheCopier(
             return CacheOperationResult(
                 isSuccess = false,
                 outcome = "failed",
-                reason = "incompatible",
+                reason = "invalidTarget",
                 message = "Source and target project/cache directories must be distinct and non-overlapping.",
             )
         }
@@ -444,6 +443,28 @@ class CompileCacheCopier(
                 return exportResult.toFailureResult(startMs)
             }
             val manifest = requireNotNull(exportResult.manifest)
+            val expectedTarget = targetHost.currentCompileTarget()
+            if (expectedTarget != null &&
+                (manifest.buildTarget != expectedTarget.first.name || manifest.compileCommand != expectedTarget.second)
+            ) {
+                return CacheOperationResult(
+                    isSuccess = false,
+                    outcome = "failed",
+                    reason = "incompatible",
+                    message = "Source active cache targets ${manifest.buildTarget} (${manifest.compileCommand}), " +
+                        "which does not match target's selected ${expectedTarget.first.name} (${expectedTarget.second}).",
+                    data = mapOf(
+                        "reason" to "incompatible",
+                        "sourceProjectDir" to canonicalSource.path,
+                        "targetProjectDir" to targetProjectDir.path,
+                        "sourceBuildTarget" to manifest.buildTarget,
+                        "sourceCompileCommand" to manifest.compileCommand,
+                        "targetBuildTarget" to expectedTarget.first.name,
+                        "targetCompileCommand" to expectedTarget.second,
+                        "costMs" to (System.currentTimeMillis() - startMs),
+                    ),
+                )
+            }
 
             // Step 3: Import exported bundle into target B with rollback protection.
             val importResult = importBundleIntoTarget(
@@ -452,7 +473,16 @@ class CompileCacheCopier(
                 targetHost = targetHost,
                 alreadyHoldsTargetLock = false,
                 requireTargetEmpty = true,
-                verifyBeforeCommit = null,
+                verifyBeforeCommit = {
+                    val liveTarget = targetHost.currentCompileTarget()
+                    if (liveTarget != null &&
+                        (manifest.buildTarget != liveTarget.first.name || manifest.compileCommand != liveTarget.second)
+                    ) {
+                        "Target run configuration changed to ${liveTarget.first.name} (${liveTarget.second}) during cache copy."
+                    } else {
+                        null
+                    }
+                },
                 postReloadValidator = null,
             )
             if (!importResult.isSuccess) {
@@ -541,8 +571,8 @@ class CompileCacheCopier(
         }
         val gitManager = GitManager.createGitManagerAndTrySearchParent(sourceProjectDir) as? GitManager ?: return null
         if (!gitManager.hasInitGit) return null
-        val branchName = gitManager.getCurrentBranchName() ?: return null
-        gitManager.getLastCommitHash() ?: return null
+        val headCommit = gitManager.getLastCommitHash() ?: return null
+        val branchName = gitManager.getCurrentBranchName() ?: "detached/$headCommit"
         val liveState = LiveCacheSourceState(
             pathManager = sourcePathManager,
             ownsPendingCompileLog = host.deployHistoryManager.ownsPendingCompileLog,
@@ -1655,19 +1685,69 @@ class CompileCacheCopier(
         bundleHistory: DeployHistoryData,
         allRelocatedModules: Map<String, ModuleInfo>,
     ): String? {
-        val compilableDirs = allRelocatedModules.values.flatMap { m ->
-            m.sourceDirs + m.resourceDirs + m.assetsDirs +
+        val isAppOnlyTarget = manifest.buildTarget == BuildTarget.APP.name
+        val activeModules = allRelocatedModules.values.filter { module ->
+            !isAppOnlyTarget || (!module.isAndroidTestModule && !module.name.endsWith(".androidTest"))
+        }
+        val activeModuleRoots = activeModules.map { it.moduleRootDir.absoluteFile.normalize() }
+        val excludedBuildDirs = (activeModules.flatMap { m ->
+            val localBuildDir = m.buildPathInfo.copy(
+                projectRootDir = m.projectRootDir,
+                moduleRootDir = m.moduleRootDir,
+            ).buildDir
+            listOf(localBuildDir, File(m.moduleRootDir, "build"))
+        } + listOf(
+            File(targetProjectDir, "build"),
+            JuggPathManager(targetProjectDir).stableGradleDir,
+        )).map { it.absoluteFile.normalize() }.distinctBy { it.path }
+        val compilableDirs = activeModules.flatMap { m ->
+            val filteredSources = if (isAppOnlyTarget) {
+                m.sourceDirs.filterNot { isAndroidTestPath(it, targetProjectDir) }
+            } else {
+                m.sourceDirs
+            }
+            val filteredResources = if (isAppOnlyTarget) {
+                m.resourceDirs.filterNot { isAndroidTestPath(it, targetProjectDir) }
+            } else {
+                m.resourceDirs
+            }
+            val filteredAssets = if (isAppOnlyTarget) {
+                m.assetsDirs.filterNot { isAndroidTestPath(it, targetProjectDir) }
+            } else {
+                m.assetsDirs
+            }
+            filteredSources + filteredResources + filteredAssets +
                 m.composeResourceInfo?.resourceDirectories.orEmpty().map { it.directory } +
                 m.externalBuildInfos.flatMap { it.inputDirs.map { d -> d.directory } }
         }
-        val manifestFiles = allRelocatedModules.values.mapNotNull { it.manifestFile }
+        val manifestFiles = activeModules.mapNotNull { it.manifestFile }
+        val abiFolders = setOf("armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+
+        fun isBuildConfigInput(file: File): Boolean {
+            val name = file.name.lowercase()
+            if (name.endsWith(".gradle") || name.endsWith(".gradle.kts") ||
+                name.endsWith(".aidl") || name.endsWith(".jar") || name.endsWith(".aar") ||
+                name.endsWith(".versions.toml") || name == "gradle.properties" || name == "local.properties"
+            ) {
+                return true
+            }
+            val rel = runCatching { file.relativeTo(targetProjectDir).invariantSeparatorsPath }.getOrNull() ?: return false
+            return (rel.startsWith("buildSrc/") || rel.startsWith("gradle/")) &&
+                file.extension.lowercase() in setOf("kt", "java", "gradle", "kts", "toml", "properties")
+        }
+
+        fun isNativeLibInput(file: File): Boolean {
+            return file.extension.lowercase() == "so" && file.parentFile?.name in abiFolders
+        }
 
         fun isCompilableProjectInput(file: File): Boolean {
-            if (file.isSameOrChild(File(targetProjectDir, "build"))) return false
+            if (excludedBuildDirs.any { file.isSameOrChild(it) }) return false
+            if (isAppOnlyTarget && isAndroidTestPath(file, targetProjectDir)) return false
             if (manifestFiles.any { file.isSameOrChild(it) }) return true
+            if (file.name == "AndroidManifest.xml" && activeModuleRoots.any { file.isSameOrChild(it) }) return true
             if (compilableDirs.any { file.isSameOrChild(it) }) return true
-            return file.extension.lowercase() in COMPILABLE_EXTENSIONS &&
-                allRelocatedModules.values.any { file.isSameOrChild(it.moduleRootDir) }
+            if (isNativeLibInput(file)) return true
+            return isBuildConfigInput(file)
         }
 
         // 1. Any file incrementally modified/deployed in source (or compiled-undeployed) that does NOT exist in target
@@ -1759,14 +1839,28 @@ class CompileCacheCopier(
         if (hasCompleteFlag && contextInfo != null && historyData?.hasValidGitHistory == true && primaryModel != null) {
             val currentRev = readCurrentSettingsRevisions()
             val appliedRev = readAppliedSettingsRevisions(pathManager)
-            if (isSettingsRevisionCompatible(appliedRev, currentRev)) {
+            val currentTarget = targetHost.currentCompileTarget()
+            val fullBuildInfo = compileContextDb.getFullBuildInfoFromDb()
+            val targetIdentityMatches = currentTarget == null ||
+                (fullBuildInfo != null &&
+                    fullBuildInfo.buildTarget == currentTarget.first &&
+                    fullBuildInfo.compileCommand == currentTarget.second)
+            if (isSettingsRevisionCompatible(appliedRev, currentRev) && targetIdentityMatches) {
                 return TargetReadinessReport(TargetReadiness.READY, null)
             }
         }
-        return TargetReadinessReport(
-            TargetReadiness.CONFLICT,
-            "Target project has incomplete or damaged Jugg cache state in ${pathManager.databaseDir.path}; refusing to overwrite automatically.",
-        )
+        // Incomplete, settings-invalidated, or mismatched-target derived cache can be safely replaced
+        // inside importBundleIntoTarget's atomic transaction with full rollback protection.
+        return TargetReadinessReport(TargetReadiness.EMPTY, null)
+    }
+
+    private fun isAndroidTestPath(file: File, projectRoot: File): Boolean {
+        val rel = runCatching { file.relativeTo(projectRoot).invariantSeparatorsPath }
+            .getOrElse { file.invariantSeparatorsPath }
+        return rel == "src/androidTest" ||
+            rel.startsWith("src/androidTest/") ||
+            rel.contains("/src/androidTest/") ||
+            rel.endsWith("/src/androidTest")
     }
 
     internal fun verifyBundleIntegrity(

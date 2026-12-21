@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.project.runtime
 
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonParser
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.deploy.FullBuildInfoSerializer
@@ -26,6 +27,7 @@ data class RunConfigurationInitState(
     val schemaVersion: Int = SCHEMA_VERSION,
     val status: RunConfigurationInitStatus = RunConfigurationInitStatus.INITIALIZED,
     val ideaAdopted: Boolean = false,
+    val autoDefaultOnly: Boolean = false,
     val sourceProjectDir: String? = null,
     val sourceProjectName: String? = null,
     val migratedAt: Long? = null,
@@ -61,15 +63,32 @@ class WorktreeRunConfigurationMigrator(
     private val logger: Logger,
 ) {
 
-    fun hasInitMarker(): Boolean = pathManager.runConfigurationInitFile.isFile
+    fun hasInitMarker(): Boolean = readInitState() != null
 
     fun readInitState(): RunConfigurationInitState? {
         val file = pathManager.runConfigurationInitFile
         if (!file.isFile) return null
         return runCatching {
-            gson.fromJson(file.readText(Charsets.UTF_8), RunConfigurationInitState::class.java)
+            val raw = file.readText(Charsets.UTF_8)
+            val root = JsonParser.parseString(raw)
+            if (!root.isJsonObject) {
+                logger.warn("Ignoring invalid run configuration init state: ${file.path}")
+                return@runCatching null
+            }
+            val jsonObj = root.asJsonObject
+            if (!jsonObj.has("schemaVersion") || !jsonObj.has("status") || jsonObj.get("status").isJsonNull) {
+                logger.warn("Ignoring incomplete run configuration init state: ${file.path}")
+                return@runCatching null
+            }
+            val parsed = gson.fromJson(jsonObj, RunConfigurationInitState::class.java)
+            if (parsed == null || parsed.schemaVersion <= 0 || parsed.status == null) {
+                logger.warn("Ignoring invalid run configuration init state: ${file.path}")
+                null
+            } else {
+                parsed
+            }
         }.onFailure {
-            logger.debug("Read run configuration init state failed: ${file.path}, reason=${it.message}")
+            logger.warn("Read run configuration init state failed; ignoring corrupt marker ${file.path}", it)
         }.getOrNull()
     }
 
@@ -85,11 +104,13 @@ class WorktreeRunConfigurationMigrator(
     }
 
     /** Records ordinary initialization without overwriting an existing migration marker. */
-    fun markInitialized(ideaAdopted: Boolean) {
+    fun markInitialized(ideaAdopted: Boolean, autoDefaultOnly: Boolean = false) {
         val existing = readInitState()
         if (existing != null) {
-            if (ideaAdopted && !existing.ideaAdopted) {
-                writeInitState(existing.copy(ideaAdopted = true))
+            val nextIdeaAdopted = existing.ideaAdopted || ideaAdopted
+            val nextAutoDefaultOnly = existing.autoDefaultOnly && autoDefaultOnly && !nextIdeaAdopted
+            if (nextIdeaAdopted != existing.ideaAdopted || nextAutoDefaultOnly != existing.autoDefaultOnly) {
+                writeInitState(existing.copy(ideaAdopted = nextIdeaAdopted, autoDefaultOnly = nextAutoDefaultOnly))
             }
             return
         }
@@ -97,6 +118,7 @@ class WorktreeRunConfigurationMigrator(
             RunConfigurationInitState(
                 status = RunConfigurationInitStatus.INITIALIZED,
                 ideaAdopted = ideaAdopted,
+                autoDefaultOnly = autoDefaultOnly && !ideaAdopted,
             ),
         )
     }
@@ -104,9 +126,10 @@ class WorktreeRunConfigurationMigrator(
     /** Marks that IDEA RunManager now owns the project's Jugg configurations. */
     fun markIdeaAdopted() {
         val existing = readInitState()
-        val updated = existing?.copy(ideaAdopted = true) ?: RunConfigurationInitState(
+        val updated = existing?.copy(ideaAdopted = true, autoDefaultOnly = false) ?: RunConfigurationInitState(
             status = RunConfigurationInitStatus.INITIALIZED,
             ideaAdopted = true,
+            autoDefaultOnly = false,
         )
         if (existing == updated) return
         writeInitState(updated)
@@ -114,15 +137,26 @@ class WorktreeRunConfigurationMigrator(
 
     /**
      * Migrates all valid Jugg run configurations from the best sibling checkout when the target
-     * is a fresh linked Git worktree or Google `repo --reference` checkout with no local
-     * configuration files or prior init marker.
+     * is a fresh linked Git worktree or Google `repo --reference` checkout with no user-owned
+     * configuration or completed full build.
      */
     fun migrateIfEligible(ideaAdopted: Boolean): WorktreeRunConfigurationMigrationResult {
-        if (hasInitMarker()) {
+        val existingState = readInitState()
+        val existingConfigs = store.loadAll()
+        val usableConfigs = existingConfigs.filter { it.compileCommand.isNotBlank() }
+        val hasCompletedFullBuild = File(pathManager.compileContextDbDir, "complete_flag").isFile
+        val isReplaceableAutoDefault = isReplaceableAutoDefault(existingState, usableConfigs, hasCompletedFullBuild)
+
+        if (existingState != null && !isReplaceableAutoDefault) {
             return WorktreeRunConfigurationMigrationResult.NOT_MIGRATED
         }
-        if (hasAnyLocalConfigFiles()) {
+        if (usableConfigs.isNotEmpty() && !isReplaceableAutoDefault) {
             return WorktreeRunConfigurationMigrationResult.NOT_MIGRATED
+        }
+        val corruptIds = findCorruptLocalConfigFileNames(existingConfigs.mapTo(HashSet()) { it.id })
+        if (corruptIds.isNotEmpty()) {
+            logger.warn("Preserving ${corruptIds.size} unreadable Jugg run configuration file(s) during migration: " +
+                    corruptIds.sorted().joinToString(", ") { "$it.json" })
         }
 
         val gitManager = GitManager.createGitManagerAndTrySearchParent(pathManager.projectDir) as? GitManager
@@ -145,10 +179,22 @@ class WorktreeRunConfigurationMigrator(
             ?: return WorktreeRunConfigurationMigrationResult.NOT_MIGRATED
 
         val now = System.currentTimeMillis()
+        val remappedIds = mutableMapOf<String, String>()
         val migratedConfigs = winner.configurations.map { config ->
-            config.copy(generatedAt = now)
+            val safeId = if (config.id in corruptIds) {
+                UUID.randomUUID().toString().also { remappedIds[config.id] = it }
+            } else {
+                config.id
+            }
+            config.copy(id = safeId, generatedAt = now)
         }
-        val selectedId = winner.currentConfig?.id ?: migratedConfigs.first().id
+        val rawSelectedId = winner.currentConfig?.id ?: winner.configurations.first().id
+        val selectedId = remappedIds[rawSelectedId] ?: rawSelectedId
+        val replacedAutoDefaultIds = if (isReplaceableAutoDefault) {
+            existingConfigs.map { it.id }.filterNot { id -> migratedConfigs.any { it.id == id } }
+        } else {
+            emptyList()
+        }
 
         val savedIds = mutableListOf<String>()
         return try {
@@ -157,10 +203,12 @@ class WorktreeRunConfigurationMigrator(
                 savedIds += config.id
             }
             store.select(selectedId)
+            replacedAutoDefaultIds.forEach { oldId -> runCatching { store.delete(oldId) } }
             writeInitState(
                 RunConfigurationInitState(
                     status = RunConfigurationInitStatus.MIGRATED,
                     ideaAdopted = ideaAdopted,
+                    autoDefaultOnly = false,
                     sourceProjectDir = winner.canonicalPath,
                     sourceProjectName = winner.displayName,
                     migratedAt = now,
@@ -187,10 +235,29 @@ class WorktreeRunConfigurationMigrator(
         }
     }
 
-    private fun hasAnyLocalConfigFiles(): Boolean {
+    private fun isReplaceableAutoDefault(
+        existingState: RunConfigurationInitState?,
+        usableConfigs: List<CliRunConfiguration>,
+        hasCompletedFullBuild: Boolean,
+    ): Boolean {
+        if (hasCompletedFullBuild) return false
+        if (existingState != null) {
+            if (existingState.status == RunConfigurationInitStatus.MIGRATED || existingState.ideaAdopted) {
+                return false
+            }
+            if (!existingState.autoDefaultOnly) {
+                return false
+            }
+        }
+        return usableConfigs.isNotEmpty() && usableConfigs.all { it.generatedBy == "gradle-project-info" }
+    }
+
+    private fun findCorruptLocalConfigFileNames(validIds: Set<String>): Set<String> {
         val dir = pathManager.runConfigurationsDir
-        if (!dir.isDirectory) return false
-        return dir.listFiles { file -> file.isFile && file.extension == "json" }?.isNotEmpty() == true
+        if (!dir.isDirectory) return emptySet()
+        return dir.listFiles { file ->
+            file.isFile && file.extension == "json" && file.nameWithoutExtension !in validIds
+        }.orEmpty().mapTo(HashSet()) { it.nameWithoutExtension }
     }
 
     private fun loadCandidate(
@@ -207,6 +274,7 @@ class WorktreeRunConfigurationMigrator(
         val candidatePathManager = JuggPathManager(candidateProjectDir)
         val candidateStore = CliRunConfigurationStore(candidatePathManager)
         val configs = runCatching { candidateStore.loadAll() }.getOrNull()
+            ?.filter { it.compileCommand.isNotBlank() }
             ?.takeIf { it.isNotEmpty() } ?: return null
         val configIds = configs.mapTo(HashSet()) { it.id }
         val current = runCatching { candidateStore.loadCurrent() }.getOrNull()

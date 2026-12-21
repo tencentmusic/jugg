@@ -196,17 +196,18 @@ class CompileCacheSnapshotStoreTest {
         val evicted = saveHotfix.data["evictedSnapshotIds"] as List<String>
         assertEquals(listOf(featureId), evicted)
 
-        // Detached HEAD requires --name!
+        // Detached HEAD supports default save under detached/<commit> and default restore.
         val headCommit = (GitManager.createGitManagerAndTrySearchParent(repo) as GitManager).getLastCommitHash()!!
         runGit(repo, "checkout", "-q", "--detach", headCommit)
         val detachedSave = store.saveSnapshot(null)
-        assertFalse(detachedSave.isSuccess)
-        assertEquals("detachedHeadRequiresName", detachedSave.reason)
+        assertTrue("Detached HEAD default save should succeed: $detachedSave", detachedSave.isSuccess)
+        val detachedRestore = store.restoreSnapshot(null)
+        assertTrue("Detached HEAD default restore should succeed: $detachedRestore", detachedRestore.isSuccess)
 
-        // Named snapshot on detached HEAD works, and with 3 protected slots a 4th save fails with quotaExceeded!
+        // Named snapshot on detached HEAD works, and with 2 protected slots a 3rd save fails with quotaExceeded!
         JuggSettings.maxCacheSnapshotsPerProject = 2
         val named2 = store.saveSnapshot("second-protected")
-        // Already 3 snapshots exist (main, release-cut, hotfix); with max=2, saving named2 evicts BOTH main and hotfix (unnamed)!
+        // Already 3 snapshots exist (release-cut + 2 unnamed); with max=2, saving named2 evicts unnamed slots!
         assertTrue("Expected evicting 2 unnamed slots to fit named2: $named2", named2.isSuccess)
         val named3 = store.saveSnapshot("third-protected")
         assertFalse("All 2 slots are protected so 3rd save must fail quotaExceeded", named3.isSuccess)
@@ -1056,6 +1057,7 @@ class CompileCacheSnapshotStoreTest {
         projectDir: File,
         apkPayload: String,
         compileCommand: String = "./gradlew :app:assembleDebug",
+        buildTarget: BuildTarget = BuildTarget.APP,
     ) {
         val pm = JuggPathManager(projectDir)
         val classesDir = File(projectDir, "app/build/tmp/kotlin-classes/debug").apply { mkdirs() }
@@ -1084,7 +1086,7 @@ class CompileCacheSnapshotStoreTest {
         ProjectInfoSerializer(pm.gradleProjectInfoFile, logger)
             .save(JuggProjectInfo(mapOf("app" to appModule), null))
         CompileContextDb(pm.juggRootDir, pm.compileContextDbDir, logger).saveCompileContext(
-            FullBuildInfo(compileCommand, BuildTarget.APP, System.currentTimeMillis()),
+            FullBuildInfo(compileCommand, buildTarget, System.currentTimeMillis()),
             listOf(ApkInfo(listOf(ApkFileUnit("com.demo", "app", true, apkFile)), "com.demo")),
             mapOf("app" to appModule),
         )
@@ -1107,8 +1109,324 @@ class CompileCacheSnapshotStoreTest {
         check(code == 0) { "git ${args.joinToString(" ")} failed ($code): $output" }
     }
 
-    private inner class TestHostBridge(projectDir: File) : ICompileCacheHostBridge {
+    @Test
+    fun `cross-worktree auto-recovery on detached HEAD, restore by id, and strict target match`() {
+        val mainRepo = initGitRepo("snap-xwt-main")
+        val headCommit = (GitManager.createGitManagerAndTrySearchParent(mainRepo) as GitManager).getLastCommitHash()!!
+        seedBaseline(mainRepo, "apk-main", compileCommand = "./gradlew :app:assembleDebug")
+        val snapshotsDir = tempFolder.newFolder("xwt-snapshots")
+        val mainStore = CompileCacheSnapshotStore(TestHostBridge(mainRepo), logger, snapshotsDir)
+        val saved = mainStore.saveSnapshot(null)
+        assertTrue("save main snapshot failed: $saved", saved.isSuccess)
+        val savedId = saved.data["snapshotId"] as String
+
+        val wtDir = File(tempFolder.root, "snap-xwt-child")
+        runGit(mainRepo, "worktree", "add", "--detach", wtDir.absolutePath, headCommit)
+        val wtHost = TestHostBridge(wtDir, compileTarget = BuildTarget.APP to "./gradlew :app:assembleDebug")
+        val wtStore = CompileCacheSnapshotStore(wtHost, logger, snapshotsDir)
+
+        // Detached worktree finds sibling snapshot via exact HEAD + buildTarget + compileCommand.
+        val candidate = wtStore.findAutoRecoveryCandidate(BuildTarget.APP, "./gradlew :app:assembleDebug")
+        assertNotNull("Expected sibling snapshot candidate on detached HEAD", candidate)
+        assertEquals(savedId, candidate?.id)
+        val autoRecovered = wtStore.tryAutoRecover(candidate!!) { true }
+        assertTrue("Expected auto-recovery to succeed: $autoRecovered", autoRecovered.isRecovered)
+
+        // Default restore must NOT silently fall back to mismatched buildTarget when currentCompileTarget is known.
+        val wtAndroidTestHost = TestHostBridge(wtDir, compileTarget = BuildTarget.ANDROID_TEST to "./gradlew :app:assembleDebug")
+        val wtAndroidTestStore = CompileCacheSnapshotStore(wtAndroidTestHost, logger, snapshotsDir)
+        val mismatchedRestore = wtAndroidTestStore.restoreSnapshot(name = null, id = null)
+        assertFalse("Default restore should not silently pick APP snapshot for ANDROID_TEST", mismatchedRestore.isSuccess)
+        assertEquals("snapshotNotFound", mismatchedRestore.reason)
+
+        // Explicit restore --id works across worktrees.
+        val byIdRestore = wtAndroidTestStore.restoreSnapshot(name = null, id = savedId)
+        assertTrue("Explicit restore --id should succeed: $byIdRestore", byIdRestore.isSuccess)
+        assertEquals(savedId, byIdRestore.data["snapshotId"])
+    }
+
+    @Test
+    fun `copyFrom falls back to source saved snapshot when active cache has incompatible added source`() {
+        val mainRepo = initGitRepo("snap-fallback-main")
+        val headCommit = (GitManager.createGitManagerAndTrySearchParent(mainRepo) as GitManager).getLastCommitHash()!!
+        seedBaseline(mainRepo, "apk-clean")
+        val snapshotsDir = tempFolder.newFolder("fallback-snapshots")
+        val mainStore = CompileCacheSnapshotStore(TestHostBridge(mainRepo), logger, snapshotsDir)
+        val saved = mainStore.saveSnapshot(null)
+        assertTrue("save clean snapshot failed: $saved", saved.isSuccess)
+        val cleanSnapId = saved.data["snapshotId"] as String
+
+        // Add an untracked source file in main and record it in active deploy_history.json.
+        val extraFile = File(mainRepo, "app/src/main/java/com/demo/MainOnly.kt").apply {
+            parentFile.mkdirs()
+            writeText("class MainOnly")
+        }
+        assertTrue(extraFile.isFile)
+        val historyFile = File(JuggPathManager(mainRepo).deployHistoryDbDir, "deploy_history.json")
+        DeployHistoryData(
+            headCommit,
+            emptyMap(),
+            1,
+            mapOf("app/src/main/java/com/demo/MainOnly.kt" to 123L),
+        ).save(historyFile)
+        DeployHistoryData.invalidateCache(historyFile)
+
+        val wtDir = File(tempFolder.root, "snap-fallback-wt")
+        runGit(mainRepo, "worktree", "add", "--detach", wtDir.absolutePath, headCommit)
+        val wtStore = CompileCacheSnapshotStore(
+            TestHostBridge(wtDir, compileTarget = BuildTarget.APP to "./gradlew :app:assembleDebug"),
+            logger,
+            snapshotsDir,
+        )
+
+        val copyResult = wtStore.copyFrom(mainRepo.path)
+        assertTrue("Expected copyFrom to fall back to clean snapshot: $copyResult", copyResult.isSuccess)
+        assertEquals("copied", copyResult.outcome)
+        assertEquals(cleanSnapId, copyResult.data["sourceSnapshotId"])
+        assertEquals("incompatible", copyResult.data["fallbackReason"])
+    }
+
+    @Test
+    fun `MVCC save replaces slot while reader holds in-use lease and defers directory cleanup`() {
+        val repo = initGitRepo("snap-mvcc-repo")
+        val headCommit = (GitManager.createGitManagerAndTrySearchParent(repo) as GitManager).getLastCommitHash()!!
+        val readerWt = File(tempFolder.root, "snap-mvcc-reader-wt")
+        runGit(repo, "worktree", "add", "--detach", readerWt.absolutePath, headCommit)
+        seedBaseline(repo, "apk-v1")
+        val snapshotsDir = tempFolder.newFolder("mvcc-snapshots")
+        val store = CompileCacheSnapshotStore(TestHostBridge(repo), logger, snapshotsDir)
+        val save1 = store.saveSnapshot("shared-slot")
+        assertTrue(save1.isSuccess)
+        val snap1Id = save1.data["snapshotId"] as String
+
+        val indexBefore = File(snapshotsDir, "index.json").readText(Charsets.UTF_8)
+        assertTrue(indexBefore.contains(snap1Id))
+        val snap1Dir = snapshotsDir.walkTopDown().first { it.isDirectory && it.name == snap1Id }
+
+        seedBaseline(repo, "apk-v2")
+        val readerEntered = java.util.concurrent.CountDownLatch(1)
+        val releaseReader = java.util.concurrent.CountDownLatch(1)
+        val blockingHost = object : ICompileCacheHostBridge by TestHostBridge(readerWt) {
+            override fun reloadAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean {
+                readerEntered.countDown()
+                assertTrue(releaseReader.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                return true
+            }
+        }
+        val readerStore = CompileCacheSnapshotStore(blockingHost, logger, snapshotsDir)
+        var restoreRes: CacheOperationResult? = null
+        val readerThread = Thread {
+            restoreRes = readerStore.restoreSnapshot(name = "shared-slot")
+        }.apply { start() }
+        assertTrue(readerEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+        // While another worktree reader is mid-restore holding snap1's shared lease, saving v2 to the same slot
+        // MUST succeed via MVCC publish (no snapshotBusy), keeping snap1Dir intact until the reader releases.
+        val save2 = store.saveSnapshot("shared-slot")
+        assertTrue("MVCC save should not fail with snapshotBusy while reader holds lease: $save2", save2.isSuccess)
+        val snap2Id = save2.data["snapshotId"] as String
+        assertTrue("Expected new immutable snapshot id", snap2Id != snap1Id)
+        assertTrue("Old snapshot dir must remain intact while reader lease is held", snap1Dir.isDirectory)
+
+        releaseReader.countDown()
+        readerThread.join(5000)
+        assertTrue("Concurrent reader restore must succeed: $restoreRes", restoreRes?.isSuccess == true)
+
+        // Next save triggers pendingCleanup maintenance now that reader lease is released.
+        seedBaseline(repo, "apk-v3")
+        val save3 = store.saveSnapshot("shared-slot")
+        assertTrue(save3.isSuccess)
+        assertFalse("Old snapshot dir should be reaped once all reader leases release", snap1Dir.exists())
+    }
+
+    @Test
+    fun `restore by id rejects unrelated repo, copyFrom falls back to target-matching snapshot and preserves targetConflict, and save updates headCommit on doc-only commit`() {
+        val repoA = initGitRepo("snap-guard-repo-a")
+        val repoOther = initGitRepo("snap-guard-repo-other")
+        val snapshotsDir = tempFolder.newFolder("guard-snapshots")
+
+        // 1. Save ANDROID_TEST snapshot on repoA, then overwrite active cache on repoA with APP.
+        seedBaseline(repoA, "apk-test", compileCommand = "./gradlew :app:assembleDebug", buildTarget = BuildTarget.ANDROID_TEST)
+        val storeA = CompileCacheSnapshotStore(TestHostBridge(repoA), logger, snapshotsDir)
+        val saveTest = storeA.saveSnapshot("android-test-snap")
+        assertTrue(saveTest.isSuccess)
+        val testSnapId = saveTest.data["snapshotId"] as String
+
+        // 2. Unrelated repo must NOT be able to restore repoA's snapshot by id.
+        val storeOther = CompileCacheSnapshotStore(TestHostBridge(repoOther), logger, snapshotsDir)
+        val crossRepoRestore = storeOther.restoreSnapshot(id = testSnapId)
+        assertFalse("Unrelated repo must not restore another repo's snapshot by id", crossRepoRestore.isSuccess)
+        assertEquals("snapshotNotFound", crossRepoRestore.reason)
+
+        // 3. Target worktree wanting ANDROID_TEST copies from repoA (whose active cache is APP) -> falls back to ANDROID_TEST snapshot!
+        seedBaseline(repoA, "apk-app", compileCommand = "./gradlew :app:assembleDebug", buildTarget = BuildTarget.APP)
+        val headA = (GitManager.createGitManagerAndTrySearchParent(repoA) as GitManager).getLastCommitHash()!!
+        val wtTest = File(tempFolder.root, "snap-guard-wt-test")
+        runGit(repoA, "worktree", "add", "--detach", wtTest.absolutePath, headA)
+        val wtStore = CompileCacheSnapshotStore(
+            TestHostBridge(wtTest, compileTarget = BuildTarget.ANDROID_TEST to "./gradlew :app:assembleDebug"),
+            logger,
+            snapshotsDir,
+        )
+        val fallbackCopy = wtStore.copyFrom(repoA.path)
+        assertTrue("Expected target mismatch on live cache to fall back to ANDROID_TEST snapshot: $fallbackCopy", fallbackCopy.isSuccess)
+        assertEquals(testSnapId, fallbackCopy.data["sourceSnapshotId"])
+
+        // 4. Target-side conflict during source snapshot fallback must NOT be swallowed as sourceBusy.
+        val wtConflict = File(tempFolder.root, "snap-guard-wt-conflict")
+        runGit(repoA, "worktree", "add", "--detach", wtConflict.absolutePath, headA)
+        val conflictStore = CompileCacheSnapshotStore(
+            TestHostBridge(wtConflict, compileTarget = BuildTarget.ANDROID_TEST to "./gradlew :app:assembleDebug"),
+            logger,
+            snapshotsDir,
+        )
+        val txMarker = JuggPathManager(wtConflict).cacheImportTransactionFile.apply {
+            parentFile.mkdirs()
+            writeText("{unrecovered}")
+        }
+        val conflictCopy = conflictStore.copyFrom(repoA.path)
+        assertFalse(conflictCopy.isSuccess)
+        assertEquals("targetConflict", conflictCopy.reason)
+        txMarker.delete()
+
+        // 5. Doc-only new commit keeps identical cache contentFingerprint, so saveSnapshot must still advance headCommit.
+        val saveBeforeDoc = storeA.saveSnapshot(null)
+        assertTrue(saveBeforeDoc.isSuccess)
+        File(repoA, "README.md").writeText("doc update\n")
+        runGit(repoA, "add", "README.md")
+        runGit(repoA, "commit", "-q", "-m", "Doc-only commit")
+        val newHead = (GitManager.createGitManagerAndTrySearchParent(repoA) as GitManager).getLastCommitHash()!!
+        assertTrue(newHead != headA)
+        val saveAfterDoc = storeA.saveSnapshot(null)
+        assertTrue(saveAfterDoc.isSuccess)
+        val wtNewHead = File(tempFolder.root, "snap-guard-wt-newhead")
+        runGit(repoA, "worktree", "add", "--detach", wtNewHead.absolutePath, newHead)
+        val newHeadCandidate = CompileCacheSnapshotStore(TestHostBridge(wtNewHead), logger, snapshotsDir)
+            .findAutoRecoveryCandidate(BuildTarget.APP, "./gradlew :app:assembleDebug")
+        assertNotNull("Detached worktree on doc-only commit must find snapshot with updated headCommit", newHeadCandidate)
+        assertEquals(newHead, newHeadCandidate?.headCommit)
+
+        // 6. tryAutoRecover refuses recovery if target HEAD changed after candidate lookup.
+        File(wtNewHead, "NOTE.md").writeText("diverged\n")
+        runGit(wtNewHead, "add", "NOTE.md")
+        runGit(wtNewHead, "commit", "-q", "-m", "Move detached HEAD")
+        val staleRecovery = CompileCacheSnapshotStore(TestHostBridge(wtNewHead), logger, snapshotsDir)
+            .tryAutoRecover(newHeadCandidate!!) { true }
+        assertFalse("tryAutoRecover must reject candidate after HEAD moved concurrently", staleRecovery.isRecovered)
+    }
+
+    @Test
+    fun `JuggCompilerHelper auto-recovers once when last Gradle full compile failed`() {
+        val repo = initGitRepo("snap-failed-full-recover")
+        val pathManager = JuggPathManager(repo)
+        val snapshotsDir = tempFolder.newFolder("failed-full-snapshots")
+        val cmd = "./gradlew :app:assembleDebug"
+        seedBaseline(repo, "apk-clean", compileCommand = cmd)
+
+        val fileChangesHandler = FileChangesHandler(repo, pathManager.juggRootDir, logger)
+        val historyManager = DeployHistoryManager(pathManager, fileChangesHandler, logger)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
+        val juggServer = mock(JuggServer::class.java)
+        val stateManager = mock(IDeployStateManager::class.java)
+        val targetManager = mock(IDeployTargetManager::class.java)
+        val depChangeManager = IDependencyChangeManager.create(logger)
+        val taskRunner = TaskRunnerManager(
+            logger, stateManager, juggServer,
+            object : IHostTaskExecutor {
+                override val isOnEdt = false
+                override fun submit(title: String, cancelText: String, showIndicator: Boolean, action: Runnable) = action.run()
+            },
+            pathManager, "standalone", "test", scope,
+        )
+        val deployFileManager = DeployFileManager(pathManager, taskRunner, logger).also { deployFileManagers += it }
+        val fakeAndroidHome = tempFolder.newFolder("fake-android-sdk-failed-recover").also { sdk ->
+            val androidJar = File(sdk, "platforms/android-34/android.jar").apply { parentFile.mkdirs() }
+            ZipOutputStream(FileOutputStream(androidJar)).use { zip ->
+                zip.putNextEntry(ZipEntry("META-INF/MANIFEST.MF"))
+                zip.write("Manifest-Version: 1.0\n".toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            File(sdk, "build-tools/34.0.0/aapt2").apply { parentFile.mkdirs(); writeText("") }
+        }
+        val envSource = object : ICompileEnvironmentSource {
+            override fun getAndroidHome(logger: com.intellij.openapi.diagnostic.Logger): File = fakeAndroidHome
+            override fun buildCompileEnv(logger: com.intellij.openapi.diagnostic.Logger): List<String> = emptyList()
+        }
+        val compileContextManager = CompileContextManager(
+            pathManager,
+            GradleProjectModelSource(pathManager, logger),
+            deployFileManager,
+            historyManager,
+            com.sickworm.intellij.jugg.compiler.custom.CustomCompilerManager(repo, pathManager.customCompilerDir, juggServer, logger),
+            envSource,
+            com.sickworm.intellij.jugg.compiler.ICompileContext.Scene.IDE,
+            logger,
+        )
+        val localFetchManager = GradleProjectInfoLocalFetchManager(
+            pathManager, compileContextManager, taskRunner, depChangeManager, historyManager, envSource, logger,
+        )
+        val gitDetector = GitFileChangesDetector(historyManager, deployFileManager, taskRunner, logger)
+        val runningStatus = JuggRunningTaskStatusManager()
+
+        val bridge = object : ICompileCacheHostBridge {
+            override val pathManager = pathManager
+            override val deployHistoryManager: IDeployHistoryManager = historyManager
+            override val deployFileManager: DeployFileManager = deployFileManager
+            override fun isCompiling() = false
+            override fun <T : Any> tryWithProjectWriteLocked(command: String, claimRuntimeOwner: Boolean, action: () -> T): T? =
+                action()
+            override fun reloadAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean {
+                historyManager.invalidateCache()
+                val recover = historyManager.tryGetContextRecoverInfoFromDb(isOnInit = true) ?: return false
+                compileContextManager.setCompileContext(recover.compileContextInfo, reloadProjectModel = true)
+                deployFileManager.init(recover.compileContextInfo.apkInfos, recover.deployedFiles, null)
+                fileChangesHandler.init(compileContextManager.compileContext)
+                gitDetector.init(repo, compileContextManager.compileContext.modules)
+                return true
+            }
+            override fun clearRuntimeStateAfterCacheRollback() {
+                deployFileManager.init(emptyList(), emptyList(), null)
+            }
+        }
+        val store = CompileCacheSnapshotStore(bridge, logger, snapshotsDir)
+        assertTrue(bridge.reloadAfterCacheImport(emptySet()))
+        assertTrue(store.saveSnapshot(null).isSuccess)
+
+        // Simulate a failed Gradle full build leaving last_full_compile_failed_flag behind.
+        File(pathManager.compileContextDbDir, "last_full_compile_failed_flag").writeText("failed")
+        assertTrue(historyManager.isLastFullCompileFailed)
+        `when`(stateManager.updateDeployState()).thenAnswer {
+            if (historyManager.isLastFullCompileFailed) {
+                com.sickworm.intellij.jugg.deploy.JuggDeployState(
+                    com.sickworm.intellij.jugg.deploy.JuggDeployState.State.READY_FULL_COMPILE,
+                    "Last Gradle full compile failed",
+                    com.sickworm.intellij.jugg.deploy.run.IdeDeployState.ok,
+                )
+            } else {
+                com.sickworm.intellij.jugg.deploy.JuggDeployState.READY
+            }
+        }
+
+        val compilerHelper = JuggCompilerHelper(
+            pathManager, juggServer, targetManager, stateManager, deployFileManager, historyManager,
+            runningStatus, compileContextManager, fileChangesHandler, depChangeManager,
+            localFetchManager, envSource, gitDetector, taskRunner, logger,
+        )
+        compilerHelper.cacheSnapshotStore = store
+        compilerHelper.juggCompiler = mock(com.sickworm.intellij.jugg.compiler.JuggCompiler::class.java)
+
+        val result = compilerHelper.compile(createTestCompileOptions(repo, pathManager, cmd), CompileUiHandler.DEFAULT)
+        assertTrue("Expected auto-recovery to clear failed full-build state and skip Gradle: $result", result.isSuccess)
+        assertFalse("Must not fall back to Gradle after snapshot auto-recovery", result.isGradleCompile)
+        assertFalse("last_full_compile_failed_flag must be cleared", historyManager.isLastFullCompileFailed)
+    }
+
+    private inner class TestHostBridge(
+        projectDir: File,
+        private val compileTarget: Pair<BuildTarget, String>? = null,
+    ) : ICompileCacheHostBridge {
         override val pathManager = JuggPathManager(projectDir)
+        override fun currentCompileTarget(): Pair<BuildTarget, String>? = compileTarget
         private val fileChangesHandler = FileChangesHandler(projectDir, pathManager.juggRootDir, logger)
         override val deployHistoryManager: IDeployHistoryManager = DeployHistoryManager(pathManager, fileChangesHandler, logger)
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }

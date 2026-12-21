@@ -1,7 +1,7 @@
 ---
 name: jugg-android-dev-loop
-version: 1.0.64
-date: 2026-12-18
+version: 1.0.65
+date: 2026-12-21
 description: >-
   Use when editing source files (Java/Kotlin/XML/layout/AndroidManifest/Gradle)
   in an Android project, building/deploying/verifying an Android app, or
@@ -116,7 +116,7 @@ python3 {SKILL_DIR}/scripts/jugg.py compile
 python3 {SKILL_DIR}/scripts/jugg.py deploy [--always-restart-app false]
 python3 {SKILL_DIR}/scripts/jugg.py gradle-build
 python3 {SKILL_DIR}/scripts/jugg.py clean-reinstall
-python3 {SKILL_DIR}/scripts/jugg.py cache [copy --from <dir>|save [--name <label>]|restore [--name <label>]|list [--all]|drop <id>]
+python3 {SKILL_DIR}/scripts/jugg.py cache [copy --from <dir>|save [--name <label>]|restore [--name <label>|--id <id>]|list [--all]|drop <id>]
 ```
 
 ```

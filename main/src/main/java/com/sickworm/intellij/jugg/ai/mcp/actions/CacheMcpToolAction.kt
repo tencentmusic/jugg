@@ -38,7 +38,7 @@ class CacheMcpToolAction : McpToolAction {
                 ),
                 "id" to McpJsonSchemaProperty(
                     type = "string",
-                    description = "Immutable snapshot ID reported by list (required and allowed only for action=drop).",
+                    description = "Immutable snapshot ID reported by list (required for action=drop; optional for action=restore and mutually exclusive with name).",
                 ),
                 "all" to McpJsonSchemaProperty(
                     type = "boolean",
@@ -68,7 +68,8 @@ class CacheMcpToolAction : McpToolAction {
 
         val allowedKeys = when (action) {
             "copy" -> setOf("projectDir", "action", "sourceProjectDir")
-            "save", "restore" -> setOf("projectDir", "action", "name")
+            "save" -> setOf("projectDir", "action", "name")
+            "restore" -> setOf("projectDir", "action", "name", "id")
             "list" -> setOf("projectDir", "action", "all")
             "drop" -> setOf("projectDir", "action", "id")
             else -> return invalidParams("Unknown cache action: $action.")
@@ -94,7 +95,7 @@ class CacheMcpToolAction : McpToolAction {
                 listAll = false
                 snapshotId = null
             }
-            "save", "restore" -> {
+            "save" -> {
                 if (arguments.containsKey("name")) {
                     val rawName = arguments["name"] as? String
                     if (rawName.isNullOrBlank()) {
@@ -107,6 +108,31 @@ class CacheMcpToolAction : McpToolAction {
                 normalizedSourceDir = null
                 listAll = false
                 snapshotId = null
+            }
+            "restore" -> {
+                if (arguments.containsKey("name") && arguments.containsKey("id")) {
+                    return invalidParams("Specify either name or id for cache restore, not both.")
+                }
+                if (arguments.containsKey("name")) {
+                    val rawName = arguments["name"] as? String
+                    if (rawName.isNullOrBlank()) {
+                        return invalidParams("name must be a non-empty string when specified.")
+                    }
+                    snapshotName = rawName
+                    snapshotId = null
+                } else if (arguments.containsKey("id")) {
+                    val rawId = arguments["id"] as? String
+                    if (rawId.isNullOrBlank()) {
+                        return invalidParams("id must be a non-empty string when specified.")
+                    }
+                    snapshotName = null
+                    snapshotId = rawId
+                } else {
+                    snapshotName = null
+                    snapshotId = null
+                }
+                normalizedSourceDir = null
+                listAll = false
             }
             "list" -> {
                 if (arguments.containsKey("all") && arguments["all"] !is Boolean) {
@@ -140,7 +166,7 @@ class CacheMcpToolAction : McpToolAction {
             when (action) {
                 "copy" -> manager.copyFrom(normalizedSourceDir!!)
                 "save" -> manager.saveSnapshot(snapshotName)
-                "restore" -> manager.restoreSnapshot(snapshotName)
+                "restore" -> manager.restoreSnapshot(name = snapshotName, id = snapshotId)
                 "list" -> manager.listSnapshots(listAll)
                 "drop" -> manager.dropSnapshot(snapshotId!!)
                 else -> return invalidParams("Unknown cache action: $action.")

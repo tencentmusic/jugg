@@ -246,16 +246,22 @@ class GitManager (
     }
 
     private fun isSameRepoProject(other: GitManager, localAlternates: Set<File>): Boolean {
+        val localUrl = normalizeRemoteUrl(readOriginConfigValue("url"))
+        val otherUrl = normalizeRemoteUrl(other.readOriginConfigValue("url"))
+        if (!localUrl.isNullOrBlank() && !otherUrl.isNullOrBlank() && localUrl != otherUrl) {
+            return false
+        }
+
         val otherObjects = canonicalOrNormalized(File(other.targetGitDir, "objects"))
         if (otherObjects in localAlternates) return true
 
+        if (!localUrl.isNullOrBlank() && !otherUrl.isNullOrBlank()) {
+            return true
+        }
+
         val localProjectName = readOriginConfigValue("projectname")
         val otherProjectName = other.readOriginConfigValue("projectname")
-        if (!localProjectName.isNullOrBlank() && localProjectName == otherProjectName) return true
-
-        val localUrl = normalizeRemoteUrl(readOriginConfigValue("url"))
-        val otherUrl = normalizeRemoteUrl(other.readOriginConfigValue("url"))
-        return !localUrl.isNullOrBlank() && localUrl == otherUrl
+        return !localProjectName.isNullOrBlank() && localProjectName == otherProjectName
     }
 
     private fun readOriginConfigValue(key: String): String? {

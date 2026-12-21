@@ -417,7 +417,7 @@ class JuggCompilerHelper(
         var attemptedAutoRecovery = false
 
         fun tryAutoRecover(reason: String): Boolean {
-            if (attemptedAutoRecovery || isLastGradleCompileFailed) {
+            if (attemptedAutoRecovery) {
                 return false
             }
             attemptedAutoRecovery = true
@@ -533,6 +533,9 @@ class JuggCompilerHelper(
             return it
         }
         if (isLastGradleCompileFailed) {
+            if (tryAutoRecover("Last Gradle full compile failed")) {
+                return finishAfterEmbeddedCheck()
+            }
             val deployState = deployStateManager.updateDeployState()
             logger.info("Deploy state ${deployStateManager.deployState} not ready for incremental compile. Return.")
             return CompileTaskResult.incrementalFailed(true, deployState.msg)
@@ -1047,6 +1050,14 @@ class JuggCompilerHelper(
         return classpathBackupHelper.fetch(projectInfo)
     }
 
+    fun beginRemoteBuildSession() {
+        gradleCompileClientManager.beginRemoteBuildSession()
+    }
+
+    fun endRemoteBuildSession() {
+        gradleCompileClientManager.endRemoteBuildSession()
+    }
+
     override fun close() {
         juggCompiler = null
         gradleCompileClientManager.close()
@@ -1062,6 +1073,20 @@ private class GradleCompileClientManager(
     private var isCacheRemoteClient: Boolean? = null
     private var cacheClient: IGradleCompileClient? = null
     private var localClientEnvSignature: String? = null
+    @Volatile
+    private var isRemoteBuildSessionActive: Boolean = false
+
+    fun beginRemoteBuildSession() {
+        isRemoteBuildSessionActive = true
+        if (isCacheRemoteClient == true) {
+            cacheClient?.beginRemoteBuildSession()
+        }
+    }
+
+    fun endRemoteBuildSession() {
+        isRemoteBuildSessionActive = false
+        cacheClient?.endRemoteBuildSession()
+    }
 
     fun getClient(isRemote: Boolean, localClasspathStorageDir: File): IGradleCompileClient {
         val cacheClient = cacheClient
@@ -1095,11 +1120,16 @@ private class GradleCompileClientManager(
             this.cacheClient = newClient
             this.isCacheRemoteClient = isRemote
             this.localClientEnvSignature = currentLocalEnvSignature
+            if (isRemote && isRemoteBuildSessionActive) {
+                newClient.beginRemoteBuildSession()
+            }
             newClient
         }
     }
 
     override fun close() {
+        isRemoteBuildSessionActive = false
+        cacheClient?.endRemoteBuildSession()
         cacheClient?.dispose()
         cacheClient = null
     }

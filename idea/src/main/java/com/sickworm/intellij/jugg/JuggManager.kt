@@ -250,9 +250,11 @@ class JuggManager @TestOnly constructor(
 
         override fun currentCompileTarget(): Pair<BuildTarget, String>? {
             val config = runManager.selectedConfiguration?.configuration as? JuggRunConfiguration ?: return null
-            val cmd = config.state?.compileCommand?.trim().orEmpty()
+            val options = config.state ?: return null
+            val cmd = options.compileCommand?.trim().orEmpty()
             if (cmd.isEmpty()) return null
-            return BuildTarget.APP to cmd
+            val buildTarget = if (options.enableAndroidTest) BuildTarget.ANDROID_TEST else BuildTarget.APP
+            return buildTarget to cmd
         }
     }
     private val cacheSnapshotStore = CompileCacheSnapshotStore(
@@ -1265,10 +1267,24 @@ class JuggManager @TestOnly constructor(
             val startCompileTime = System.currentTimeMillis()
             val initIncrementalCompileTask = task@{
                 // do it async
-                fun action() {
-                    initIncrementalCompileAfterFullBuild(startCompileTime, options)
+                var scheduled = false
+                try {
+                    fun action() {
+                        try {
+                            initIncrementalCompileAfterFullBuild(startCompileTime, options)
+                        } finally {
+                            if (options.isRemoteCompile) {
+                                juggCompilerHelper.endRemoteBuildSession()
+                            }
+                        }
+                    }
+                    runTaskSafe("Init incremental compile", ::action)
+                    scheduled = true
+                } finally {
+                    if (!scheduled && options.isRemoteCompile) {
+                        juggCompilerHelper.endRemoteBuildSession()
+                    }
                 }
-                runTaskSafe("Init incremental compile", ::action)
             }
             val task = JuggRunningTask(options, project, juggServer, deployTargetManager, dependencyChangeManager,
                 juggRunningTaskStatusManager, deployHistoryManager, juggCompilerHelper, juggDeployerHelper, initIncrementalCompileTask,

@@ -183,11 +183,11 @@ Schema: `id, stage(compile|deploy|runtime|observe), signature{includes,regex}, d
   confidence_hint: 0.98
   auto_apply: false
 
-- id: cache_detached_head_or_not_found
+- id: cache_snapshot_not_found
   stage: compile
-  signature: {includes: ["detachedHeadRequiresName", "snapshotNotFound"]}
-  diagnosis: detached HEAD requires explicit --name for save/restore, or requested snapshot/ID does not exist
-  fix_strategy: inspect_jugg_cache_list_or_pass_explicit_name
+  signature: {includes: ["snapshotNotFound"]}
+  diagnosis: no matching compilation cache snapshot exists for the current branch/detached HEAD, requested --name, or --id within the current checkout and trusted sibling worktrees
+  fix_strategy: inspect_jugg_cache_list_and_pass_explicit_name_or_id_or_run_cache_copy
   fix_scope: low
   confidence_hint: 0.96
   auto_apply: false

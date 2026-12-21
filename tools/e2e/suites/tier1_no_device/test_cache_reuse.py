@@ -673,17 +673,26 @@ class TestCacheReuse(E2eTestCase):
             after_ids = {item["id"] for item in listed_after_quota.data.get("snapshots", [])}
             self.assertEqual(after_ids, {s2_id, s4_id})
 
-            # Detached HEAD requires explicit --name for both save and restore.
+            # Detached HEAD supports default save (keyed by HEAD commit) and default restore once a slot is free.
+            drop_s4 = wt_client.cache("drop", s4_id, timeout=60)
+            self.assert_cli_ok(drop_s4, "drop second protected snapshot to free a slot for detached save")
+
             _run_git(wt, "checkout", "-q", "--detach", "HEAD")
-            detached_save = wt_client.cache("save", timeout=60)
-            self.assertFalse(detached_save.ok)
-            self.assertEqual(detached_save.data.get("reason"), "detachedHeadRequiresName", detached_save.stdout)
+            detached_save = wt_client.cache("save", timeout=300)
+            self.assert_cli_ok(detached_save, "default save on detached HEAD")
+            detached_id = detached_save.data.get("snapshotId")
+            self.assertTrue(isinstance(detached_id, str) and detached_id.startswith("snap_"), detached_save.stdout)
 
-            detached_restore = wt_client.cache("restore", timeout=60)
-            self.assertFalse(detached_restore.ok)
-            self.assertEqual(detached_restore.data.get("reason"), "detachedHeadRequiresName", detached_restore.stdout)
+            # Wipe active cache and restore by default (matching detached HEAD) without --name.
+            iso_worker.stop(timeout=30)
+            shutil.rmtree(wt / "build/jugg/database/compile_context.db", ignore_errors=True)
+            shutil.rmtree(wt / "build/jugg/database/deploy_history.db", ignore_errors=True)
 
-            # Wipe active cache and restore the protected named snapshot explicitly while detached.
+            detached_restore = wt_client.cache("restore", timeout=300)
+            self.assert_cli_ok(detached_restore, "default restore on detached HEAD")
+            self.assertEqual(detached_restore.data.get("outcome"), "restored")
+
+            # Also verify explicit --name restore continues to work while detached.
             iso_worker.stop(timeout=30)
             shutil.rmtree(wt / "build/jugg/database/compile_context.db", ignore_errors=True)
             shutil.rmtree(wt / "build/jugg/database/deploy_history.db", ignore_errors=True)
@@ -724,7 +733,7 @@ class TestCacheReuse(E2eTestCase):
             self.assertFalse(offline_copy.ok, f"Expected sourceInvalid, got: {offline_copy.stdout}")
             self.assertEqual(offline_copy.data.get("reason"), "sourceInvalid", offline_copy.stdout)
 
-            # --- Boundary B: Incomplete/partial build/jugg in target -> targetConflict, preserves existing files ---
+            # --- Boundary B: Unrecovered import journal -> targetConflict (preserves files); incomplete cache is replaceable ---
             wt_conflict = self._create_linked_worktree(wt_parent, "wt_conflict", "e2e/t106-conflict")
             created.append((wt_conflict, "e2e/t106-conflict"))
             history_dir_marker = wt_conflict / "build/jugg/database/project_infos.db/history_project_dir.txt"
@@ -748,23 +757,34 @@ class TestCacheReuse(E2eTestCase):
             marker_file = wt_conflict / "build/jugg/database/compile_context.db/partial_marker.txt"
             marker_file.parent.mkdir(parents=True, exist_ok=True)
             marker_file.write_text("keep-me-intact\n", encoding="utf-8")
+            tx_journal = wt_conflict / "build/jugg/.cache_import_tx.json"
+            tx_journal.write_text("{corrupt-unrecovered-journal", encoding="utf-8")
 
             client_conflict = JuggClient(iso_worker, project_dir=wt_conflict)
             conflict_copy = client_conflict.cache("copy", "--from", str(self.workspace.project_dir), timeout=120)
             self.assertFalse(conflict_copy.ok, f"Expected targetConflict, got: {conflict_copy.stdout}")
             self.assertEqual(conflict_copy.data.get("reason"), "targetConflict", conflict_copy.stdout)
+            self.assertTrue(tx_journal.is_file(), "targetConflict must preserve unrecovered import journal")
             self.assertTrue(partial_history.is_file(), "targetConflict must preserve partial deploy history")
             self.assertTrue(marker_file.is_file(), "targetConflict must not delete existing target state")
             self.assertEqual(marker_file.read_text(encoding="utf-8"), "keep-me-intact\n")
+            tx_journal.unlink()
+
+            # Once no unrecovered journal exists, incomplete derived cache is atomically replaceable via cache copy.
+            replace_incomplete_copy = client_conflict.cache("copy", "--from", str(self.workspace.project_dir), timeout=300)
+            self.assert_cli_ok(replace_incomplete_copy, "cache copy replaces incomplete target cache")
+            self.assertEqual(replace_incomplete_copy.data.get("outcome"), "copied", replace_incomplete_copy.stdout)
+            self.assertFalse(marker_file.exists(), "cache copy must replace previous partial compile_context.db")
+            self.assertTrue((wt_conflict / "build/jugg/database/compile_context.db/complete_flag").is_file())
 
             # --- Boundary B2: Failed Gradle full-build marker is transactionally replaceable via cache copy ---
+            iso_worker.stop(timeout=30)
             failed_flag = wt_conflict / "build/jugg/database/compile_context.db/last_full_compile_failed_flag"
             failed_flag.write_text("failed\n", encoding="utf-8")
             replace_failed_copy = client_conflict.cache("copy", "--from", str(self.workspace.project_dir), timeout=300)
             self.assert_cli_ok(replace_failed_copy, "cache copy replaces failed full-build marker")
             self.assertEqual(replace_failed_copy.data.get("outcome"), "copied", replace_failed_copy.stdout)
             self.assertFalse(failed_flag.exists(), "cache copy must clear last_full_compile_failed_flag")
-            self.assertFalse(marker_file.exists(), "cache copy must replace previous partial compile_context.db")
             self.assertTrue((wt_conflict / "build/jugg/database/compile_context.db/complete_flag").is_file())
             status_after_replace = client_conflict.status(refresh_changes=False, timeout=120)
             self.assert_cli_ok(status_after_replace, "status after replacing failed full-build marker")

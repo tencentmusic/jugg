@@ -338,6 +338,56 @@ class StandaloneProjectInitializerTest {
         assertEquals(com.sickworm.intellij.jugg.compiler.BuildTarget.APP, wtStore.loadCurrent()?.buildTarget)
     }
 
+    @Test
+    fun `unbuilt auto-default upgrades from sibling when available, unless marked user-owned`() {
+        val mainRepo = initGitRepo("standalone-upgrade-main")
+        val wtDir = addWorktree(mainRepo, "standalone-upgrade-wt", "feat/upgrade-auto")
+        val wtPath = JuggPathManager(wtDir)
+        val wtStore = CliRunConfigurationStore(wtPath)
+
+        // Seed gradle_project_infos.json in wtDir while mainRepo has no run config yet -> creates auto-default.
+        val fixture = writeFlavoredProjectInfoFixture(wtDir, "freeDebug")
+        wtPath.gradleProjectInfoFile.parentFile.mkdirs()
+        fixture.copyTo(wtPath.gradleProjectInfoFile, overwrite = true)
+        val initial = StandaloneProjectInitializer(
+            wtPath,
+            StandaloneCompileEnvironmentSource(wtDir),
+            logger,
+        ).initialize()
+        assertTrue(initial.isSuccess)
+        val autoDefault = wtStore.loadCurrent()!!
+        assertEquals("gradle-project-info", autoDefault.generatedBy)
+        assertTrue(
+            com.sickworm.intellij.jugg.project.runtime.WorktreeRunConfigurationMigrator(wtPath, wtStore, logger)
+                .readInitState()?.autoDefaultOnly == true,
+        )
+
+        // Now mainRepo acquires a configured ANDROID_TEST run config -> next initialize upgrades the unbuilt auto-default.
+        val mainStore = CliRunConfigurationStore(JuggPathManager(mainRepo))
+        val mainConfig = com.sickworm.intellij.jugg.project.runtime.CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "main androidTest",
+            generatedBy = "idea",
+            generatedAt = 200L,
+            moduleName = "app",
+            variant = "freeDebug",
+            buildTarget = com.sickworm.intellij.jugg.compiler.BuildTarget.ANDROID_TEST,
+            compileCommand = "./gradlew :app:assembleFreeDebug",
+            outputApkName = "app/build/outputs/apk/free/debug/*.apk",
+        )
+        mainStore.save(mainConfig)
+        mainStore.select(mainConfig.id)
+
+        val upgraded = StandaloneProjectInitializer(
+            wtPath,
+            StandaloneCompileEnvironmentSource(wtDir),
+            logger,
+        ).initialize()
+        assertTrue(upgraded.isSuccess)
+        assertEquals(mainConfig.id, wtStore.loadCurrent()?.id)
+        assertEquals(com.sickworm.intellij.jugg.compiler.BuildTarget.ANDROID_TEST, wtStore.loadCurrent()?.buildTarget)
+    }
+
     private fun initGitRepo(name: String): File {
         val dir = temporaryFolder.newFolder(name)
         runGit(dir, "init")

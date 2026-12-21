@@ -8,6 +8,7 @@ import com.sickworm.intellij.jugg.compiler.CacheProgressReporter
 import com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo
 import com.sickworm.intellij.jugg.git.GitManager
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
+import com.sickworm.intellij.jugg.project.info.ProjectInfoRelocator.isSameOrChild
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel
@@ -48,6 +49,13 @@ class CompileCacheSnapshotStore(
         private val VALID_STAGING_ID = Regex("""^save_[0-9a-f]{12}$""")
         private val VALID_PATH_SEGMENT = Regex("""^[A-Za-z0-9._-]+$""")
         private val RESERVED_ROOT_ENTRIES = setOf(".staging", "in_use", "index.json")
+        private val COPY_SNAPSHOT_FALLBACK_REASONS = setOf("sourceBusy", "sourceInvalid", "sourceMissing", "incompatible")
+        private val TARGET_SIDE_COPY_FAILURE_REASONS = setOf(
+            "targetBusy",
+            "targetConflict",
+            "insufficientDiskSpace",
+            "invalidTarget",
+        )
         private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
 
         /**
@@ -105,6 +113,7 @@ class CompileCacheSnapshotStore(
     private val inUseLocksDir: File get() = File(snapshotsRootDir, "in_use")
 
     override fun copyFrom(sourceProjectDir: String): CacheOperationResult {
+        val startMs = System.currentTimeMillis()
         val trimmed = sourceProjectDir.trim()
         if (trimmed.isEmpty()) {
             return CacheOperationResult(
@@ -114,7 +123,17 @@ class CompileCacheSnapshotStore(
                 message = "sourceProjectDir is required.",
             )
         }
-        return copier.copyProjectCache(File(trimmed), host)
+        val sourceDir = File(trimmed)
+        val liveResult = copier.copyProjectCache(sourceDir, host)
+        if (liveResult.isSuccess || liveResult.reason !in COPY_SNAPSHOT_FALLBACK_REASONS) {
+            return liveResult
+        }
+        val snapshotFallback = tryCopyFromSourceSnapshot(
+            sourceDir = sourceDir,
+            fallbackReason = liveResult.reason!!,
+            startMs = startMs,
+        )
+        return snapshotFallback ?: liveResult
     }
 
     override fun saveSnapshot(name: String?): CacheOperationResult {
@@ -191,15 +210,23 @@ class CompileCacheSnapshotStore(
         val maxTotalBytes = JuggSettings.maxCacheSnapshotSizeGiB.coerceAtLeast(1).toLong() * BYTES_PER_GIB
         val pendingBytes = index.pendingCleanup.sumOf { rel -> index.pendingCleanupSizes[rel] ?: 0L }
 
+        val existingInSlotInUse = existingInSlot != null && isSnapshotInUseLocked(existingInSlot.id)
+        val inUseReplacedBytes = if (existingInSlotInUse) existingInSlot!!.logicalSizeBytes else 0L
+
         val otherSnapshots = index.snapshots.filterNot { it.id == existingInSlot?.id }
         val otherProjectSnapshots = otherSnapshots.filter { it.projectKey == projectKey }
         val currentProjectCount = index.snapshots.count { it.projectKey == projectKey }
         val currentGlobalBytes = index.snapshots.sumOf { it.logicalSizeBytes } + pendingBytes
         val baseProjectCount = otherProjectSnapshots.size + 1
-        val baseGlobalBytes = otherSnapshots.sumOf { it.logicalSizeBytes } + pendingBytes + inspection.estimatedBytes
+        val baseGlobalBytes = otherSnapshots.sumOf { it.logicalSizeBytes } +
+            pendingBytes + inUseReplacedBytes + inspection.estimatedBytes
 
         val evictCandidates = otherProjectSnapshots
-            .filter { !it.isProtected && it.id != protectedFromEvictionSnapshotId }
+            .filter {
+                !it.isProtected &&
+                    it.id != protectedFromEvictionSnapshotId &&
+                    !isSnapshotInUseLocked(it.id)
+            }
             .sortedWith(compareBy<SnapshotIndexEntry>({ it.lastUsedAt }, { it.savedAt }, { it.id }))
 
         val toEvict = mutableListOf<SnapshotIndexEntry>()
@@ -291,16 +318,6 @@ class CompileCacheSnapshotStore(
                 message = "Current project is not inside a valid Git repository; cannot save cache snapshot.",
             )
         }
-        val currentBranch = gitManager.getCurrentBranchName()
-        if (normalizedName == null && currentBranch == null) {
-            return CacheOperationResult(
-                isSuccess = false,
-                outcome = "failed",
-                reason = "detachedHeadRequiresName",
-                message = "HEAD is detached; pass --name <name> to save a named snapshot.",
-                data = mapOf("reason" to "detachedHeadRequiresName"),
-            )
-        }
 
         ensureSnapshotsRootPermissions()
 
@@ -353,15 +370,7 @@ class CompileCacheSnapshotStore(
             }
             val manifest = requireNotNull(exportResult.manifest)
             val effectiveBranch = manifest.branchName
-            if (normalizedName == null && effectiveBranch == null) {
-                return CacheOperationResult(
-                    isSuccess = false,
-                    outcome = "failed",
-                    reason = "detachedHeadRequiresName",
-                    message = "HEAD became detached during save; pass --name <name> to save a named snapshot.",
-                    data = mapOf("reason" to "detachedHeadRequiresName"),
-                )
-            }
+            val slotBranchKey = effectiveBranch ?: "detached/${manifest.headCommit}"
 
             val projectKey = computeProjectKey(canonicalProject, File(manifest.gitCommonDir))
             val isNamed = normalizedName != null
@@ -369,7 +378,7 @@ class CompileCacheSnapshotStore(
                 computeNamedSlotKey(normalizedName!!)
             } else {
                 computeDefaultSlotKey(
-                    branchName = effectiveBranch!!,
+                    branchName = slotBranchKey,
                     moduleName = manifest.appModuleName,
                     buildVariant = manifest.buildVariant,
                     buildTarget = manifest.buildTarget,
@@ -394,7 +403,8 @@ class CompileCacheSnapshotStore(
                         compileCommand = manifest.compileCommand,
                     )
                     val dedupCandidate = if (existingInSlot != null &&
-                        existingInSlot.contentFingerprint == manifest.contentFingerprint
+                        existingInSlot.contentFingerprint == manifest.contentFingerprint &&
+                        existingInSlot.headCommit == manifest.headCommit
                     ) {
                         val safeDir = resolveSafeSnapshotDir(existingInSlot.relativeDir)
                         val lease = if (safeDir != null) tryAcquireSnapshotUseLeaseLocked(existingInSlot.id) else null
@@ -468,7 +478,8 @@ class CompileCacheSnapshotStore(
                     if (verifiedDedupEntry != null &&
                         existingInSlot != null &&
                         isSameSnapshotIdentity(existingInSlot, verifiedDedupEntry) &&
-                        existingInSlot.contentFingerprint == manifest.contentFingerprint
+                        existingInSlot.contentFingerprint == manifest.contentFingerprint &&
+                        existingInSlot.headCommit == manifest.headCommit
                     ) {
                         val updatedEntry = existingInSlot.copy(
                             lastUsedAt = now,
@@ -485,16 +496,16 @@ class CompileCacheSnapshotStore(
                         )
                     }
 
-                    if (existingInSlot != null && isSnapshotInUseLocked(existingInSlot.id)) {
-                        return@withGlobalResourceLock PublishDecision.Busy(
-                            "Existing snapshot ${existingInSlot.id} in this slot is currently in use.",
-                        )
-                    }
+                    // MVCC replacement: if an existing snapshot in this slot is still being read by another
+                    // worktree, publish the new immutable generation and defer deletion via pendingCleanup.
+                    val existingInSlotInUse = existingInSlot != null && isSnapshotInUseLocked(existingInSlot.id)
+                    val inUseReplacedBytes = if (existingInSlotInUse) existingInSlot!!.logicalSizeBytes else 0L
 
                     val otherSnapshots = index.snapshots.filterNot { it.id == existingInSlot?.id }
                     val otherProjectSnapshots = otherSnapshots.filter { it.projectKey == projectKey }
                     val baseProjectCount = otherProjectSnapshots.size + 1
-                    val baseGlobalBytes = otherSnapshots.sumOf { it.logicalSizeBytes } + pendingBytes + manifest.logicalSizeBytes
+                    val baseGlobalBytes = otherSnapshots.sumOf { it.logicalSizeBytes } +
+                        pendingBytes + inUseReplacedBytes + manifest.logicalSizeBytes
 
                     val evictCandidates = otherProjectSnapshots
                         .filter {
@@ -596,13 +607,17 @@ class CompileCacheSnapshotStore(
                     removedEntries.forEach { reclaimUnusedLockFileLocked(it.id) }
                     pruneOrphanedLockFilesLocked(nextSnapshots.map { it.id }.toSet())
 
+                    val immediateCleanupDirs = removedEntries
+                        .filterNot { isSnapshotInUseLocked(it.id) }
+                        .map { it.relativeDir }
+
                     PublishDecision.Published(
                         entry = newEntry,
                         replacedSnapshotId = existingInSlot?.id,
                         evictedSnapshotIds = toEvict.map { it.id },
-                        cleanupRelativeDirs = removedEntries.map { it.relativeDir },
+                        cleanupRelativeDirs = immediateCleanupDirs,
                         remainingSlots = (maxPerProject - nextSnapshots.count { it.projectKey == projectKey }).coerceAtLeast(0),
-                        remainingBytes = (maxTotalBytes - nextSnapshots.sumOf { it.logicalSizeBytes } - pendingBytes).coerceAtLeast(0L),
+                        remainingBytes = (maxTotalBytes - nextSnapshots.sumOf { it.logicalSizeBytes } - pendingBytes - inUseReplacedBytes).coerceAtLeast(0L),
                         maxPerProject = maxPerProject,
                         maxTotalBytes = maxTotalBytes,
                     )
@@ -729,8 +744,16 @@ class CompileCacheSnapshotStore(
         }
     }
 
-    override fun restoreSnapshot(name: String?): CacheOperationResult {
+    override fun restoreSnapshot(name: String?, id: String?): CacheOperationResult {
         val startMs = System.currentTimeMillis()
+        if (name != null && id != null) {
+            return CacheOperationResult(
+                isSuccess = false,
+                outcome = "failed",
+                reason = "INVALID_PARAMS",
+                message = "Specify either --name or --id for cache restore, not both.",
+            )
+        }
         val normalizedName = normalizeSnapshotName(name)
         if (name != null && normalizedName == null) {
             return CacheOperationResult(
@@ -738,6 +761,15 @@ class CompileCacheSnapshotStore(
                 outcome = "failed",
                 reason = "INVALID_PARAMS",
                 message = "Invalid snapshot name.",
+            )
+        }
+        val trimmedId = id?.trim()
+        if (id != null && (trimmedId.isNullOrEmpty() || !VALID_SNAPSHOT_ID.matches(trimmedId))) {
+            return CacheOperationResult(
+                isSuccess = false,
+                outcome = "failed",
+                reason = "INVALID_PARAMS",
+                message = "Invalid snapshot id '$id'.",
             )
         }
         val canonicalProject = canonicalProjectDir()
@@ -753,42 +785,45 @@ class CompileCacheSnapshotStore(
         val currentBranch = gitManager.getCurrentBranchName()
         val initialHead = gitManager.getLastCommitHash()
         val initialSettingsRev = CompileCacheCopier.readCurrentSettingsRevisions()
-        if (normalizedName == null && currentBranch == null) {
-            return CacheOperationResult(
-                isSuccess = false,
-                outcome = "failed",
-                reason = "detachedHeadRequiresName",
-                message = "HEAD is detached; pass --name <name> to select a named snapshot.",
-                data = mapOf("reason" to "detachedHeadRequiresName"),
-            )
-        }
 
-        val projectKey = computeProjectKey(canonicalProject, gitManager.commonGitDir)
-        val currentTarget = if (normalizedName == null) host.currentCompileTarget() else null
+        val ownProjectKey = computeProjectKey(canonicalProject, gitManager.commonGitDir)
+        val readableProjectKeys = resolveReadableProjectKeys(canonicalProject, gitManager)
+        val currentTarget = if (normalizedName == null && trimmedId == null) host.currentCompileTarget() else null
 
         // Select index entry and acquire its active lease inside the same global short lock used by drop/save.
         val leaseDecision = try {
             withGlobalResourceLock("Acquire cache snapshot lease for restore") {
                 val index = readIndexStrict()
-                val candidate = if (normalizedName != null) {
-                    val slotKey = computeNamedSlotKey(normalizedName)
-                    index.snapshots.firstOrNull { it.projectKey == projectKey && it.slotKey == slotKey }
-                } else {
-                    val branchDefaults = index.snapshots
-                        .filter { it.projectKey == projectKey && !it.isProtected && it.branchName == currentBranch }
-                    val preferredByCommand = if (currentTarget != null) {
-                        branchDefaults.filter {
-                            it.buildTarget == currentTarget.first.name && it.compileCommand == currentTarget.second
-                        }
-                    } else {
-                        emptyList()
+                val candidate = when {
+                    trimmedId != null -> index.snapshots.firstOrNull {
+                        it.id == trimmedId && it.projectKey in readableProjectKeys
                     }
-                    (if (preferredByCommand.isNotEmpty()) preferredByCommand else branchDefaults)
-                        .sortedWith(
-                            compareByDescending<SnapshotIndexEntry> { it.headCommit == initialHead }
+                    normalizedName != null -> {
+                        val slotKey = computeNamedSlotKey(normalizedName)
+                        index.snapshots
+                            .filter { it.projectKey in readableProjectKeys && it.slotKey == slotKey }
+                            .sortedWith(
+                                compareByDescending<SnapshotIndexEntry> { it.projectKey == ownProjectKey }
+                                    .thenByDescending { it.savedAt },
+                            )
+                            .firstOrNull()
+                    }
+                    else -> {
+                        val pool = index.snapshots.filter { entry ->
+                            entry.projectKey in readableProjectKeys &&
+                                !entry.isProtected &&
+                                (currentTarget == null ||
+                                    (entry.buildTarget == currentTarget.first.name && entry.compileCommand == currentTarget.second)) &&
+                                ((initialHead != null && entry.headCommit == initialHead) ||
+                                    (currentBranch != null && entry.branchName == currentBranch))
+                        }
+                        pool.sortedWith(
+                            compareByDescending<SnapshotIndexEntry> { initialHead != null && it.headCommit == initialHead }
+                                .thenByDescending { it.projectKey == ownProjectKey }
+                                .thenByDescending { currentBranch != null && it.branchName == currentBranch }
                                 .thenByDescending { it.savedAt },
-                        )
-                        .firstOrNull()
+                        ).firstOrNull()
+                    }
                 } ?: return@withGlobalResourceLock LeaseAcquisition.NotFound
 
                 val safeDir = resolveSafeSnapshotDir(candidate.relativeDir)
@@ -807,12 +842,18 @@ class CompileCacheSnapshotStore(
 
         val acquired = when (leaseDecision) {
             is LeaseAcquisition.NotFound -> {
-                val desc = normalizedName?.let { "named '$it'" } ?: "for branch '$currentBranch'"
+                val desc = when {
+                    trimmedId != null -> "with id '$trimmedId'"
+                    normalizedName != null -> "named '$normalizedName'"
+                    currentBranch != null -> "for branch '$currentBranch'"
+                    initialHead != null -> "for detached HEAD ${initialHead.take(8)}"
+                    else -> "for current checkout"
+                }
                 return CacheOperationResult(
                     isSuccess = false,
                     outcome = "failed",
                     reason = "snapshotNotFound",
-                    message = "No saved compilation cache snapshot found $desc in this project.",
+                    message = "No saved compilation cache snapshot found $desc.",
                     data = mapOf("reason" to "snapshotNotFound", "costMs" to (System.currentTimeMillis() - startMs)),
                 )
             }
@@ -1080,25 +1121,28 @@ class CompileCacheSnapshotStore(
             val canonicalProject = canonicalProjectDir()
             val gitManager = GitManager.createGitManagerAndTrySearchParent(canonicalProject) as? GitManager
             if (gitManager == null || !gitManager.hasInitGit) return null
-            val currentBranch = gitManager.getCurrentBranchName() ?: return null // Never guess on detached HEAD.
+            val currentBranch = gitManager.getCurrentBranchName()
             val currentHead = gitManager.getLastCommitHash() ?: return null
             val currentSettingsRev = CompileCacheCopier.readCurrentSettingsRevisions()
-            val projectKey = computeProjectKey(canonicalProject, gitManager.commonGitDir)
+            val ownProjectKey = computeProjectKey(canonicalProject, gitManager.commonGitDir)
+            val readableProjectKeys = resolveReadableProjectKeys(canonicalProject, gitManager)
 
             val index = readIndexStrict()
             index.snapshots
                 .asSequence()
                 .filter { entry ->
-                    entry.projectKey == projectKey &&
-                        entry.branchName == currentBranch &&
+                    entry.projectKey in readableProjectKeys &&
                         entry.buildTarget == buildTarget.name &&
                         entry.compileCommand == compileCommand &&
                         entry.projectInfoModelVersion == CompileCacheCopier.CURRENT_PROJECT_INFO_MODEL_VERSION &&
                         CompileCacheCopier.isSettingsRevisionCompatible(entry.settingsRevisions, currentSettingsRev) &&
-                        resolveSafeSnapshotDir(entry.relativeDir) != null
+                        resolveSafeSnapshotDir(entry.relativeDir) != null &&
+                        (entry.headCommit == currentHead || (currentBranch != null && entry.branchName == currentBranch))
                 }
                 .sortedWith(
                     compareByDescending<SnapshotIndexEntry> { it.headCommit == currentHead }
+                        .thenByDescending { it.projectKey == ownProjectKey }
+                        .thenByDescending { currentBranch != null && it.branchName == currentBranch }
                         .thenByDescending { it.savedAt },
                 )
                 .firstOrNull()
@@ -1196,6 +1240,25 @@ class CompileCacheSnapshotStore(
                 )
             }
 
+            // Capture target checkout's own HEAD, branch, and settings before import to detect concurrent changes.
+            val targetProject = canonicalProjectDir()
+            val initialGit = GitManager.createGitManagerAndTrySearchParent(targetProject) as? GitManager
+            val initialTargetHead = initialGit?.getLastCommitHash()
+            val initialTargetBranch = initialGit?.getCurrentBranchName()
+            val initialTargetSettings = CompileCacheCopier.readCurrentSettingsRevisions()
+            val stillMatchesCheckout = initialTargetHead != null &&
+                (acquired.entry.headCommit == initialTargetHead ||
+                    (initialTargetBranch != null && acquired.entry.branchName == initialTargetBranch)) &&
+                CompileCacheCopier.isSettingsRevisionCompatible(acquired.entry.settingsRevisions, initialTargetSettings)
+            if (!stillMatchesCheckout) {
+                return AutoRecoveryResult(
+                    isRecovered = false,
+                    snapshotId = candidate.id,
+                    costMs = System.currentTimeMillis() - startMs,
+                    failureReason = "Git HEAD, branch, or global settings changed before auto-recovery started.",
+                )
+            }
+
             // Do not catch exceptions here: rollback failures from importBundleIntoTarget must propagate to the caller.
             val importResult = copier.importBundleIntoTarget(
                 bundleDir = acquired.bundleDir,
@@ -1204,8 +1267,17 @@ class CompileCacheSnapshotStore(
                 alreadyHoldsTargetLock = true,
                 requireTargetEmpty = false,
                 verifyBeforeCommit = {
-                    val git = GitManager.createGitManagerAndTrySearchParent(canonicalProjectDir()) as? GitManager
-                    if (git?.getCurrentBranchName() != candidate.branchName) "Branch changed during recovery." else null
+                    val git = GitManager.createGitManagerAndTrySearchParent(targetProject) as? GitManager
+                    val nowHead = git?.getLastCommitHash()
+                    val nowBranch = git?.getCurrentBranchName()
+                    val nowSettings = CompileCacheCopier.readCurrentSettingsRevisions()
+                    when {
+                        nowHead != initialTargetHead || nowBranch != initialTargetBranch ->
+                            "Git HEAD or branch changed concurrently during recovery."
+                        nowSettings != initialTargetSettings ->
+                            "Global Jugg settings changed concurrently during recovery."
+                        else -> null
+                    }
                 },
                 postReloadValidator = postReloadValidator,
                 progress = progress,
@@ -1398,8 +1470,10 @@ class CompileCacheSnapshotStore(
 
     private fun deletePendingRelativeDirs(relativeDirs: List<String>) {
         if (relativeDirs.isEmpty()) return
+        val eligible = filterDeletablePendingRelativeDirs(relativeDirs)
+        if (eligible.isEmpty()) return
         val deleted = mutableSetOf<String>()
-        for (rel in relativeDirs) {
+        for (rel in eligible) {
             if (deleteSafeSnapshotDir(rel)) {
                 deleted += rel
             }
@@ -1426,6 +1500,178 @@ class CompileCacheSnapshotStore(
         }.onFailure { e ->
             logger.debug("Failed to prune pending cleanup list", e)
         }
+    }
+
+    private fun filterDeletablePendingRelativeDirs(relativeDirs: List<String>): List<String> {
+        return runCatching {
+            withGlobalResourceLock("Check pending snapshot deletion leases") {
+                val index = readIndexStrict()
+                val liveDirs = index.snapshots.mapTo(HashSet()) { it.relativeDir }
+                relativeDirs.filter { rel ->
+                    if (rel in liveDirs) return@filter false
+                    val snapshotId = File(rel).name
+                    if (VALID_SNAPSHOT_ID.matches(snapshotId) && isSnapshotInUseLocked(snapshotId)) {
+                        return@filter false
+                    }
+                    true
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun resolveReadableProjectKeys(canonicalProject: File, gitManager: GitManager): LinkedHashSet<String> {
+        val keys = LinkedHashSet<String>()
+        keys += computeProjectKey(canonicalProject, gitManager.commonGitDir)
+        val gitRootPath = runCatching { gitManager.rootDir.canonicalFile.toPath() }
+            .getOrElse { gitManager.rootDir.absoluteFile.normalize().toPath() }
+        val projectPath = canonicalProject.toPath()
+        val relativeProjectPath = if (projectPath.startsWith(gitRootPath)) {
+            gitRootPath.relativize(projectPath).toString().replace('\\', '/')
+        } else {
+            ""
+        }
+        for (sibling in gitManager.listSiblingWorktrees()) {
+            val siblingProjectDir = if (relativeProjectPath.isEmpty()) {
+                sibling.rootDir
+            } else {
+                File(sibling.rootDir, relativeProjectPath)
+            }
+            if (!siblingProjectDir.isDirectory) continue
+            val canonicalSibling = runCatching { siblingProjectDir.canonicalFile }
+                .getOrElse { siblingProjectDir.absoluteFile.normalize() }
+            val siblingGit = GitManager.createGitManagerAndTrySearchParent(canonicalSibling) as? GitManager
+            if (siblingGit?.hasInitGit == true) {
+                keys += computeProjectKey(canonicalSibling, siblingGit.commonGitDir)
+            }
+        }
+        return keys
+    }
+
+    private fun tryCopyFromSourceSnapshot(
+        sourceDir: File,
+        fallbackReason: String,
+        startMs: Long,
+    ): CacheOperationResult? {
+        if (!Files.exists(indexFile.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
+        val canonicalSource = runCatching { sourceDir.canonicalFile }
+            .getOrElse { sourceDir.absoluteFile.normalize() }
+        if (!CompileCacheCopier.isGradleProjectDir(canonicalSource)) return null
+        val sourceGit = GitManager.createGitManagerAndTrySearchParent(canonicalSource) as? GitManager
+        if (sourceGit == null || !sourceGit.hasInitGit) return null
+        val sourceProjectKey = computeProjectKey(canonicalSource, sourceGit.commonGitDir)
+
+        val targetProject = canonicalProjectDir()
+        if (!CompileCacheCopier.isGradleProjectDir(targetProject)) return null
+        val sourcePathManager = JuggPathManager(canonicalSource)
+        if (canonicalSource == targetProject ||
+            canonicalSource.isSameOrChild(targetProject) ||
+            targetProject.isSameOrChild(canonicalSource) ||
+            sourcePathManager.juggRootDir.isSameOrChild(host.pathManager.juggRootDir) ||
+            host.pathManager.juggRootDir.isSameOrChild(sourcePathManager.juggRootDir)
+        ) {
+            return null
+        }
+        val targetGit = GitManager.createGitManagerAndTrySearchParent(targetProject) as? GitManager
+        val targetHead = targetGit?.getLastCommitHash()
+        val targetBranch = targetGit?.getCurrentBranchName()
+        val currentTarget = host.currentCompileTarget()
+        val currentSettingsRev = CompileCacheCopier.readCurrentSettingsRevisions()
+
+        val candidates = try {
+            val index = readIndexStrict()
+            index.snapshots
+                .filter { entry ->
+                    entry.projectKey == sourceProjectKey &&
+                        entry.projectInfoModelVersion == CompileCacheCopier.CURRENT_PROJECT_INFO_MODEL_VERSION &&
+                        CompileCacheCopier.isSettingsRevisionCompatible(entry.settingsRevisions, currentSettingsRev) &&
+                        resolveSafeSnapshotDir(entry.relativeDir) != null &&
+                        (currentTarget == null ||
+                            (entry.buildTarget == currentTarget.first.name && entry.compileCommand == currentTarget.second))
+                }
+                .sortedWith(
+                    compareByDescending<SnapshotIndexEntry> { targetHead != null && it.headCommit == targetHead }
+                        .thenByDescending { targetBranch != null && it.branchName == targetBranch }
+                        .thenByDescending { it.savedAt },
+                )
+        } catch (e: Exception) {
+            logger.debug("Skipping source snapshot fallback due to unreadable snapshot index: ${e.message}")
+            return null
+        }
+
+        for (candidate in candidates) {
+            val leaseDecision = try {
+                withGlobalResourceLock("Acquire source snapshot lease for cache copy fallback") {
+                    val index = readIndexStrict()
+                    val matched = index.snapshots.firstOrNull { isSameSnapshotIdentity(it, candidate) }
+                        ?: return@withGlobalResourceLock LeaseAcquisition.NotFound
+                    val safeDir = resolveSafeSnapshotDir(matched.relativeDir)
+                        ?: return@withGlobalResourceLock LeaseAcquisition.Invalid(matched.id, "Unsafe snapshot path.")
+                    val useLease = tryAcquireSnapshotUseLeaseLocked(matched.id)
+                        ?: return@withGlobalResourceLock LeaseAcquisition.Busy(matched.id)
+                    LeaseAcquisition.Acquired(matched, safeDir, useLease)
+                }
+            } catch (_: Exception) {
+                continue
+            }
+            val acquired = leaseDecision as? LeaseAcquisition.Acquired ?: continue
+            acquired.lease.use {
+                val manifest = runCatching { copier.readBundleManifest(acquired.bundleDir) }.getOrNull()
+                    ?: return@use
+                if (manifest.contentFingerprint != acquired.entry.contentFingerprint) return@use
+                val importResult = copier.importBundleIntoTarget(
+                    bundleDir = acquired.bundleDir,
+                    manifest = manifest,
+                    targetHost = host,
+                    alreadyHoldsTargetLock = false,
+                    requireTargetEmpty = true,
+                    verifyBeforeCommit = null,
+                    postReloadValidator = null,
+                )
+                if (!importResult.isSuccess) {
+                    if (importResult.reason in TARGET_SIDE_COPY_FAILURE_REASONS) {
+                        return importResult.toOperationResult(
+                            mapOf(
+                                "sourceProjectDir" to canonicalSource.path,
+                                "sourceSnapshotId" to acquired.entry.id,
+                                "costMs" to (System.currentTimeMillis() - startMs),
+                            ),
+                        )
+                    }
+                    logger.debug("Source snapshot ${acquired.entry.id} fallback did not succeed: ${importResult.message}")
+                    return@use
+                }
+                touchLastUsedAt(acquired.entry.id)
+                val costMs = System.currentTimeMillis() - startMs
+                val outcome = importResult.outcome
+                val msg = if (outcome == "targetReady") {
+                    "Target project already has a usable compilation cache baseline."
+                } else {
+                    "Copied compilation cache from source snapshot ${acquired.entry.id} " +
+                        "(active source cache unavailable: $fallbackReason; base commit ${manifest.fullBuildCommit.take(8)}, " +
+                        "${manifest.fileCount} files, ${formatBytes(manifest.logicalSizeBytes)}, ${costMs}ms)."
+                }
+                return CacheOperationResult(
+                    isSuccess = true,
+                    outcome = outcome,
+                    message = msg,
+                    data = mapOf(
+                        "outcome" to outcome,
+                        "sourceProjectDir" to canonicalSource.path,
+                        "targetProjectDir" to targetProject.path,
+                        "sourceSnapshotId" to acquired.entry.id,
+                        "fallbackReason" to fallbackReason,
+                        "baseCommit" to manifest.fullBuildCommit,
+                        "headCommit" to manifest.headCommit,
+                        "fileCount" to manifest.fileCount,
+                        "sizeBytes" to manifest.logicalSizeBytes,
+                        "signingCredentialsStripped" to importResult.signingCredentialsStripped,
+                        "forcedRecompileCount" to manifest.forcedRecompilePaths.size,
+                        "costMs" to costMs,
+                    ),
+                )
+            }
+        }
+        return null
     }
 
     private fun deleteSafeSnapshotDir(relativeDir: String): Boolean {

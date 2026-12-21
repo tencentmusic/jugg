@@ -21,7 +21,7 @@ def _usage_error(message: str = "") -> None:
     print(
         "Usage: jugg cache copy --from <source-project-dir>\n"
         "       jugg cache save [--name <name>]\n"
-        "       jugg cache restore [--name <name>]\n"
+        "       jugg cache restore [--name <name> | --id <id>]\n"
         "       jugg cache list [--all]\n"
         "       jugg cache drop <id>",
         file=sys.stderr,
@@ -36,6 +36,16 @@ def _split_opt(arg: str) -> tuple[str, str | None]:
     return arg, None
 
 
+_KNOWN_OPTION_FLAGS = frozenset({
+    "--from",
+    "--source-project-dir",
+    "--sourceProjectDir",
+    "--name",
+    "--id",
+    "--all",
+})
+
+
 def _take_value(args: list[str], index: int, inline_val: str | None, flag: str) -> tuple[str, int]:
     if inline_val is not None:
         if not inline_val.strip():
@@ -45,6 +55,9 @@ def _take_value(args: list[str], index: int, inline_val: str | None, flag: str) 
         _usage_error(f"{flag} requires a value")
     val = args[index + 1]
     if not val.strip():
+        _usage_error(f"{flag} requires a value")
+    next_flag, _ = _split_opt(val)
+    if next_flag in _KNOWN_OPTION_FLAGS:
         _usage_error(f"{flag} requires a value")
     return val, index + 2
 
@@ -75,7 +88,7 @@ def build_params(args: list[str]) -> dict:
         params["sourceProjectDir"] = os.path.abspath(os.path.expanduser(source_dir))
         return params
 
-    if action in ("save", "restore"):
+    if action == "save":
         name = ""
         i = 0
         while i < len(rest):
@@ -85,9 +98,33 @@ def build_params(args: list[str]) -> dict:
                     _usage_error("--name may only be specified once")
                 name, i = _take_value(rest, i, inline_val, flag)
             else:
-                _usage_error(f"unexpected argument for 'cache {action}': {rest[i]}")
+                _usage_error(f"unexpected argument for 'cache save': {rest[i]}")
         if name:
             params["name"] = name
+        return params
+
+    if action == "restore":
+        name = ""
+        snap_id = ""
+        i = 0
+        while i < len(rest):
+            flag, inline_val = _split_opt(rest[i])
+            if flag == "--name":
+                if name:
+                    _usage_error("--name may only be specified once")
+                name, i = _take_value(rest, i, inline_val, flag)
+            elif flag == "--id":
+                if snap_id:
+                    _usage_error("--id may only be specified once")
+                snap_id, i = _take_value(rest, i, inline_val, flag)
+            else:
+                _usage_error(f"unexpected argument for 'cache restore': {rest[i]}")
+        if name and snap_id:
+            _usage_error("specify either --name or --id for 'cache restore', not both")
+        if name:
+            params["name"] = name
+        if snap_id:
+            params["id"] = snap_id
         return params
 
     if action == "list":

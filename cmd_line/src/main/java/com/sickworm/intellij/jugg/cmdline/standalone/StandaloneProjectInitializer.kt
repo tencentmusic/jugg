@@ -13,8 +13,10 @@ import com.sickworm.intellij.jugg.project.info.ProjectModelLoadReason
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationGenerator
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.RunConfigurationInitStatus
 import com.sickworm.intellij.jugg.project.runtime.WorktreeRunConfigurationMigrator
 import com.sickworm.intellij.jugg.project.runtime.withRemoteTemplate
+import java.io.File
 
 /** Creates the first standalone profile and bootstraps Gradle project information when absent. */
 class StandaloneProjectInitializer(
@@ -26,12 +28,38 @@ class StandaloneProjectInitializer(
     private val migrator = WorktreeRunConfigurationMigrator(pathManager, store, logger)
 
     internal fun initialize(): StandaloneProjectInitializationResult {
-        store.loadCurrent()?.let { return it.toResult("Standalone project is already initialized.") }
-        val existingConfigs = store.loadAll()
+        val current = store.loadCurrent()?.takeIf { it.compileCommand.isNotBlank() }
+        if (current != null) {
+            val upgraded = migrator.migrateIfEligible(ideaAdopted = false)
+            if (upgraded.migrated) {
+                return StandaloneProjectInitializationResult(
+                    isSuccess = true,
+                    message = upgraded.summaryMessage ?: "Migrated run configurations from worktree.",
+                    migrationSummary = upgraded.summaryMessage,
+                )
+            }
+            return current.toResult("Standalone project is already initialized.")
+        }
+        val existingConfigs = store.loadAll().filter { it.compileCommand.isNotBlank() }
         if (existingConfigs.isNotEmpty()) {
+            val upgraded = migrator.migrateIfEligible(ideaAdopted = false)
+            if (upgraded.migrated) {
+                return StandaloneProjectInitializationResult(
+                    isSuccess = true,
+                    message = upgraded.summaryMessage ?: "Migrated run configurations from worktree.",
+                    migrationSummary = upgraded.summaryMessage,
+                )
+            }
             val repaired = existingConfigs.first()
             store.select(repaired.id)
-            migrator.markInitialized(ideaAdopted = false)
+            val existingState = migrator.readInitState()
+            val isUnbuiltAutoDefault = existingConfigs.all { it.generatedBy == "gradle-project-info" } &&
+                !File(pathManager.compileContextDbDir, "complete_flag").isFile &&
+                (existingState == null ||
+                    (existingState.autoDefaultOnly &&
+                        !existingState.ideaAdopted &&
+                        existingState.status != RunConfigurationInitStatus.MIGRATED))
+            migrator.markInitialized(ideaAdopted = false, autoDefaultOnly = isUnbuiltAutoDefault)
             return repaired.toResult("Standalone project is already initialized.")
         }
         val migration = migrator.migrateIfEligible(ideaAdopted = false)
@@ -59,7 +87,7 @@ class StandaloneProjectInitializer(
                 .withRemoteTemplate(JuggSettings.defaultCompileSettings)
             store.save(configuration)
             store.select(configuration.id)
-            migrator.markInitialized(ideaAdopted = false)
+            migrator.markInitialized(ideaAdopted = false, autoDefaultOnly = true)
             configuration.toResult("Standalone project initialized successfully.")
         }.getOrElse {
             StandaloneProjectInitializationResult(false, it.message ?: "Standalone project initialization failed.")

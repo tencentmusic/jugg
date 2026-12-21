@@ -92,6 +92,38 @@ class RemoteGradleCompileClient(
     private var isForwardingTerminalOutput = true
     private var allowInteractiveAuth = true
     private var windowsRsyncRuntime: WindowsRsyncRuntime? = null
+    private val remoteBuildSessionMonitor = Any()
+    @Volatile
+    private var isRemoteBuildSessionActive = false
+    private var retainedRemoteLockLease: RemoteBuildTargetLock.Lease? = null
+
+    override fun beginRemoteBuildSession() {
+        synchronized(remoteBuildSessionMonitor) {
+            isRemoteBuildSessionActive = true
+        }
+    }
+
+    override fun endRemoteBuildSession() {
+        val leaseToClose = synchronized(remoteBuildSessionMonitor) {
+            isRemoteBuildSessionActive = false
+            retainedRemoteLockLease.also { retainedRemoteLockLease = null }
+        }
+        leaseToClose?.close()
+    }
+
+    private fun releaseRetainedRemoteLockLease() {
+        val leaseToClose = synchronized(remoteBuildSessionMonitor) {
+            retainedRemoteLockLease.also { retainedRemoteLockLease = null }
+        }
+        leaseToClose?.close()
+    }
+
+    private fun hasMatchingRetainedRemoteLock(options: JuggGradleCompileOptions): Boolean {
+        val expectedSpecs = RemoteBuildTargetLock.resolveLockSpecs(options)
+        return synchronized(remoteBuildSessionMonitor) {
+            retainedRemoteLockLease?.signature == expectedSpecs
+        }
+    }
 
     override fun login(juggGradleCompileOptions: JuggGradleCompileOptions) {
         isTerminalOutputLoggingEnabled = true
@@ -621,6 +653,46 @@ class RemoteGradleCompileClient(
 
     override fun compileAndFetchResult(isOnlyFetchResult: Boolean): GradleCompileResult {
         val gradleCompileSettings = checkLoginOnStart()
+        releaseRetainedRemoteLockLease()
+        val lease = RemoteBuildTargetLock.acquire(
+            options = gradleCompileSettings,
+            isCanceled = { isCanceled },
+            logger = logger,
+            onWaiting = {
+                val lockTarget = if (gradleCompileSettings.syncMode.isRsyncSimple) {
+                    gradleCompileSettings.remoteProjectPath
+                } else {
+                    gradleCompileSettings.remoteSyncRootPath
+                }
+                printToStream("Waiting for another build using remote directory $lockTarget...")
+            },
+        ) ?: return GradleCompileResult.failed(
+            isCanceled = true,
+            failedReason = "Canceled while waiting for remote build directory lock",
+        )
+        var retainLease = false
+        return try {
+            val result = compileAndFetchResultLocked(gradleCompileSettings, isOnlyFetchResult)
+            if (result.isSuccess && !isCanceled) {
+                synchronized(remoteBuildSessionMonitor) {
+                    if (isRemoteBuildSessionActive) {
+                        retainedRemoteLockLease = lease
+                        retainLease = true
+                    }
+                }
+            }
+            result
+        } finally {
+            if (!retainLease) {
+                lease.close()
+            }
+        }
+    }
+
+    private fun compileAndFetchResultLocked(
+        gradleCompileSettings: JuggGradleCompileOptions,
+        isOnlyFetchResult: Boolean,
+    ): GradleCompileResult {
 
         if (gradleCompileSettings.syncMode.isRsync) {
             RsyncCompatibleHelper.init(logger)
@@ -918,6 +990,22 @@ class RemoteGradleCompileClient(
 
     override fun fetchClasspathResult(buildDirs: List<ModuleBuildPathInfo>): File? {
         val gradleCompileSettings = checkLoginOnStart()
+        if (hasMatchingRetainedRemoteLock(gradleCompileSettings)) {
+            return fetchClasspathResultLocked(gradleCompileSettings, buildDirs)
+        }
+        return RemoteBuildTargetLock.withLock(
+            options = gradleCompileSettings,
+            isCanceled = { isCanceled },
+            logger = logger,
+        ) {
+            fetchClasspathResultLocked(gradleCompileSettings, buildDirs)
+        }
+    }
+
+    private fun fetchClasspathResultLocked(
+        gradleCompileSettings: JuggGradleCompileOptions,
+        buildDirs: List<ModuleBuildPathInfo>,
+    ): File? {
 
         if (gradleCompileSettings.syncMode.isRsync) {
             RsyncCompatibleHelper.init(logger)
@@ -949,6 +1037,22 @@ class RemoteGradleCompileClient(
 
     override fun fetchLibraryChanges(incDeployTimes: Int): DependencyDiffResultSet? {
         val gradleCompileSettings = checkLoginOnStart()
+        if (hasMatchingRetainedRemoteLock(gradleCompileSettings)) {
+            return fetchLibraryChangesLocked(gradleCompileSettings, incDeployTimes)
+        }
+        return RemoteBuildTargetLock.withLock(
+            options = gradleCompileSettings,
+            isCanceled = { isCanceled },
+            logger = logger,
+        ) {
+            fetchLibraryChangesLocked(gradleCompileSettings, incDeployTimes)
+        }
+    }
+
+    private fun fetchLibraryChangesLocked(
+        gradleCompileSettings: JuggGradleCompileOptions,
+        incDeployTimes: Int,
+    ): DependencyDiffResultSet? {
 
         // 1. sync source
         val syncFileResult = syncSourceFile(gradleCompileSettings)
@@ -1339,6 +1443,7 @@ class RemoteGradleCompileClient(
     }
 
     override fun dispose() {
+        releaseRetainedRemoteLockLease()
         if (isTerminalOutputLoggingEnabled) {
             JSch.setLogger(null)
         }

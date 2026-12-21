@@ -182,16 +182,40 @@ class WorktreeRunConfigurationMigratorTest {
         assertFalse(migrator.migrateIfEligible(ideaAdopted = true).migrated)
         assertNull(wtCleanStore.loadCurrent())
 
-        // Corrupt local JSON file must not be treated as a fresh worktree.
+        // Corrupt local JSON file and corrupt init marker are preserved with warning without locking out migration.
         val wtCorrupt = addWorktree(mainRepo, "idempotent_wt_corrupt", "feat/corrupt")
         val wtCorruptPath = JuggPathManager(wtCorrupt)
         val wtCorruptStore = CliRunConfigurationStore(wtCorruptPath)
         wtCorruptPath.runConfigurationsDir.mkdirs()
-        File(wtCorruptPath.runConfigurationsDir, "corrupt.json").writeText("{not valid json")
+        val corruptConfigFile = File(wtCorruptPath.runConfigurationsDir, "corrupt.json").apply {
+            writeText("{not valid json")
+        }
+        wtCorruptPath.runConfigurationInitFile.apply {
+            parentFile.mkdirs()
+            writeText("{corrupt init marker")
+        }
 
-        assertFalse(WorktreeRunConfigurationMigrator(wtCorruptPath, wtCorruptStore, logger)
+        assertTrue(WorktreeRunConfigurationMigrator(wtCorruptPath, wtCorruptStore, logger)
             .migrateIfEligible(ideaAdopted = true).migrated)
-        assertTrue(wtCorruptStore.loadAll().isEmpty())
+        assertTrue("Corrupt config file must be preserved untouched", corruptConfigFile.isFile)
+        assertEquals(mainConfig.id, wtCorruptStore.loadCurrent()?.id)
+
+        // Unbuilt auto-generated gradle-project-info default is upgradeable from sibling.
+        val wtAutoDefault = addWorktree(mainRepo, "idempotent_wt_auto_default", "feat/auto-default")
+        val wtAutoPath = JuggPathManager(wtAutoDefault)
+        val wtAutoStore = CliRunConfigurationStore(wtAutoPath)
+        val autoDefault = sampleConfig(name = "app debug", buildTarget = BuildTarget.APP)
+            .copy(generatedBy = "gradle-project-info")
+        wtAutoStore.save(autoDefault)
+        wtAutoStore.select(autoDefault.id)
+        WorktreeRunConfigurationMigrator(wtAutoPath, wtAutoStore, logger)
+            .markInitialized(ideaAdopted = false, autoDefaultOnly = true)
+
+        val upgraded = WorktreeRunConfigurationMigrator(wtAutoPath, wtAutoStore, logger)
+            .migrateIfEligible(ideaAdopted = false)
+        assertTrue(upgraded.migrated)
+        assertEquals(mainConfig.id, wtAutoStore.loadCurrent()?.id)
+        assertNull("Replaced auto-default config should be removed", wtAutoStore.load(autoDefault.id))
     }
 
     @Test
@@ -306,6 +330,61 @@ class WorktreeRunConfigurationMigratorTest {
             CliRunConfigurationStore(JuggPathManager(mismatchedAndroid)),
             logger,
         ).migrateIfEligible(ideaAdopted = true).migrated)
+
+        // Same projectname with explicitly conflicting origin.url must be rejected even when alternates match.
+        val urlConflictWs = initRepoWorkspace(
+            name = "repo_url_conflict",
+            projectRelPath = "packages/android",
+            projectName = "jojo-android",
+            remoteUrl = "https://example.com/different-org/jojo-android",
+            referenceWorkspace = mainWs,
+            writeManifestReference = true,
+            writeAlternates = true,
+        )
+        val urlConflictAndroid = File(urlConflictWs, "packages/android")
+        assertFalse(GitManager(urlConflictAndroid).isRepoReferenceWorktree)
+    }
+
+    @Test
+    fun `empty init marker is ignored, corrupt same-id config file is preserved, and blank-command sibling is skipped`() {
+        val mainRepo = initGitRepo("migrator_corrupt_main")
+        val mainConfig = sampleConfig(name = "Main Config", buildTarget = BuildTarget.APP)
+        CliRunConfigurationStore(JuggPathManager(mainRepo)).apply {
+            save(mainConfig)
+            select(mainConfig.id)
+        }
+
+        // Another sibling with only blank compileCommand must be ignored as a migration candidate.
+        val blankSibling = addWorktree(mainRepo, "migrator_blank_sibling", "feat/blank-sib")
+        val blankConfig = sampleConfig(name = "Blank", buildTarget = BuildTarget.ANDROID_TEST, compileCommand = "   ")
+        CliRunConfigurationStore(JuggPathManager(blankSibling)).apply {
+            save(blankConfig)
+            select(blankConfig.id)
+        }
+        writeFullBuildInfo(
+            JuggPathManager(blankSibling),
+            FullBuildInfo(null, BuildTarget.ANDROID_TEST, createdAt = Long.MAX_VALUE / 2),
+        )
+
+        val targetWt = addWorktree(mainRepo, "migrator_corrupt_target", "feat/corrupt-target")
+        val targetPath = JuggPathManager(targetWt)
+        val targetStore = CliRunConfigurationStore(targetPath)
+        // Empty {} init marker must be treated as invalid/ignored rather than blocking migration.
+        targetPath.runConfigurationInitFile.parentFile.mkdirs()
+        targetPath.runConfigurationInitFile.writeText("{}", Charsets.UTF_8)
+        // Corrupt file sharing the exact same ID as mainConfig must NOT be overwritten.
+        targetPath.runConfigurationsDir.mkdirs()
+        val corruptSameIdFile = File(targetPath.runConfigurationsDir, "${mainConfig.id}.json")
+        corruptSameIdFile.writeText("{not-json", Charsets.UTF_8)
+
+        val result = WorktreeRunConfigurationMigrator(targetPath, targetStore, logger)
+            .migrateIfEligible(ideaAdopted = false)
+        assertTrue("Expected migration to ignore empty {} marker and skip blank sibling", result.migrated)
+        assertEquals(mainRepo.canonicalFile, result.sourceProjectDir?.canonicalFile)
+        assertEquals("{not-json", corruptSameIdFile.readText(Charsets.UTF_8))
+        val migratedCurrent = targetStore.loadCurrent()!!
+        assertEquals("Main Config", migratedCurrent.name)
+        assertTrue("Migrated config colliding with corrupt file must get a fresh ID", migratedCurrent.id != mainConfig.id)
     }
 
     @Test

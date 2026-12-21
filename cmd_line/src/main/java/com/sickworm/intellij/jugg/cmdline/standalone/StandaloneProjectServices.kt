@@ -221,7 +221,7 @@ internal class StandaloneProjectServices(
             val current = configurationStore.loadCurrent() ?: return null
             val cmd = current.compileCommand.trim()
             if (cmd.isEmpty()) return null
-            return com.sickworm.intellij.jugg.compiler.BuildTarget.APP to cmd
+            return current.buildTarget to cmd
         }
     }
     val cacheSnapshotStore = CompileCacheSnapshotStore(

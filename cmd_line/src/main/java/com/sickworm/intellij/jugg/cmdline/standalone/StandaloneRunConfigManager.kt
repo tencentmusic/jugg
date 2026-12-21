@@ -10,6 +10,7 @@ import com.sickworm.intellij.jugg.project.runtime.RunConfigDeleteResult
 import com.sickworm.intellij.jugg.project.runtime.RunConfigEditor
 import com.sickworm.intellij.jugg.project.runtime.RunConfigEntry
 import com.sickworm.intellij.jugg.project.runtime.RunConfigValidationException
+import com.sickworm.intellij.jugg.project.runtime.WorktreeRunConfigurationMigrator
 import java.util.UUID
 
 /**
@@ -21,6 +22,7 @@ internal class StandaloneRunConfigManager(
 ) : IRunConfigManager {
 
     private val store get() = services.configurationStore
+    private val migrator get() = WorktreeRunConfigurationMigrator(services.pathManager, store, services.logger)
 
     override fun list(): List<RunConfigEntry> {
         ensureInitializedForRead()
@@ -36,6 +38,7 @@ internal class StandaloneRunConfigManager(
         ensureInitializedForWrite()
         val entry = RunConfigEditor.resolveTarget(loadEntries(), target)
         store.select(entry.configuration.id)
+        migrator.markInitialized(ideaAdopted = false, autoDefaultOnly = false)
         return entry.copy(isCurrent = true)
     }
 
@@ -81,6 +84,7 @@ internal class StandaloneRunConfigManager(
         if (shouldSelect) {
             store.select(resolved.id)
         }
+        migrator.markInitialized(ideaAdopted = false, autoDefaultOnly = false)
         return RunConfigEntry(resolved, isCurrent = shouldSelect || store.loadCurrent()?.id == resolved.id)
     }
 
@@ -95,11 +99,15 @@ internal class StandaloneRunConfigManager(
         if (!changed) {
             return entry to false
         }
-        val updated = withResolvedIdentity(mutated.copy(generatedAt = System.currentTimeMillis()))
+        val ownedGeneratedBy = if (mutated.generatedBy == "gradle-project-info") "cli" else mutated.generatedBy
+        val updated = withResolvedIdentity(
+            mutated.copy(generatedBy = ownedGeneratedBy, generatedAt = System.currentTimeMillis()),
+        )
         store.save(updated)
         if (entry.isCurrent) {
             store.select(updated.id)
         }
+        migrator.markInitialized(ideaAdopted = false, autoDefaultOnly = false)
         return RunConfigEntry(updated, entry.isCurrent) to true
     }
 
@@ -120,6 +128,7 @@ internal class StandaloneRunConfigManager(
             store.select(next.id)
             next
         }
+        migrator.markInitialized(ideaAdopted = false, autoDefaultOnly = false)
         return RunConfigDeleteResult(
             deletedId = entry.configuration.id,
             deletedName = entry.configuration.name,

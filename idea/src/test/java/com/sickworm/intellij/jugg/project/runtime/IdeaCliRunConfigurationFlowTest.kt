@@ -1549,6 +1549,83 @@ class IdeaCliRunConfigurationFlowTest {
         assertTrue(WorktreeRunConfigurationMigrator(fixture.pathManager, fixture.store, mock()).readInitState()?.ideaAdopted == true)
     }
 
+    @Test
+    fun `partial adoption keeps ideaAdopted false and finishes remaining configs on reconcile without pruning`() {
+        val mainRepo = initGitRepo("partial_adopt_main")
+        val mainStore = CliRunConfigurationStore(JuggPathManager(mainRepo))
+        val cfg1 = CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "jugg:app debug",
+            generatedBy = "idea",
+            generatedAt = 100L,
+            moduleName = "app",
+            variant = "debug",
+            buildTarget = BuildTarget.APP,
+            compileCommand = "./gradlew :app:assembleDebug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+        )
+        val cfg2 = CliRunConfiguration(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "jugg:app androidTest",
+            generatedBy = "idea",
+            generatedAt = 101L,
+            moduleName = "app",
+            variant = "debug",
+            buildTarget = BuildTarget.ANDROID_TEST,
+            compileCommand = "./gradlew :app:assembleDebug",
+            outputApkName = "app/build/outputs/apk/debug/*.apk",
+        )
+        mainStore.save(cfg1)
+        mainStore.save(cfg2)
+        mainStore.select(cfg2.id)
+
+        val wtDir = addWorktree(mainRepo, "partial_adopt_wt", "feat/partial-adopt")
+        val fixture = fixtureAt(wtDir, includePaid = false)
+        val activeSettings = mutableListOf<RunnerAndConfigurationSettings>()
+        var selected: RunnerAndConfigurationSettings? = null
+        var failSecondCreate = true
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenAnswer { activeSettings.toList() }
+        whenever(fixture.runManager.selectedConfiguration).thenAnswer { selected }
+        org.mockito.kotlin.doAnswer { invocation ->
+            selected = invocation.getArgument(0)
+            Unit
+        }.whenever(fixture.runManager).selectedConfiguration = any()
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenAnswer { invocation ->
+            val name = invocation.getArgument<String>(0)
+            if (failSecondCreate && name == cfg2.name) {
+                // Simulate createConfiguration returning a non-Jugg configuration so materialization skips cfg2.
+                val nonJugg = mock<RunnerAndConfigurationSettings>()
+                whenever(nonJugg.name).thenReturn(name)
+                return@thenAnswer nonJugg
+            }
+            juggSettings(name, ideaOptions("", ""))
+        }
+        whenever(fixture.runManager.addConfiguration(any())).thenAnswer { invocation ->
+            activeSettings += invocation.getArgument<RunnerAndConfigurationSettings>(0)
+            Unit
+        }
+
+        // First call migrates both to store, but only materializes cfg1 -> must NOT mark ideaAdopted or prune cfg2.
+        fixture.manager.reconcileActiveBuildVariants(emptyList())
+        assertEquals(1, activeSettings.size)
+        assertEquals(2, fixture.store.loadAll().size)
+        assertFalse(
+            "Partial adoption must keep ideaAdopted false",
+            WorktreeRunConfigurationMigrator(fixture.pathManager, fixture.store, mock()).readInitState()?.ideaAdopted ?: true,
+        )
+
+        // Second call finishes adopting cfg2 and only then marks ideaAdopted = true.
+        failSecondCreate = false
+        fixture.manager.reconcileActiveBuildVariants(emptyList())
+        assertEquals(2, activeSettings.size)
+        assertEquals(2, fixture.store.loadAll().size)
+        assertTrue(
+            "Full adoption should mark ideaAdopted true",
+            WorktreeRunConfigurationMigrator(fixture.pathManager, fixture.store, mock()).readInitState()?.ideaAdopted == true,
+        )
+    }
+
     private fun initGitRepo(name: String): File {
         val dir = temporaryFolder.newFolder(name)
         runGit(dir, "init")
