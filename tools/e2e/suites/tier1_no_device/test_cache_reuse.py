@@ -702,7 +702,7 @@ class TestCacheReuse(E2eTestCase):
                 _run_git(self.workspace.project_dir, "branch", "-D", branch, check=False)
 
     def test_06_cache_rejection_and_no_side_effect_boundaries(self) -> None:
-        """T1-06: Reject offline uncertified source, targetConflict without deleting target files, and damaged snapshot."""
+        """T1-06: Reject offline uncertified source, targetConflict without deleting target files, replace failed full-build marker, and reject damaged snapshot."""
         wt_parent = Path(tempfile.mkdtemp(prefix="jugg_e2e_t106_"))
         created: List[Tuple[Path, str]] = []
         iso_worker = self.create_worker(name="t106_boundaries")
@@ -724,25 +724,51 @@ class TestCacheReuse(E2eTestCase):
             self.assertFalse(offline_copy.ok, f"Expected sourceInvalid, got: {offline_copy.stdout}")
             self.assertEqual(offline_copy.data.get("reason"), "sourceInvalid", offline_copy.stdout)
 
-            # --- Boundary B: Failed/partial build/jugg in target -> targetConflict, preserves existing files ---
+            # --- Boundary B: Incomplete/partial build/jugg in target -> targetConflict, preserves existing files ---
             wt_conflict = self._create_linked_worktree(wt_parent, "wt_conflict", "e2e/t106-conflict")
             created.append((wt_conflict, "e2e/t106-conflict"))
-            history_dir_marker = wt_conflict / "build/jugg/project_infos/history_project_dir.txt"
+            history_dir_marker = wt_conflict / "build/jugg/database/project_infos.db/history_project_dir.txt"
             history_dir_marker.parent.mkdir(parents=True, exist_ok=True)
             history_dir_marker.write_text(str(wt_conflict.resolve()), encoding="utf-8")
-            failed_flag = wt_conflict / "build/jugg/database/compile_context.db/last_full_compile_failed_flag"
-            failed_flag.parent.mkdir(parents=True, exist_ok=True)
-            failed_flag.write_text("failed\n", encoding="utf-8")
+            head_commit = _run_git(wt_conflict, "rev-parse", "HEAD").stdout.strip()
+            partial_history = wt_conflict / "build/jugg/database/deploy_history.db/deploy_history.json"
+            partial_history.parent.mkdir(parents=True, exist_ok=True)
+            partial_history.write_text(
+                json.dumps(
+                    {
+                        "fullCompileGitCommitHash": head_commit,
+                        "subModulesFullCompileGitCommitHash": {},
+                        "incDeployTimes": 0,
+                        "changedFiles": {},
+                        "version": 2,
+                    }
+                ),
+                encoding="utf-8",
+            )
             marker_file = wt_conflict / "build/jugg/database/compile_context.db/partial_marker.txt"
+            marker_file.parent.mkdir(parents=True, exist_ok=True)
             marker_file.write_text("keep-me-intact\n", encoding="utf-8")
 
             client_conflict = JuggClient(iso_worker, project_dir=wt_conflict)
             conflict_copy = client_conflict.cache("copy", "--from", str(self.workspace.project_dir), timeout=120)
             self.assertFalse(conflict_copy.ok, f"Expected targetConflict, got: {conflict_copy.stdout}")
             self.assertEqual(conflict_copy.data.get("reason"), "targetConflict", conflict_copy.stdout)
-            self.assertTrue(failed_flag.is_file(), "targetConflict must preserve failed full-build flag")
+            self.assertTrue(partial_history.is_file(), "targetConflict must preserve partial deploy history")
             self.assertTrue(marker_file.is_file(), "targetConflict must not delete existing target state")
             self.assertEqual(marker_file.read_text(encoding="utf-8"), "keep-me-intact\n")
+
+            # --- Boundary B2: Failed Gradle full-build marker is transactionally replaceable via cache copy ---
+            failed_flag = wt_conflict / "build/jugg/database/compile_context.db/last_full_compile_failed_flag"
+            failed_flag.write_text("failed\n", encoding="utf-8")
+            replace_failed_copy = client_conflict.cache("copy", "--from", str(self.workspace.project_dir), timeout=300)
+            self.assert_cli_ok(replace_failed_copy, "cache copy replaces failed full-build marker")
+            self.assertEqual(replace_failed_copy.data.get("outcome"), "copied", replace_failed_copy.stdout)
+            self.assertFalse(failed_flag.exists(), "cache copy must clear last_full_compile_failed_flag")
+            self.assertFalse(marker_file.exists(), "cache copy must replace previous partial compile_context.db")
+            self.assertTrue((wt_conflict / "build/jugg/database/compile_context.db/complete_flag").is_file())
+            status_after_replace = client_conflict.status(refresh_changes=False, timeout=120)
+            self.assert_cli_ok(status_after_replace, "status after replacing failed full-build marker")
+            self.assertIs(status_after_replace.data.get("hasBeenFullCompiled"), True)
 
             # --- Boundary C: Damaged snapshot fails restore cleanly without corrupting target ---
             wt_damaged = self._create_linked_worktree(wt_parent, "wt_damaged", "e2e/t106-damaged")
