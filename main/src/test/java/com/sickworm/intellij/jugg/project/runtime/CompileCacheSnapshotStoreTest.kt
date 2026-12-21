@@ -1272,22 +1272,19 @@ class CompileCacheSnapshotStoreTest {
         assertTrue("Expected target mismatch on live cache to fall back to ANDROID_TEST snapshot: $fallbackCopy", fallbackCopy.isSuccess)
         assertEquals(testSnapId, fallbackCopy.data["sourceSnapshotId"])
 
-        // 4. Target-side conflict during source snapshot fallback must NOT be swallowed as sourceBusy.
-        val wtConflict = File(tempFolder.root, "snap-guard-wt-conflict")
-        runGit(repoA, "worktree", "add", "--detach", wtConflict.absolutePath, headA)
-        val conflictStore = CompileCacheSnapshotStore(
-            TestHostBridge(wtConflict, compileTarget = BuildTarget.ANDROID_TEST to "./gradlew :app:assembleDebug"),
-            logger,
-            snapshotsDir,
-        )
-        val txMarker = JuggPathManager(wtConflict).cacheImportTransactionFile.apply {
-            parentFile.mkdirs()
-            writeText("{unrecovered}")
+        // 4. Target-side failure during source snapshot fallback must NOT be swallowed as sourceBusy/incompatible.
+        val wtBusy = File(tempFolder.root, "snap-guard-wt-busy")
+        runGit(repoA, "worktree", "add", "--detach", wtBusy.absolutePath, headA)
+        val busyLock = FileExecutionLockManager(JuggPathManager(wtBusy), RuntimeIdentity("standalone", "test"), logger)
+        val busyCopy = busyLock.withProjectLock("Hold target lock") {
+            CompileCacheSnapshotStore(
+                TestHostBridge(wtBusy, compileTarget = BuildTarget.ANDROID_TEST to "./gradlew :app:assembleDebug"),
+                logger,
+                snapshotsDir,
+            ).copyFrom(repoA.path)
         }
-        val conflictCopy = conflictStore.copyFrom(repoA.path)
-        assertFalse(conflictCopy.isSuccess)
-        assertEquals("targetConflict", conflictCopy.reason)
-        txMarker.delete()
+        assertFalse(busyCopy.isSuccess)
+        assertEquals("targetBusy", busyCopy.reason)
 
         // 5. Doc-only new commit keeps identical cache contentFingerprint, so saveSnapshot must still advance headCommit.
         val saveBeforeDoc = storeA.saveSnapshot(null)

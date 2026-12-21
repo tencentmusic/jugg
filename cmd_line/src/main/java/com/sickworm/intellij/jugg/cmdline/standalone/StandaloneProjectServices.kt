@@ -243,7 +243,6 @@ internal class StandaloneProjectServices(
             taskRunnerManager.runProjectWriteLocked("Initialize standalone runtime") {
                 ownerChange = taskRunnerManager.consumeRuntimeOwnerChange()
                 projectCustomConfigManager.refresh()
-                CompileCacheCopier.recoverInterruptedTransaction(pathManager, logger)
                 deployHistoryManager.checkProjectDirChanged()
                 deploymentService.preInit(logger)
                 JuggSettingsProjectEffects(pathManager, deployHistoryManager).apply()
@@ -457,11 +456,9 @@ internal class StandaloneProjectServices(
     }
 
     private fun recoverAfterOwnerChange(change: RuntimeOwnerChangeEvent?) {
-        val interrupted = pathManager.cacheImportTransactionFile.isFile
-        if (interrupted) CompileCacheCopier.recoverInterruptedTransaction(pathManager, logger)
-        if (interrupted || change != null) deployHistoryManager.invalidateCache()
+        if (change != null) deployHistoryManager.invalidateCache()
         val settingsChanged = JuggSettingsProjectEffects(pathManager, deployHistoryManager).apply()
-        if (!interrupted && change == null && !settingsChanged) return
+        if (change == null && !settingsChanged) return
         if (change != null) logger.debug("Recover standalone runtime after owner changed: ${change.previousOwner.runtimeType} -> " +
                 change.currentOwner.runtimeType)
         runningTaskStatusManager.isProjectSwitchedThisRun = true

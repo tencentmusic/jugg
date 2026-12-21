@@ -162,12 +162,14 @@ class CacheMcpToolAction : McpToolAction {
             errorCode = McpErrorCode.FEATURE_NOT_SUPPORTED,
         )
 
+        var migrationSummary: String? = null
         if (action == "copy") {
-            val initializationError = runtime.ensureProjectInitializedForCacheCopy()
-            if (initializationError != null) {
+            val initResult = runtime.ensureProjectInitializedForCacheCopy()
+            migrationSummary = initResult.migrationSummary?.takeIf { it.isNotBlank() }
+            if (initResult.errorMessage != null) {
                 return McpToolResult(
                     status = McpToolStatus.ERROR,
-                    message = "cache copy failed: $initializationError",
+                    message = "cache copy failed: ${initResult.errorMessage}",
                     data = mapOf("reason" to "projectInitializationFailed"),
                     errorCode = McpErrorCode.PROJECT_NOT_INITIALIZED,
                 )
@@ -185,23 +187,35 @@ class CacheMcpToolAction : McpToolAction {
             }
         } catch (e: Exception) {
             runtime.logger.warn("cache $action failed unexpectedly", e)
+            val errData = linkedMapOf<String, Any?>("reason" to "${action}Failed")
+            if (migrationSummary != null) {
+                errData["runConfigMigrationSummary"] = migrationSummary
+            }
             return McpToolResult(
                 status = McpToolStatus.ERROR,
                 message = "cache $action failed: ${e.message ?: e.javaClass.simpleName}",
-                data = mapOf("reason" to "${action}Failed"),
+                data = errData,
                 errorCode = McpErrorCode.INTERNAL_ERROR,
             )
         }
 
-        return mapResult(operationResult)
+        return mapResult(operationResult, migrationSummary)
     }
 
-    private fun mapResult(result: CacheOperationResult): McpToolResult {
+    private fun mapResult(result: CacheOperationResult, migrationSummary: String? = null): McpToolResult {
         if (result.isSuccess) {
+            val payload = if (migrationSummary != null) {
+                linkedMapOf<String, Any?>().apply {
+                    putAll(result.data)
+                    put("runConfigMigrationSummary", migrationSummary)
+                }
+            } else {
+                result.data
+            }
             return McpToolResult(
                 status = McpToolStatus.OK,
                 message = result.message,
-                data = result.data,
+                data = payload,
             )
         }
         val errorCode = when (result.reason) {
@@ -212,6 +226,9 @@ class CacheMcpToolAction : McpToolAction {
         payload.putAll(result.data)
         if (result.reason != null && !payload.containsKey("reason")) {
             payload["reason"] = result.reason
+        }
+        if (migrationSummary != null) {
+            payload["runConfigMigrationSummary"] = migrationSummary
         }
         return McpToolResult(
             status = McpToolStatus.ERROR,

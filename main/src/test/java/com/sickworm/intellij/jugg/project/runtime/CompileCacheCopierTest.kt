@@ -344,17 +344,6 @@ class CompileCacheCopierTest {
         JuggPathManager(repoB).databaseDir.deleteRecursively()
         JuggPathManager(repoB).localClasspathStoragePathManager.rootDir.deleteRecursively()
 
-        // Unrecovered import journal remains a real targetConflict without deleting it.
-        val txMarker = JuggPathManager(repoB).cacheImportTransactionFile.apply {
-            parentFile.mkdirs()
-            writeText("{unrecovered}")
-        }
-        val conflictRes = copier.copyProjectCache(repoA, FakeHostBridge(repoB))
-        assertFalse(conflictRes.isSuccess)
-        assertEquals("targetConflict", conflictRes.reason)
-        assertTrue("Must not delete unrecovered transaction journal on conflict", txMarker.isFile)
-        txMarker.delete()
-
         // 2b. Target with a previous failed Gradle full-build marker is replaceable via cache copy.
         val failedFlag = File(JuggPathManager(repoB).compileContextDbDir, "last_full_compile_failed_flag").apply {
             parentFile.mkdirs()
@@ -433,64 +422,6 @@ class CompileCacheCopierTest {
         assertFalse(symlinkRes.isSuccess)
         assertEquals("sourceInvalid", symlinkRes.reason)
         symlinkInBuild.delete()
-    }
-
-    @Test
-    fun `interrupted import transaction recovers original backup on startup`() {
-        val repo = initGitAndroidProject("repo-crash-recover")
-        val pathManager = JuggPathManager(repo)
-        val backupDir = File(pathManager.cacheImportTempDir, "import_123456789abc/backup").apply { mkdirs() }
-        val backupFlag = File(backupDir, "compile_context.db/complete_flag").apply {
-            parentFile.mkdirs()
-            writeText("original")
-        }
-        val partialNew = File(pathManager.compileContextDbDir, "partial.txt").apply {
-            parentFile.mkdirs()
-            writeText("corrupt")
-        }
-        val ideInfo = pathManager.ideProjectInfoFile.apply {
-            parentFile.mkdirs()
-            writeText("""{"ide":"keep"}""")
-        }
-        pathManager.cacheImportTransactionFile.writeText(
-            """{"phase":"COMMITTING","backupDir":"${backupDir.absolutePath.replace("\\", "\\\\")}","readyDir":null}"""
-        )
-
-        CompileCacheCopier.recoverInterruptedTransaction(pathManager, logger)
-
-        assertFalse(pathManager.cacheImportTransactionFile.exists())
-        assertFalse(partialNew.exists())
-        assertTrue(File(pathManager.compileContextDbDir, "complete_flag").isFile)
-        assertEquals("original", File(pathManager.compileContextDbDir, "complete_flag").readText())
-        assertEquals("""{"ide":"keep"}""", ideInfo.readText())
-        assertFalse(backupFlag.exists())
-    }
-
-    @Test
-    fun `interrupted backup preserves untouched directories and replay is idempotent`() {
-        val paths = JuggPathManager(initGitAndroidProject("repo-partial-backup"))
-        val backup = File(paths.cacheImportTempDir, "import_123456789abc/backup")
-        val original = File(backup, "compile_context.db/original").apply { parentFile.mkdirs(); writeText("old") }
-        val untouched = File(paths.deployHistoryDbDir, "history").apply { parentFile.mkdirs(); writeText("history") }
-        val journal = """{"phase":"COMMITTING","backupDir":"${backup.invariantSeparatorsPath}","readyDir":null}"""
-        repeat(2) {
-            paths.cacheImportTransactionFile.writeText(journal)
-            CompileCacheCopier.recoverInterruptedTransaction(paths, logger)
-            assertEquals("history", untouched.readText())
-            assertEquals("old", File(paths.compileContextDbDir, original.name).readText())
-        }
-    }
-
-    @Test
-    fun `startup cleanup never removes unrelated directories named in the journal`() {
-        val paths = JuggPathManager(initGitAndroidProject("repo-stale-journal"))
-        val sentinel = tempFolder.newFolder("other").resolve("keep").apply { writeText("unchanged") }
-        paths.cacheImportTransactionFile.apply {
-            parentFile.mkdirs()
-            writeText("""{"phase":"COMMITTED","backupDir":"${sentinel.parentFile.invariantSeparatorsPath}","readyDir":null}""")
-        }
-        CompileCacheCopier.recoverInterruptedTransaction(paths, logger)
-        assertEquals("unchanged", sentinel.readText())
     }
 
     @Test
@@ -595,9 +526,11 @@ class CompileCacheCopierTest {
         val copier = CompileCacheCopier(logger)
         val target = FakeHostBridge(b)
         val paths = target.pathManager
+        val staleImport = File(paths.cacheImportTempDir, "import_deadbeefcafe/backup/stale").apply {
+            parentFile.mkdirs()
+            writeText("stale")
+        }
         val other = File(paths.cacheImportTempDir, "copy_abc/bundle/keep").apply { parentFile.mkdirs(); writeText("busy") }
-        CompileCacheCopier.recoverInterruptedTransaction(paths, logger)
-        assertEquals("busy", other.readText())
         val stage = File(paths.stagingDir, "classes.dex").apply { parentFile.mkdirs(); writeText("old-dex") }
         val input = File(b, "app/src/main/java/com/demo/Main.kt")
         val mod = ProjectInfoSerializer(paths.gradleProjectInfoFile, logger).loadPreservingFile()!!.modules.getValue("app")
@@ -608,6 +541,8 @@ class CompileCacheCopierTest {
         val manifest = requireNotNull(copier.exportCurrentProjectToBundle(FakeHostBridge(a), bundle).manifest)
         val result = copier.importBundleIntoTarget(bundle, manifest, target, false, false, null) { false }
         assertEquals("incompatible", result.reason)
+        assertFalse("Stale import_* dir should be cleaned under project write lock", staleImport.exists())
+        assertEquals("busy", other.readText())
         assertEquals("old-dex", stage.readText())
         assertTrue(target.deployHistoryManager.getForcedRecompilePaths().contains(input.relativeTo(b).invariantSeparatorsPath))
         assertTrue(target.deployFileManager.getUncompiledFiles().any { it.file.name == "Main.kt" })

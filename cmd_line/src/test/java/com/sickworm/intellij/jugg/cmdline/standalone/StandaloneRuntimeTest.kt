@@ -223,7 +223,9 @@ class StandaloneRuntimeTest {
         val store = CliRunConfigurationStore(JuggPathManager(projectDir))
 
         assertNull(store.loadCurrent())
-        assertNull(runtime.ensureProjectInitializedForCacheCopy())
+        val initResult = runtime.ensureProjectInitializedForCacheCopy()
+        assertNull(initResult.errorMessage)
+        assertNull(initResult.migrationSummary)
 
         val configuration = store.loadCurrent()
         assertNotNull(configuration)
@@ -246,7 +248,9 @@ class StandaloneRuntimeTest {
         val targetStore = CliRunConfigurationStore(JuggPathManager(targetDir))
 
         assertNull(targetStore.loadCurrent())
-        assertNull(runtime.ensureProjectInitializedForCacheCopy())
+        val initResult = runtime.ensureProjectInitializedForCacheCopy()
+        assertNull(initResult.errorMessage)
+        assertTrue(initResult.migrationSummary.orEmpty().contains("Android test enabled"))
         assertEquals(BuildTarget.ANDROID_TEST, targetStore.loadCurrent()?.buildTarget)
     }
 

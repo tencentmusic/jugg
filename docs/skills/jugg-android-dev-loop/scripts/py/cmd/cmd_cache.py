@@ -249,6 +249,9 @@ def cmd_cache(args: list[str]) -> None:
         print(json.dumps(structured, ensure_ascii=False))
     elif structured.get("status") == "OK":
         data = structured.get("data", {})
+        migration_summary = data.get("runConfigMigrationSummary")
+        if action == "copy" and migration_summary:
+            print(migration_summary)
         if action == "list":
             _print_list_result(data)
         else:
@@ -265,7 +268,11 @@ def cmd_cache(args: list[str]) -> None:
                 if rem_slots is not None and rem_bytes is not None:
                     print(f"  remaining quota: {rem_slots} project slot(s), {_format_bytes(int(rem_bytes))} global")
     else:
-        reason = structured.get("data", {}).get("reason")
+        data = structured.get("data", {})
+        migration_summary = data.get("runConfigMigrationSummary")
+        if action == "copy" and migration_summary:
+            print(migration_summary)
+        reason = data.get("reason")
         prefix = f"[{reason}] " if reason else ""
         print(f"jugg cache {action} failed: {prefix}{structured.get('message', 'Unknown error')}", file=sys.stderr)
 

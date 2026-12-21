@@ -712,6 +712,39 @@ class CacheCommandTest(unittest.TestCase):
         payload = json.loads(stdout.getvalue())
         self.assertEqual("sourceBusy", payload["data"]["reason"])
 
+    def test_cmd_cache_copy_prints_run_config_migration_summary_in_text_mode(self):
+        self.command.jugglib.json_mode = False
+
+        def fake_raw_call(port, tool, params, timeout=None):
+            return {
+                "result": {
+                    "structuredContent": {
+                        "status": "OK",
+                        "message": "Copied compilation cache (123ms).",
+                        "data": {
+                            "outcome": "copied",
+                            "runConfigMigrationSummary": "Imported 1 Jugg run configuration from android (selected: jugg:app, Android test enabled).",
+                        },
+                    }
+                }
+            }
+
+        stdout = io.StringIO()
+        with patch.object(self.command.jugglib, "resolve_project_dir", return_value="/proj/b"), \
+             patch.object(self.command.jugglib, "resolve_port", return_value=12320), \
+             patch.object(self.command.jugglib, "raw_call", side_effect=fake_raw_call), \
+             contextlib.redirect_stdout(stdout):
+            self.command.cmd_cache(["copy", "--from", "/proj/a"])
+
+        lines = stdout.getvalue().strip().splitlines()
+        self.assertEqual(
+            [
+                "Imported 1 Jugg run configuration from android (selected: jugg:app, Android test enabled).",
+                "Copied compilation cache (123ms).",
+            ],
+            lines,
+        )
+
     def test_jugg_py_rejects_serial_and_if_compiling_for_cache(self):
         script_path = Path(__file__).resolve().parent.parent / "scripts" / "jugg.py"
         for extra in (["--serial", "emulator-5554"], ["--if-compiling", "interrupt"]):

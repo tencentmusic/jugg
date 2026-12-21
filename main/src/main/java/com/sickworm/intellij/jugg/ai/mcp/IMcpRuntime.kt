@@ -37,7 +37,7 @@ interface IMcpRuntime {
     val cacheManager: ICompileCacheManager? get() = null
 
     /** Ensures the target project run configuration is initialized before a cross-worktree cache copy. */
-    fun ensureProjectInitializedForCacheCopy(): String? = null
+    fun ensureProjectInitializedForCacheCopy(): CacheCopyInitResult = CacheCopyInitResult()
 
     /**
      * Refreshes file-change state before status snapshots are read.
@@ -55,6 +55,14 @@ interface IMcpRuntime {
      */
     fun isAppReadyDeploy(): Boolean
 }
+
+/**
+ * Outcome of preparing the target project's run configuration before a cross-worktree cache copy.
+ */
+data class CacheCopyInitResult(
+    val errorMessage: String? = null,
+    val migrationSummary: String? = null,
+)
 
 /**
  * IMcpInvoker executes one MCP JSON-RPC request and returns a JSON-RPC response.

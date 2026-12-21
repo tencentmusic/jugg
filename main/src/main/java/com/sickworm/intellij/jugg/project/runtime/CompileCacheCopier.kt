@@ -141,34 +141,27 @@ class CompileCacheCopier(
 
         private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
 
-        /** Never take a cleanup path directly from disk or sweep another process's staging area. */
-        fun recoverInterruptedTransaction(pathManager: JuggPathManager, logger: Logger) {
-            val journal = pathManager.cacheImportTransactionFile
-            if (!journal.isFile) return
-            val tx = try {
-                gson.fromJson(journal.readText(), ImportTransactionJournal::class.java)
-            } catch (e: Exception) {
-                logger.warn("Cannot read cache import journal, preserving the backup", e)
-                return
+        /**
+         * Removes leftover `import_*` directories from earlier interrupted imports while holding the
+         * project write lock. Never removes [currentWorkDir] or concurrent `copy_*` export staging.
+         */
+        private fun cleanStaleImportWorkDirs(
+            pathManager: JuggPathManager,
+            currentWorkDir: File,
+            logger: Logger,
+        ) {
+            val tempRoot = pathManager.cacheImportTempDir
+            if (!tempRoot.isDirectory || Files.isSymbolicLink(tempRoot.toPath())) return
+            val currentCanonical = runCatching { currentWorkDir.canonicalFile }
+                .getOrElse { currentWorkDir.absoluteFile.normalize() }
+            for (child in tempRoot.listFiles().orEmpty()) {
+                if (!child.name.startsWith("import_")) continue
+                if (Files.isSymbolicLink(child.toPath())) continue
+                val childCanonical = runCatching { child.canonicalFile }
+                    .getOrElse { child.absoluteFile.normalize() }
+                if (childCanonical == currentCanonical) continue
+                discardTemporaryTree(child, logger)
             }
-            val backup = tx?.backupDir?.let(::File)
-            val work = backup?.parentFile
-            if (work == null || backup.name != "backup" || work.parentFile?.canonicalFile != pathManager.cacheImportTempDir.canonicalFile ||
-                !Regex("import_[0-9a-f]{12}").matches(work.name) ||
-                work.canonicalFile.parentFile != pathManager.cacheImportTempDir.canonicalFile ||
-                Files.isSymbolicLink(work.toPath()) || Files.isSymbolicLink(backup.toPath()) ||
-                Files.isSymbolicLink(pathManager.cacheImportTempDir.toPath()) ||
-                tx.phase !in setOf("COMMITTING", "ROLLING_BACK", "COMMITTED")
-            ) {
-                logger.warn("Invalid cache import journal, skipping cleanup")
-                return
-            }
-            if (tx.phase != "COMMITTED") {
-                logger.warn("Recovering interrupted cache import transaction: phase=${tx.phase}")
-                restoreBackupDirectories(pathManager, backup, tx.pending)
-            }
-            Files.delete(journal.toPath())
-            discardTemporaryTree(work, logger)
         }
 
         private fun transactionPaths(paths: JuggPathManager): List<File> = listOf(
@@ -394,7 +387,6 @@ class CompileCacheCopier(
             )
         }
         val targetPrecheck = targetHost.tryWithProjectWriteLocked("Check target cache before copy") {
-            recoverInterruptedTransaction(targetHost.pathManager, logger)
             inspectTargetReadiness(targetHost)
         } ?: return CacheOperationResult(
             isSuccess = false,
@@ -432,18 +424,19 @@ class CompileCacheCopier(
         // Step 2: Export source A into an independent temporary directory on target B's filesystem (NOT holding B's lock!).
         val txId = "copy_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val bundleDir = File(targetHost.pathManager.cacheImportTempDir, "$txId/bundle")
+        val expectedTarget = targetHost.currentCompileTarget()
         try {
             val exportResult = exportFromSourceProject(
                 sourceProjectDir = canonicalSource,
                 bundleDir = bundleDir,
                 targetHost = targetHost,
                 useLogicalRoot = true,
+                expectedTarget = expectedTarget,
             )
             if (!exportResult.isSuccess) {
                 return exportResult.toFailureResult(startMs)
             }
             val manifest = requireNotNull(exportResult.manifest)
-            val expectedTarget = targetHost.currentCompileTarget()
             if (expectedTarget != null &&
                 (manifest.buildTarget != expectedTarget.first.name || manifest.compileCommand != expectedTarget.second)
             ) {
@@ -535,7 +528,7 @@ class CompileCacheCopier(
             dbDir = sourcePathManager.compileContextDbDir,
             logger = logger,
         )
-        if (File(sourcePathManager.juggRootDir, ".dirty").exists() || sourcePathManager.cacheImportTransactionFile.exists()) {
+        if (File(sourcePathManager.juggRootDir, ".dirty").exists()) {
             return null
         }
         if (sourceCompileContextDb.isLastFullCompileFailed || !sourceCompileContextDb.hasBeenFullCompiled) {
@@ -760,9 +753,7 @@ class CompileCacheCopier(
                 }
             }
         } finally {
-            if (!targetPathManager.cacheImportTransactionFile.exists() || !backupDir.exists()) {
-                discardTemporaryTree(txWorkDir, logger)
-            }
+            discardTemporaryTree(txWorkDir, logger)
         }
     }
 
@@ -771,6 +762,7 @@ class CompileCacheCopier(
         bundleDir: File,
         targetHost: ICompileCacheHostBridge,
         useLogicalRoot: Boolean,
+        expectedTarget: Pair<BuildTarget, String>? = null,
     ): ExportBundleResult {
         val liveSourceHost = targetHost.findLiveSourceHost(sourceProjectDir)
         if (liveSourceHost != null) {
@@ -787,7 +779,13 @@ class CompileCacheCopier(
                     if (liveSourceHost.isCompiling()) {
                         ExportBundleResult.failure("sourceBusy", "Source project is currently compiling.")
                     } else {
-                        exportFromLockedSource(liveState.pathManager, liveState, bundleDir, useLogicalRoot)
+                        exportFromLockedSource(
+                            liveState.pathManager,
+                            liveState,
+                            bundleDir,
+                            useLogicalRoot,
+                            expectedTarget = expectedTarget,
+                        )
                     }
                 }
                 if (result != null) {
@@ -813,7 +811,13 @@ class CompileCacheCopier(
             logger = logger,
         )
         return sourceLockManager.tryWithProjectLock("Export compile cache") {
-            exportFromLockedSource(sourcePathManager, liveState = null, bundleDir = bundleDir, useLogicalRoot = useLogicalRoot)
+            exportFromLockedSource(
+                sourcePathManager,
+                liveState = null,
+                bundleDir = bundleDir,
+                useLogicalRoot = useLogicalRoot,
+                expectedTarget = expectedTarget,
+            )
         } ?: ExportBundleResult.failure("sourceBusy", "Source project is locked by another Jugg process.")
     }
 
@@ -823,6 +827,7 @@ class CompileCacheCopier(
         bundleDir: File,
         useLogicalRoot: Boolean,
         progress: CacheProgressReporter = CacheProgressReporter.NOOP,
+        expectedTarget: Pair<BuildTarget, String>? = null,
     ): ExportBundleResult {
         checkNotCanceled(progress)
         progress.update("Checking active compilation baseline...", 0.02)
@@ -834,8 +839,8 @@ class CompileCacheCopier(
             dbDir = sourcePathManager.compileContextDbDir,
             logger = logger,
         )
-        if (File(sourcePathManager.juggRootDir, ".dirty").exists() || sourcePathManager.cacheImportTransactionFile.exists()) {
-            return ExportBundleResult.failure("sourceInvalid", "Source has a consumed CI baseline or unfinished cache import.")
+        if (File(sourcePathManager.juggRootDir, ".dirty").exists()) {
+            return ExportBundleResult.failure("sourceInvalid", "Source has a consumed CI baseline.")
         }
         if (sourceCompileContextDb.isLastFullCompileFailed) {
             return ExportBundleResult.failure("sourceInvalid", "Source project's last Gradle full build failed.")
@@ -846,6 +851,16 @@ class CompileCacheCopier(
 
         val fullBuildInfo = sourceCompileContextDb.getFullBuildInfoFromDb()
             ?: return ExportBundleResult.failure("sourceInvalid", "Source full_build_info.json is missing or unreadable.")
+        if (expectedTarget != null) {
+            val sourceCmd = fullBuildInfo.compileCommand.orEmpty()
+            if (fullBuildInfo.buildTarget != expectedTarget.first || sourceCmd != expectedTarget.second) {
+                return ExportBundleResult.failure(
+                    "incompatible",
+                    "Source active cache targets ${fullBuildInfo.buildTarget.name} ($sourceCmd), " +
+                        "which does not match target's selected ${expectedTarget.first.name} (${expectedTarget.second}).",
+                )
+            }
+        }
         if (hasSensitiveArguments(fullBuildInfo.compileCommand.orEmpty())) {
             return ExportBundleResult.failure("sourceInvalid", "Cannot export a Gradle command with potentially sensitive arguments.")
         }
@@ -1593,24 +1608,23 @@ class CompileCacheCopier(
         }
 
         val hadExistingBaseline = targetHost.deployHistoryManager.hasBeenFullCompiled
-        val txFile = targetPathManager.cacheImportTransactionFile
-        if (txFile.exists()) {
-            return ImportBundleResult.failure("targetConflict", "An earlier cache import still needs recovery.")
-        }
         val pending = targetHost.deployFileManager.getCompiledSinceLastDeployPaths().map { path ->
             safeRelativePath(targetPathManager.projectDir, File(path))
                 ?: return ImportBundleResult.failure("targetConflict", "Cannot preserve pending inputs outside the project.")
         }
-        val journal = ImportTransactionJournal("COMMITTING", backupDir.absolutePath, readyDir.absolutePath,
-            (targetHost.deployHistoryManager.getForcedRecompilePaths() + pending).toList())
+        val preservedPending = (targetHost.deployHistoryManager.getForcedRecompilePaths() + pending).toList()
         val ideInfo = targetPathManager.ideProjectInfoFile
         if (ideInfo.isFile) {
             ideInfo.copyTo(File(readyDir, "project_infos.db/${ideInfo.name}"), overwrite = true)
         }
+        backupDir.parentFile?.let { currentWorkDir ->
+            cleanStaleImportWorkDirs(targetPathManager, currentWorkDir, logger)
+        }
         check(backupDir.mkdirs()) { "Cannot create cache rollback directory" }
-        writeTextAtomically(txFile, gson.toJson(journal))
         var reloadStarted = false
         try {
+            // Move compile_context.db (and its complete_flag) out FIRST so an interrupted import
+            // can never leave a torn cache marked complete.
             for (target in transactionPaths(targetPathManager)) {
                 if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                     check(!Files.isSymbolicLink(target.toPath())) { "Unexpected link in active cache: $target" }
@@ -1650,12 +1664,10 @@ class CompileCacheCopier(
 
             // Synchronize settings_applied.json so JuggSettingsProjectEffects won't wipe the freshly imported baseline.
             writeAppliedSettingsRevisions(targetPathManager, currentSettingsRevisions)
-
-            writeTextAtomically(txFile, gson.toJson(journal.copy(phase = "COMMITTED")))
         } catch (e: Throwable) {
             logger.warn("Cache import failed, rolling back target state", e)
             try {
-                restoreBackupDirectories(targetPathManager, backupDir, journal.pending)
+                restoreBackupDirectories(targetPathManager, backupDir, preservedPending)
                 if (reloadStarted) {
                     targetHost.deployHistoryManager.invalidateCache()
                     if (!hadExistingBaseline ||
@@ -1664,7 +1676,6 @@ class CompileCacheCopier(
                         targetHost.clearRuntimeStateAfterCacheRollback()
                     }
                 }
-                Files.delete(txFile.toPath())
             } catch (rollbackError: Throwable) {
                 e.addSuppressed(rollbackError)
                 throw CacheRollbackException(e)
@@ -1673,7 +1684,6 @@ class CompileCacheCopier(
             val reason = if (e is PostReloadRejectedException) "incompatible" else "copyFailed"
             return ImportBundleResult.failure(reason, e.message ?: "Failed to import compilation cache.")
         }
-        if (!txFile.delete()) logger.warn("Committed cache import requires cleanup on next startup")
         return ImportBundleResult.success(outcome = "copied", signingCredentialsStripped = signingCredentialsStripped)
     }
 
@@ -2464,10 +2474,3 @@ internal data class ActiveBaselineSwitchInspection(
 )
 
 internal class CacheRollbackException(cause: Throwable) : IllegalStateException("Cache rollback incomplete", cause)
-
-private data class ImportTransactionJournal(
-    val phase: String,
-    val backupDir: String?,
-    val readyDir: String?,
-    val pending: List<String>? = null,
-)

@@ -421,19 +421,8 @@ class TestCacheReuse(E2eTestCase):
                 "// t103 auto-recover\nclass MainActivity",
                 "// t103 post-drop incremental\nclass MainActivity",
             )
-            # Simulate another host dying after the first backup rename while our daemon stays hot.
-            root = wt / "build/jugg"
-            backup = root / ".cache_import_tmp/import_123456789abc/backup"
-            backup.mkdir(parents=True)
-            db = root / "database/compile_context.db"
-            db.rename(backup / db.name)
-            journal = root / ".cache_import_tx.json"
-            journal.write_text(json.dumps({"phase": "COMMITTING", "backupDir": str(backup)}), encoding="utf-8")
-
             post_drop_compile = wt_client.compile(timeout=240)
-            self.assertFalse(journal.exists())
-            self.assertTrue((db / "complete_flag").is_file())
-            self.assert_cli_ok(post_drop_compile, "compile after hot tx recovery")
+            self.assert_cli_ok(post_drop_compile, "compile after cache drop")
             self.assertIs(post_drop_compile.is_compile_success, True)
             self.assertIs(post_drop_compile.data.get("runResult", {}).get("isGradleCompile"), False)
         finally:
@@ -733,7 +722,7 @@ class TestCacheReuse(E2eTestCase):
             self.assertFalse(offline_copy.ok, f"Expected sourceInvalid, got: {offline_copy.stdout}")
             self.assertEqual(offline_copy.data.get("reason"), "sourceInvalid", offline_copy.stdout)
 
-            # --- Boundary B: Unrecovered import journal -> targetConflict (preserves files); incomplete cache is replaceable ---
+            # --- Boundary B: Incomplete derived cache is atomically replaceable via cache copy ---
             wt_conflict = self._create_linked_worktree(wt_parent, "wt_conflict", "e2e/t106-conflict")
             created.append((wt_conflict, "e2e/t106-conflict"))
             history_dir_marker = wt_conflict / "build/jugg/database/project_infos.db/history_project_dir.txt"
@@ -757,20 +746,8 @@ class TestCacheReuse(E2eTestCase):
             marker_file = wt_conflict / "build/jugg/database/compile_context.db/partial_marker.txt"
             marker_file.parent.mkdir(parents=True, exist_ok=True)
             marker_file.write_text("keep-me-intact\n", encoding="utf-8")
-            tx_journal = wt_conflict / "build/jugg/.cache_import_tx.json"
-            tx_journal.write_text("{corrupt-unrecovered-journal", encoding="utf-8")
 
             client_conflict = JuggClient(iso_worker, project_dir=wt_conflict)
-            conflict_copy = client_conflict.cache("copy", "--from", str(self.workspace.project_dir), timeout=120)
-            self.assertFalse(conflict_copy.ok, f"Expected targetConflict, got: {conflict_copy.stdout}")
-            self.assertEqual(conflict_copy.data.get("reason"), "targetConflict", conflict_copy.stdout)
-            self.assertTrue(tx_journal.is_file(), "targetConflict must preserve unrecovered import journal")
-            self.assertTrue(partial_history.is_file(), "targetConflict must preserve partial deploy history")
-            self.assertTrue(marker_file.is_file(), "targetConflict must not delete existing target state")
-            self.assertEqual(marker_file.read_text(encoding="utf-8"), "keep-me-intact\n")
-            tx_journal.unlink()
-
-            # Once no unrecovered journal exists, incomplete derived cache is atomically replaceable via cache copy.
             replace_incomplete_copy = client_conflict.cache("copy", "--from", str(self.workspace.project_dir), timeout=300)
             self.assert_cli_ok(replace_incomplete_copy, "cache copy replaces incomplete target cache")
             self.assertEqual(replace_incomplete_copy.data.get("outcome"), "copied", replace_incomplete_copy.stdout)

@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.ai.mcp.actions
 
 import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.ai.mcp.CacheCopyInitResult
 import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
 import com.sickworm.intellij.jugg.ai.mcp.McpErrorCode
 import com.sickworm.intellij.jugg.ai.mcp.McpToolStatus
@@ -115,7 +116,7 @@ class CacheMcpToolActionTest {
         Mockito.`when`(runtime.projectDir).thenReturn(projectDir.absolutePath)
         Mockito.`when`(runtime.cacheManager).thenReturn(manager)
         Mockito.`when`(runtime.ensureProjectInitializedForCacheCopy())
-            .thenReturn("Unable to read Gradle project information.")
+            .thenReturn(CacheCopyInitResult(errorMessage = "Unable to read Gradle project information."))
         Mockito.`when`(runtime.logger).thenReturn(Logger.getInstance("CacheMcpToolActionTest"))
 
         val result = CacheMcpToolAction().execute(
@@ -157,7 +158,9 @@ class CacheMcpToolActionTest {
         Mockito.`when`(runtime.cacheManager).thenReturn(manager)
         Mockito.`when`(runtime.ensureProjectInitializedForCacheCopy()).thenAnswer {
             initialized = true
-            null
+            CacheCopyInitResult(
+                migrationSummary = "Imported 1 Jugg run configuration from main (selected: jugg:app, Android test enabled).",
+            )
         }
         Mockito.`when`(runtime.logger).thenReturn(Logger.getInstance("CacheMcpToolActionTest"))
 
@@ -171,5 +174,11 @@ class CacheMcpToolActionTest {
         )
 
         assertEquals(McpToolStatus.OK, result.status)
+        @Suppress("UNCHECKED_CAST")
+        val data = result.data as Map<String, Any?>
+        assertEquals(
+            "Imported 1 Jugg run configuration from main (selected: jugg:app, Android test enabled).",
+            data["runConfigMigrationSummary"],
+        )
     }
 }

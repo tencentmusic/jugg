@@ -319,7 +319,6 @@ class JuggManager @TestOnly constructor(
         AsDeployerCompat.init(logger)
         IAsDeployerCompat.updateMinApi(JuggSettings.finalIsEnableCompatibleDeploymentMode)
         ProjectInfoReader(project, logger).printInfo()
-        CompileCacheCopier.recoverInterruptedTransaction(pathManager, logger)
         deployHistoryManager.checkProjectDirChanged()
         clearLegacySystemJuggDir()
         logger.info("Start jugg finished.")
@@ -576,11 +575,9 @@ class JuggManager @TestOnly constructor(
 
     private fun recoverAfterRuntimeOwnerChange(): Boolean {
         val change = taskRunnerManager.consumeRuntimeOwnerChange()
-        val interrupted = pathManager.cacheImportTransactionFile.isFile
-        if (interrupted) CompileCacheCopier.recoverInterruptedTransaction(pathManager, logger)
-        if (interrupted || change != null) deployHistoryManager.invalidateCache()
+        if (change != null) deployHistoryManager.invalidateCache()
         val settingsChanged = JuggSettingsProjectEffects(pathManager, deployHistoryManager).apply()
-        if (!interrupted && change == null && !settingsChanged) return false
+        if (change == null && !settingsChanged) return false
         if (change != null) {
             logger.info("Recovering project state after runtime ownership changed: ${change.previousOwner.runtimeType} -> " +
                     change.currentOwner.runtimeType)

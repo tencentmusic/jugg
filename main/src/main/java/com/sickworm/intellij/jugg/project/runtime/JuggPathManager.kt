@@ -23,7 +23,6 @@ class JuggPathManager(
     val stagingDir = File(compileRootDir, "staging")
     val databaseDir = File(juggRootDir, "database")
     val cacheImportTempDir = File(juggRootDir, ".cache_import_tmp")
-    val cacheImportTransactionFile = File(juggRootDir, ".cache_import_tx.json")
     val logDir = File(globalJuggRootDir, "log/${projectDir.name}_${projectPathHash(projectDir)}")
     val investigationDir = File(globalJuggRootDir, "investigations/${projectDir.name}_${projectPathHash(projectDir)}")
     val legacyLogDir = File(juggRootDir, "log")

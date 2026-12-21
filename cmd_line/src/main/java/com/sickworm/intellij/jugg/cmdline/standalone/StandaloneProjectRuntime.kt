@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.cmdline.standalone
 
 import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.ai.mcp.CacheCopyInitResult
 import com.sickworm.intellij.jugg.ai.mcp.IMcpRuntime
 import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcRequest
 import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcResponse
@@ -52,9 +53,9 @@ class StandaloneProjectRuntime internal constructor(
     override val cacheManager: ICompileCacheManager = services.cacheSnapshotStore
     val ownerChange: RuntimeOwnerChangeEvent? = services.ownerChange
 
-    override fun ensureProjectInitializedForCacheCopy(): String? {
+    override fun ensureProjectInitializedForCacheCopy(): CacheCopyInitResult {
         if (configurationRunner.isCompiling) {
-            return "Target project is currently compiling."
+            return CacheCopyInitResult(errorMessage = "Target project is currently compiling.")
         }
         val initialization = runCatching {
             services.runProjectWriteLocked("Initialize standalone project before cache copy") {
@@ -66,10 +67,14 @@ class StandaloneProjectRuntime internal constructor(
             }
         }.getOrElse { error ->
             services.logger.warn("Standalone project initialization before cache copy failed", error)
-            return error.message ?: error.javaClass.simpleName
+            return CacheCopyInitResult(errorMessage = error.message ?: error.javaClass.simpleName)
         }
-        initialization.migrationSummary?.takeIf { it.isNotBlank() }?.let(services.logger::info)
-        return initialization.takeUnless { it.isSuccess }?.message
+        val migrationSummary = initialization.migrationSummary?.takeIf { it.isNotBlank() }
+        migrationSummary?.let(services.logger::info)
+        return CacheCopyInitResult(
+            errorMessage = initialization.takeUnless { it.isSuccess }?.message,
+            migrationSummary = migrationSummary,
+        )
     }
 
     internal fun liveCacheSourceHost(): ILiveCacheSourceHost = services.liveCacheSourceHost()
