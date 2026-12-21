@@ -52,6 +52,26 @@ class StandaloneProjectRuntime internal constructor(
     override val cacheManager: ICompileCacheManager = services.cacheSnapshotStore
     val ownerChange: RuntimeOwnerChangeEvent? = services.ownerChange
 
+    override fun ensureProjectInitializedForCacheCopy(): String? {
+        if (configurationRunner.isCompiling) {
+            return "Target project is currently compiling."
+        }
+        val initialization = runCatching {
+            services.runProjectWriteLocked("Initialize standalone project before cache copy") {
+                StandaloneProjectInitializer(
+                    services.pathManager,
+                    services.compileEnvironmentSource,
+                    services.logger,
+                ).initialize()
+            }
+        }.getOrElse { error ->
+            services.logger.warn("Standalone project initialization before cache copy failed", error)
+            return error.message ?: error.javaClass.simpleName
+        }
+        initialization.migrationSummary?.takeIf { it.isNotBlank() }?.let(services.logger::info)
+        return initialization.takeUnless { it.isSuccess }?.message
+    }
+
     internal fun liveCacheSourceHost(): ILiveCacheSourceHost = services.liveCacheSourceHost()
 
     fun invokeMcp(request: McpJsonRpcRequest): McpJsonRpcResponse = invoker.invokeMcp(request)

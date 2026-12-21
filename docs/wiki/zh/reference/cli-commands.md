@@ -105,7 +105,7 @@ jugg cache list [--all]
 jugg cache drop <id>
 ```
 
-- `copy --from <path>` 从同机其他本地检出目录或 Git worktree 复制已有全量编译基线到当前项目的私有 Jugg 缓存目录（`build/jugg/`），不改写目标工程的 Gradle `build/` 目录、不覆盖已有可用基线，也不复制 SSH、安装脚本或正式签名凭据。
+- `copy --from <path>` 会先初始化 Standalone 目标项目，并在兼容性检查前执行符合条件的 worktree Run Configuration 迁移，然后从同机其他本地检出目录或 Git worktree 复制已有全量编译基线到当前项目的私有 Jugg 缓存目录（`build/jugg/`）。不改写目标工程的 Gradle `build/` 目录、不覆盖已有可用基线，也不复制 SSH、安装脚本或正式签名凭据。初始化失败时返回 `PROJECT_NOT_INITIALIZED`。
 - `save` 与 `restore` 管理保存在 `<globalRoot>/cache-snapshots/` 下的项目快照。省略 `--name` 时按当前 Git 分支与编译命令槽位存取（游离 `HEAD` 必须显式传 `--name`），且无参 `restore` 优先匹配当前选中运行配置的快照。命名快照受保护，不会被自动淘汰。
 - `copy` 和 `save` 都保留当前的增量编译产物。如果源工程的运行进程在部署前退出，Jugg 可能无法确认完整的已编译文件列表，此时会拒绝导出并返回 `sourceInvalid`。完成原计划的部署或重新构建源工程基线后再试。Gradle 命令中含有疑似凭据时也会阻止导出。
 - `list` 查看当前项目的快照列表（`--all` 查看全部项目，包括已删除目录）；`drop <id>` 按 `list` 返回的不可变 ID 精确删除快照。

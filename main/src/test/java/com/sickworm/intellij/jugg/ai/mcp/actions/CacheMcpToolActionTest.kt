@@ -96,4 +96,80 @@ class CacheMcpToolActionTest {
         assertEquals(McpToolStatus.ERROR, nonStringIdRes.status)
         assertEquals(McpErrorCode.INVALID_PARAMS, nonStringIdRes.errorCode)
     }
+
+    @Test
+    fun `copy stops when target project initialization fails`() {
+        val projectDir = tempFolder.newFolder("mcp-cache-init-failure")
+        var copyCalled = false
+        val manager = object : ICompileCacheManager {
+            override fun copyFrom(sourceProjectDir: String): CacheOperationResult {
+                copyCalled = true
+                return CacheOperationResult(true, "copied", "ok")
+            }
+            override fun saveSnapshot(name: String?) = CacheOperationResult(true, "saved", "ok")
+            override fun restoreSnapshot(name: String?, id: String?) = CacheOperationResult(true, "restored", "ok")
+            override fun listSnapshots(all: Boolean) = CacheOperationResult(true, "listed", "ok")
+            override fun dropSnapshot(id: String) = CacheOperationResult(true, "dropped", "ok")
+        }
+        val runtime = Mockito.mock(IMcpRuntime::class.java)
+        Mockito.`when`(runtime.projectDir).thenReturn(projectDir.absolutePath)
+        Mockito.`when`(runtime.cacheManager).thenReturn(manager)
+        Mockito.`when`(runtime.ensureProjectInitializedForCacheCopy())
+            .thenReturn("Unable to read Gradle project information.")
+        Mockito.`when`(runtime.logger).thenReturn(Logger.getInstance("CacheMcpToolActionTest"))
+
+        val result = CacheMcpToolAction().execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "action" to "copy",
+                "sourceProjectDir" to projectDir.resolve("source").absolutePath,
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.ERROR, result.status)
+        assertEquals(McpErrorCode.PROJECT_NOT_INITIALIZED, result.errorCode)
+        @Suppress("UNCHECKED_CAST")
+        val data = result.data as Map<String, Any?>
+        assertEquals("projectInitializationFailed", data["reason"])
+        assertEquals(false, copyCalled)
+    }
+
+    @Test
+    fun `copy initializes the target before reading its cache`() {
+        val projectDir = tempFolder.newFolder("mcp-cache-init-order")
+        var initialized = false
+        val manager = object : ICompileCacheManager {
+            override fun copyFrom(sourceProjectDir: String): CacheOperationResult {
+                return if (initialized) {
+                    CacheOperationResult(true, "copied", "ok")
+                } else {
+                    CacheOperationResult(false, "failed", "target was read before initialization", "incompatible")
+                }
+            }
+            override fun saveSnapshot(name: String?) = CacheOperationResult(true, "saved", "ok")
+            override fun restoreSnapshot(name: String?, id: String?) = CacheOperationResult(true, "restored", "ok")
+            override fun listSnapshots(all: Boolean) = CacheOperationResult(true, "listed", "ok")
+            override fun dropSnapshot(id: String) = CacheOperationResult(true, "dropped", "ok")
+        }
+        val runtime = Mockito.mock(IMcpRuntime::class.java)
+        Mockito.`when`(runtime.projectDir).thenReturn(projectDir.absolutePath)
+        Mockito.`when`(runtime.cacheManager).thenReturn(manager)
+        Mockito.`when`(runtime.ensureProjectInitializedForCacheCopy()).thenAnswer {
+            initialized = true
+            null
+        }
+        Mockito.`when`(runtime.logger).thenReturn(Logger.getInstance("CacheMcpToolActionTest"))
+
+        val result = CacheMcpToolAction().execute(
+            mapOf(
+                "projectDir" to projectDir.absolutePath,
+                "action" to "copy",
+                "sourceProjectDir" to projectDir.resolve("source").absolutePath,
+            ),
+            runtime,
+        )
+
+        assertEquals(McpToolStatus.OK, result.status)
+    }
 }

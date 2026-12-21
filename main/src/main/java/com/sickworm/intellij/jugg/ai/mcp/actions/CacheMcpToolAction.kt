@@ -162,6 +162,18 @@ class CacheMcpToolAction : McpToolAction {
             errorCode = McpErrorCode.FEATURE_NOT_SUPPORTED,
         )
 
+        if (action == "copy") {
+            val initializationError = runtime.ensureProjectInitializedForCacheCopy()
+            if (initializationError != null) {
+                return McpToolResult(
+                    status = McpToolStatus.ERROR,
+                    message = "cache copy failed: $initializationError",
+                    data = mapOf("reason" to "projectInitializationFailed"),
+                    errorCode = McpErrorCode.PROJECT_NOT_INITIALIZED,
+                )
+            }
+        }
+
         val operationResult: CacheOperationResult = try {
             when (action) {
                 "copy" -> manager.copyFrom(normalizedSourceDir!!)

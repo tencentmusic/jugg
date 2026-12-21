@@ -216,6 +216,41 @@ class StandaloneRuntimeTest {
     }
 
     @Test
+    fun `cache copy initialization prepares the standalone run configuration first`() {
+        val (projectDir, _, _) = createFullBuildProjectFixture("cache-copy-init")
+        registry = StandaloneProjectRegistry(RuntimeInfo("standalone", "4.0", "java-11", "build-1"))
+        val runtime = registry!!.initialize(projectDir)
+        val store = CliRunConfigurationStore(JuggPathManager(projectDir))
+
+        assertNull(store.loadCurrent())
+        assertNull(runtime.ensureProjectInitializedForCacheCopy())
+
+        val configuration = store.loadCurrent()
+        assertNotNull(configuration)
+        assertEquals(BuildTarget.APP, configuration.buildTarget)
+    }
+
+    @Test
+    fun `cache copy initialization migrates the sibling selected androidTest configuration`() {
+        val mainRepo = initGitRepositoryForCacheCopy("cache-copy-migration-main")
+        val targetDir = addGitWorktreeForCacheCopy(mainRepo, "cache-copy-migration-target", "feature/cache-copy")
+        val sourceStore = CliRunConfigurationStore(JuggPathManager(mainRepo))
+        val sourceConfiguration = CliRunConfigurationGenerator.generateForModuleIdentity(
+            "app", "app", "debug", "app.apk",
+        ).copy(buildTarget = BuildTarget.ANDROID_TEST)
+        sourceStore.save(sourceConfiguration)
+        sourceStore.select(sourceConfiguration.id)
+
+        registry = StandaloneProjectRegistry(RuntimeInfo("standalone", "4.0", "java-11", "build-1"))
+        val runtime = registry!!.initialize(targetDir)
+        val targetStore = CliRunConfigurationStore(JuggPathManager(targetDir))
+
+        assertNull(targetStore.loadCurrent())
+        assertNull(runtime.ensureProjectInitializedForCacheCopy())
+        assertEquals(BuildTarget.ANDROID_TEST, targetStore.loadCurrent()?.buildTarget)
+    }
+
+    @Test
     fun `standalone compile auto-recovers matching branch snapshot without invoking gradle`() {
         val projectDir = temporaryFolder.newFolder("standalone-auto-recover").canonicalFile
         File(projectDir, "settings.gradle").writeText("include ':app'\n")
@@ -1426,6 +1461,32 @@ class StandaloneRuntimeTest {
             }
         }
         return Triple(projectDir, app, apkFile)
+    }
+
+    private fun initGitRepositoryForCacheCopy(name: String): File {
+        val repository = temporaryFolder.newFolder(name)
+        runGitCommand(repository, "init")
+        runGitCommand(repository, "config", "user.email", "test@jugg.dev")
+        runGitCommand(repository, "config", "user.name", "Jugg Test")
+        File(repository, "README.md").writeText("cache copy test\n")
+        runGitCommand(repository, "add", ".")
+        runGitCommand(repository, "commit", "-m", "initial")
+        return repository
+    }
+
+    private fun addGitWorktreeForCacheCopy(mainRepo: File, name: String, branch: String): File {
+        val worktree = File(temporaryFolder.root, name)
+        runGitCommand(mainRepo, "worktree", "add", "-b", branch, worktree.absolutePath)
+        return worktree
+    }
+
+    private fun runGitCommand(workingDir: File, vararg args: String) {
+        val process = ProcessBuilder(listOf("git") + args)
+            .directory(workingDir)
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().readText()
+        assertEquals(0, process.waitFor(), "git ${args.joinToString(" ")} failed: $output")
     }
 
     private fun onProjectCloseLog(action: () -> Unit): Logger {

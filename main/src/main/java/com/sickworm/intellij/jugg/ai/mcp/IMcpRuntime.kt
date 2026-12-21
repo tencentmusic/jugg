@@ -36,6 +36,9 @@ interface IMcpRuntime {
     /** Project-scoped compilation cache manager for copy, save, restore, list, and drop operations. */
     val cacheManager: ICompileCacheManager? get() = null
 
+    /** Ensures the target project run configuration is initialized before a cross-worktree cache copy. */
+    fun ensureProjectInitializedForCacheCopy(): String? = null
+
     /**
      * Refreshes file-change state before status snapshots are read.
      */
