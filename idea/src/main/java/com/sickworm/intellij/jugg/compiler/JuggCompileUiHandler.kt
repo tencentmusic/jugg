@@ -13,6 +13,8 @@ import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.ui.ColorUtil
+import com.intellij.ui.JBColor
 import com.android.tools.idea.run.IdeService
 import com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
@@ -144,8 +146,8 @@ open class JuggCompileUiHandler(
         val confirm = CommonConfirmDialog.showAndGetOrCancel(
             title = "Back up compilation cache before switching",
             content = buildSwitchBackupPromptHtml(info),
-            okButtonText = "Back up and continue",
-            negativeButtonText = "Continue without backup",
+            okButtonText = "Back up",
+            negativeButtonText = "Don't back up",
             leftButtonText = "Cancel",
             doNotAskAction = { rememberChoice = true },
             checkBoxText = "Remember my choice (can be changed in Settings)",
@@ -322,30 +324,49 @@ open class JuggCompileUiHandler(
         val nextCmd = escapeHtml(info.nextCompileCommand)
         val currentBranch = info.currentBranch?.let { escapeHtml(it) }
         val nextBranch = info.nextBranch?.let { escapeHtml(it) } ?: "detached HEAD"
-        val quotaWarning = buildQuotaWarningHtml(info)
-        val headline = when {
-            info.isBranchChanged && info.isCompileCommandChanged ->
-                "Git branch and compile command changed. Back up the current baseline so switching back can reuse incremental compilation?"
-            info.isBranchChanged ->
-                "Git branch changed. Back up the current baseline so switching back can reuse incremental compilation?"
-            else ->
-                "Compile command changed. Back up the current baseline so switching back can reuse incremental compilation?"
+
+        val branchColor = ColorUtil.toHtmlColor(JBColor(0x0066CC, 0x589DF6))
+        val fallbackColor = ColorUtil.toHtmlColor(JBColor(0xB35900, 0xE5C07B))
+        val restoreColor = ColorUtil.toHtmlColor(JBColor(0x1E7E34, 0x6AAB73))
+        val mutedColor = ColorUtil.toHtmlColor(JBColor(0x6C707E, 0x868A91))
+
+        fun branchHtml(name: String): String = "<b><font color='$branchColor'><code>$name</code></font></b>"
+
+        val isBranchMode = info.isBranchChanged && currentBranch != null
+        val nextActionHtml = if (info.hasIncomingRecoveryCandidate) {
+            val restorePhrase = if (isBranchMode) "restore its saved cache" else "restore saved cache"
+            "Jugg will <b><font color='$restoreColor'>$restorePhrase</font></b>."
+        } else {
+            "Jugg will <b><font color='$fallbackColor'>fall back to Gradle</font></b>."
         }
+        val headline = when {
+            isBranchMode && info.isCompileCommandChanged ->
+                "Branch (${branchHtml(currentBranch!!)} → ${branchHtml(nextBranch)}) and compile command changed. $nextActionHtml"
+            isBranchMode ->
+                "You switched branch (${branchHtml(currentBranch!!)} → ${branchHtml(nextBranch)}). $nextActionHtml"
+            else ->
+                "Compile command changed. $nextActionHtml"
+        }
+        val firstSuffix = if (info.hasIncomingRecoveryCandidate) " first" else ""
+        val question = if (isBranchMode) {
+            "Back up cache for ${branchHtml(currentBranch!!)}$firstSuffix?"
+        } else {
+            "Back up the previous cache$firstSuffix?"
+        }
+        val quotaWarning = buildQuotaWarningHtml(info, fallbackColor)
+
         return buildString {
             append("<html>")
             append("<p>").append(headline).append("</p>")
+            if (info.isCompileCommandChanged || !isBranchMode) {
+                append("<p>")
+                append("<b>Previous:</b> <code>").append(currentCmd).append("</code><br>")
+                append("<b>New:</b> <code>").append(nextCmd).append("</code>")
+                append("</p>")
+            }
             append("<p>")
-            if (info.isBranchChanged && currentBranch != null) {
-                append("<b>Current branch:</b> <code>").append(currentBranch).append("</code><br>")
-                append("<b>Next branch:</b> <code>").append(nextBranch).append("</code>")
-                if (info.isCompileCommandChanged) {
-                    append("<br>")
-                }
-            }
-            if (info.isCompileCommandChanged || !info.isBranchChanged) {
-                append("<b>Current:</b> <code>").append(currentCmd).append("</code><br>")
-                append("<b>Next:</b> <code>").append(nextCmd).append("</code>")
-            }
+            append(question).append("<br>")
+            append("<font color='").append(mutedColor).append("'>Next time you switch back, Jugg can restore it and skip Gradle.</font>")
             append("</p>")
             if (quotaWarning != null) {
                 append("<p>").append(quotaWarning).append("</p>")
@@ -354,30 +375,32 @@ open class JuggCompileUiHandler(
         }
     }
 
-    private fun buildQuotaWarningHtml(info: CacheSwitchBackupPromptInfo): String? {
+    private fun buildQuotaWarningHtml(info: CacheSwitchBackupPromptInfo, warningColor: String): String? {
         val maxSizeText = formatGiB(info.maxTotalSizeBytes)
         if (info.quotaBlocked) {
             val detail = escapeHtml(info.quotaBlockedReason ?: "quota exceeded")
-            return "<b>Note:</b> Cache snapshot quota is full ($detail). Backing up will be skipped unless you remove an older snapshot or increase the limit in Settings."
+            return "<font color='$warningColor'><b>Note:</b> Cache snapshot quota is full ($detail). " +
+                "Backing up will be skipped unless you remove an older snapshot or increase the limit in Settings.</font>"
         }
         if (!info.willEvictByCount && !info.willEvictBySize) {
             return null
         }
         val evictedList = info.evictedSnapshotLabels.take(3).joinToString(", ") { escapeHtml(it) }
         val replaceClause = if (evictedList.isNotEmpty()) {
-            "Confirming will replace the oldest snapshot ($evictedList). You can increase the limit in Settings."
+            "Confirming will replace the oldest snapshot (<code>$evictedList</code>). You can change the limit in Settings."
         } else {
-            "Confirming will replace the oldest snapshot. You can increase the limit in Settings."
+            "Confirming will replace the oldest snapshot. You can change the limit in Settings."
         }
-        return when {
+        val body = when {
             info.willEvictByCount && info.willEvictBySize ->
-                "Cache snapshot limit reached (${info.currentProjectSnapshotCount}/${info.maxSnapshotsPerProject}) " +
-                    "and total cache size exceeds $maxSizeText. $replaceClause"
+                "<b>Cache snapshot limit reached (${info.currentProjectSnapshotCount}/${info.maxSnapshotsPerProject}) " +
+                    "and total cache size exceeds $maxSizeText.</b> $replaceClause"
             info.willEvictByCount ->
-                "Cache snapshot limit reached (${info.currentProjectSnapshotCount}/${info.maxSnapshotsPerProject}). $replaceClause"
+                "<b>Cache snapshot limit reached (${info.currentProjectSnapshotCount}/${info.maxSnapshotsPerProject}).</b> $replaceClause"
             else ->
-                "Total cache snapshot size exceeds $maxSizeText. $replaceClause"
+                "<b>Total cache snapshot size exceeds $maxSizeText.</b> $replaceClause"
         }
+        return "<font color='$warningColor'>$body</font>"
     }
 
     private fun escapeHtml(text: String): String = text

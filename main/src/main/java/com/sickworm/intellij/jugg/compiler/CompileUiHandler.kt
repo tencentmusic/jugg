@@ -158,4 +158,5 @@ data class CacheSwitchBackupPromptInfo(
     val nextBranch: String? = null,
     val isBranchChanged: Boolean = false,
     val isCompileCommandChanged: Boolean = true,
+    val hasIncomingRecoveryCandidate: Boolean = false,
 )

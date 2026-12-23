@@ -222,28 +222,83 @@ class JuggCompileUiHandlerTest {
                 nextBranch = "feature/pay",
                 isBranchChanged = true,
                 isCompileCommandChanged = false,
+                hasIncomingRecoveryCandidate = false,
                 willEvictByCount = true,
                 currentProjectSnapshotCount = 3,
                 evictedSnapshotLabels = listOf(":app:assembleDebug (old-branch)"),
-            ) to listOf("Git branch changed", "main", "feature/pay", "Cache snapshot limit reached (3/3)", "old-branch"),
+            ) to listOf(
+                "You switched branch",
+                "main",
+                "feature/pay",
+                "fall back to Gradle",
+                "Back up cache for",
+                "Next time you switch back, Jugg can restore it and skip Gradle.",
+                "Cache snapshot limit reached (3/3)",
+                "old-branch",
+                "<font color='#",
+            ),
+            baseInfo.copy(
+                currentBranch = "feature/pay",
+                nextBranch = "main",
+                isBranchChanged = true,
+                isCompileCommandChanged = false,
+                hasIncomingRecoveryCandidate = true,
+            ) to listOf(
+                "You switched branch",
+                "feature/pay",
+                "main",
+                "restore its saved cache",
+                "first?",
+                "<font color='#",
+            ),
             baseInfo.copy(
                 currentBranch = "main",
                 nextBranch = null,
                 isBranchChanged = true,
                 isCompileCommandChanged = false,
-            ) to listOf("Git branch changed", "main", "detached HEAD"),
+                hasIncomingRecoveryCandidate = false,
+            ) to listOf("You switched branch", "main", "detached HEAD", "fall back to Gradle"),
             baseInfo.copy(
                 nextCompileCommand = "./gradlew :app:assembleRelease",
                 isBranchChanged = false,
                 isCompileCommandChanged = true,
-            ) to listOf("Compile command changed", "assembleDebug", "assembleRelease"),
+                hasIncomingRecoveryCandidate = false,
+            ) to listOf(
+                "Compile command changed",
+                "fall back to Gradle",
+                "Previous:",
+                "New:",
+                "assembleDebug",
+                "assembleRelease",
+                "Back up the previous cache?",
+            ),
+            baseInfo.copy(
+                nextCompileCommand = "./gradlew :app:assembleRelease",
+                isBranchChanged = false,
+                isCompileCommandChanged = true,
+                hasIncomingRecoveryCandidate = true,
+            ) to listOf(
+                "Compile command changed",
+                "restore saved cache",
+                "Back up the previous cache first?",
+            ),
             baseInfo.copy(
                 nextCompileCommand = "./gradlew :app:assembleRelease",
                 currentBranch = "main",
                 nextBranch = "release/4.0",
                 isBranchChanged = true,
                 isCompileCommandChanged = true,
-            ) to listOf("Git branch and compile command changed", "main", "release/4.0", "assembleRelease"),
+                hasIncomingRecoveryCandidate = false,
+            ) to listOf(
+                "and compile command changed",
+                "fall back to Gradle",
+                "main",
+                "release/4.0",
+                "Previous:",
+                "New:",
+                "assembleRelease",
+                "Back up cache for",
+            ),
         )
 
         val oldPolicy = com.sickworm.intellij.jugg.ide.bean.JuggSettings.cacheBackupOnCompileCommandChange
@@ -252,9 +307,17 @@ class JuggCompileUiHandlerTest {
                 applicationManager.`when`<Application> { ApplicationManager.getApplication() }.thenReturn(application)
                 val handler = createHandler()
                 for ((info, expectedSubstrings) in cases) {
+                    var capturedTitle = ""
                     var capturedContent = ""
+                    var capturedOkButton = ""
+                    var capturedNegativeButton = ""
+                    var capturedLeftButton = ""
                     Mockito.mockConstruction(CommonConfirmDialog::class.java) { dialog, ctx ->
+                        capturedTitle = ctx.arguments()[0] as String
                         capturedContent = ctx.arguments()[1] as String
+                        capturedOkButton = ctx.arguments()[2] as String
+                        capturedNegativeButton = ctx.arguments()[3] as String
+                        capturedLeftButton = ctx.arguments()[5] as String
                         Mockito.`when`(dialog.checkBox).thenReturn(com.intellij.ui.components.JBCheckBox())
                         Mockito.`when`(dialog.showAndGet()).thenReturn(true)
                     }.use {
@@ -263,6 +326,10 @@ class JuggCompileUiHandlerTest {
                             handler.confirmBackupOnCompileCommandChange(info),
                         )
                     }
+                    Assert.assertEquals("Back up compilation cache before switching", capturedTitle)
+                    Assert.assertEquals("Back up", capturedOkButton)
+                    Assert.assertEquals("Don't back up", capturedNegativeButton)
+                    Assert.assertEquals("Cancel", capturedLeftButton)
                     for (sub in expectedSubstrings) {
                         Assert.assertTrue("Expected '$sub' in dialog HTML: $capturedContent", capturedContent.contains(sub))
                     }

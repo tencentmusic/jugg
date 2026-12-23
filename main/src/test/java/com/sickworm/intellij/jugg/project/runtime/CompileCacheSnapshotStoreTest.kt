@@ -1693,6 +1693,7 @@ class CompileCacheSnapshotStoreTest {
             assertEquals(1, prompts.size)
             assertTrue(prompts[0].isBranchChanged)
             assertFalse(prompts[0].isCompileCommandChanged)
+            assertFalse(prompts[0].hasIncomingRecoveryCandidate)
             assertEquals("main", prompts[0].currentBranch)
             assertEquals("feature1", prompts[0].nextBranch)
 
@@ -1890,6 +1891,7 @@ class CompileCacheSnapshotStoreTest {
             assertTrue("Returning to main must auto-recover despite quota=2: $returnMain", returnMain.isSuccess)
             assertFalse(returnMain.isGradleCompile)
             assertEquals(1, prompts.size)
+            assertTrue("Returning to main with a saved snapshot must flag hasIncomingRecoveryCandidate", prompts[0].hasIncomingRecoveryCandidate)
             assertTrue("Quota pressure (2/2) must trigger eviction warning", prompts[0].willEvictByCount)
             assertTrue("Evicted snapshot must be 'other', not incoming 'main'", prompts[0].evictedSnapshotLabels.any { it.contains("other") })
             assertEquals(listOf("Backing up compilation cache", "Restoring compilation cache"), progressTitles)

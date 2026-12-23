@@ -288,6 +288,7 @@ class CompileCacheSnapshotStore(
                 nextBranch = inspection.nextBranch,
                 isBranchChanged = inspection.isBranchChanged,
                 isCompileCommandChanged = inspection.isCompileCommandChanged,
+                hasIncomingRecoveryCandidate = protectedFromEvictionSnapshotId != null,
             ),
             snapshotBranchOverride = if (inspection.isBranchChanged) inspection.currentBranch else null,
             snapshotHeadCommitOverride = inspection.snapshotHeadCommitOverride,
