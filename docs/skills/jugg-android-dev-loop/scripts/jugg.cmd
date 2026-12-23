@@ -27,5 +27,4 @@ exit /b 127
 :run
 "%PYTHON%" %PYTHON_ARGS% "%SCRIPT_DIR%jugg.py" --console=rich %*
 set "EXIT_CODE=%ERRORLEVEL%"
-endlocal
-exit /b %EXIT_CODE%
+endlocal & exit /b %EXIT_CODE%
