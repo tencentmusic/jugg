@@ -2,6 +2,7 @@ package com.sickworm.intellij.jugg.project.change
 
 import com.sickworm.intellij.jugg.compiler.CompileFile
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
+import com.sickworm.intellij.jugg.deploy.DeployFileStateTracker
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.project.dependency.IDependencyChangeManager
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
@@ -16,8 +17,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.inOrder
@@ -32,6 +36,10 @@ import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 
 class FileChangeManagerTest {
+
+    @Rule
+    @JvmField
+    val temporaryFolder = TemporaryFolder()
 
     private val fileChangesHandler = mock<IFileChangesHandler>()
     private val deployFileManager = mock<DeployFileManager>()
@@ -230,11 +238,65 @@ class FileChangeManagerTest {
         return ChangedFile(type, file, file.parentFile, ModuleInfo.virtualModule)
     }
 
-    private class RecordingFileChangeMonitor : IFileChangeMonitor {
+    @Test
+    fun `monitor callback should flush pending host writes before snapshot deduplication`() {
+        val sourceFile = temporaryFolder.newFile("MainActivity.kt").apply {
+            writeText("class MainActivity\n\n")
+        }
+        val initialChanged = changedFile(CompileFile.Type.Kotlin, sourceFile)
+        val tracker = DeployFileStateTracker()
+        tracker.addChangedFiles(listOf(initialChanged))
+        tracker.updateUncompiledFiles(
+            listOf(CompileFile(CompileFile.Type.Kotlin, sourceFile, sourceFile.parentFile, ModuleInfo.virtualModule)),
+            emptyList(),
+        )
+        assertTrue(tracker.isNoFileChanges())
+
+        val monitor = RecordingFileChangeMonitor { flushedFiles ->
+            assertEquals(listOf(sourceFile), flushedFiles)
+            sourceFile.writeText("class MainActivity")
+            sourceFile.setLastModified(sourceFile.lastModified() + 1_000L)
+        }
+        whenever(fileChangesHandler.filter(listOf(sourceFile))).thenReturn(listOf(changedFile(CompileFile.Type.Kotlin, sourceFile)))
+        doAnswer { invocation ->
+            @Suppress("UNCHECKED_CAST")
+            tracker.addChangedFiles(invocation.getArgument(0) as List<ChangedFile>)
+            Unit
+        }.whenever(deployFileManager).addChangedFile(any())
+
+        manager.start(monitor) {}
+        monitor.notifyChanges(listOf(sourceFile), emptyList())
+
+        assertEquals(listOf(listOf(sourceFile)), monitor.flushedBatches)
+        assertFalse(tracker.isNoFileChanges())
+        assertEquals(listOf(sourceFile), tracker.getUncompiledFiles().map { it.file })
+    }
+
+    @Test
+    fun `monitor callback should skip flushing when all events are filtered out`() {
+        val ignoredFile = File("/project/build/jugg/log/compile_latest.log")
+        val monitor = RecordingFileChangeMonitor()
+        whenever(fileChangesHandler.filter(listOf(ignoredFile))).thenReturn(emptyList())
+
+        manager.start(monitor) {}
+        monitor.notifyChanges(listOf(ignoredFile), emptyList())
+
+        assertTrue(monitor.flushedBatches.isEmpty())
+    }
+
+    private class RecordingFileChangeMonitor(
+        private val onFlushPendingWrites: (List<File>) -> Unit = {},
+    ) : IFileChangeMonitor {
         private lateinit var listener: FileChangesListener
+        val flushedBatches = mutableListOf<List<File>>()
 
         override fun startListen(listener: FileChangesListener) {
             this.listener = listener
+        }
+
+        override fun flushPendingWrites(changedFiles: List<File>) {
+            flushedBatches.add(changedFiles)
+            onFlushPendingWrites(changedFiles)
         }
 
         fun notifyChanges(changedFiles: List<File>, deletedFiles: List<File>) {

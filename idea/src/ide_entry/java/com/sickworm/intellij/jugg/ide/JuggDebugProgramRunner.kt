@@ -12,8 +12,13 @@ import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.GenericProgramRunner
 import com.intellij.execution.ui.RunContentDescriptor
 import com.intellij.execution.ui.RunContentManager
+import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.newvfs.ManagingFS
+import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.CancellationException
 
 /**
  * ProgramRunner for Jugg Debug actions.
@@ -91,9 +96,31 @@ private class JuggDebugRunContentPresenter : IJuggDebugRunContentPresenter {
 private class JuggRunPreflight : IJuggRunPreflight {
     override fun prepare(project: Project) {
         FileDocumentManager.getInstance().saveAllDocuments()
+        flushPendingVfsUpdatesIfSupported()
         val saveAndSyncHandler = SaveAndSyncHandler.getInstance()
         saveAndSyncHandler.refreshOpenFiles()
         saveAndSyncHandler.scheduleRefresh()
+    }
+
+    private fun flushPendingVfsUpdatesIfSupported() {
+        val managingFs = runCatching { ManagingFS.getInstance() }.getOrNull() ?: return
+        val method = runCatching { managingFs.javaClass.getMethod("flushPendingUpdatesOrNotify") }.getOrNull()
+            ?: runCatching { managingFs.javaClass.getMethod("flushPendingUpdates") }.getOrNull()
+            ?: return
+        try {
+            method.invoke(managingFs)
+        } catch (e: InvocationTargetException) {
+            val cause = e.targetException ?: e
+            if (cause is ProcessCanceledException || cause is CancellationException) {
+                throw cause
+            }
+            Logger.getInstance("JuggDebugProgramRunner").debug("Flush pending VFS updates failed", cause)
+        } catch (e: Throwable) {
+            if (e is ProcessCanceledException || e is CancellationException) {
+                throw e
+            }
+            Logger.getInstance("JuggDebugProgramRunner").debug("Flush pending VFS updates failed", e)
+        }
     }
 }
 

@@ -21,12 +21,15 @@ class FileChangeManager(
     private val logger: Logger,
 ) {
     private val fileProcessingLock = Any()
+    @Volatile
+    private var monitor: IFileChangeMonitor? = null
 
     fun init(projectRootDir: File, modules: Map<String, ModuleInfo>) {
         gitFileChangesDetector.init(projectRootDir, modules)
     }
 
     fun start(monitor: IFileChangeMonitor, onProcessed: (FileChangeResult) -> Unit) {
+        this.monitor = monitor
         var monitorFailed = false
         try {
             monitor.startListen(object : FileChangesListener {
@@ -116,6 +119,10 @@ class FileChangeManager(
         }
         val filteredChanges = fileChangesHandler.filter(changedFiles)
         if (filteredChanges.isEmpty()) return FileChangeResult.EMPTY
+        if (source == FileChangeSource.MONITOR) {
+            // IntelliJ 2026.2+ (AsyncableLocalFileSystemImpl) fires afterVfsChange before async disk writes land.
+            monitor?.flushPendingWrites(filteredChanges.map { it.file })
+        }
         logger.debug("Detect file changed (size=${filteredChanges.size}): ${filteredChanges.map { it.file.name }}")
         deployFileManager.addChangedFile(filteredChanges)
         updateChangedBuildFilesIfNeeded(source, filteredChanges)

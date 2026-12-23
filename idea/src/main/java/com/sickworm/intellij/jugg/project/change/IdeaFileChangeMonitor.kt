@@ -1,18 +1,26 @@
 package com.sickworm.intellij.jugg.project.change
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.AsyncFileListener
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.ManagingFS
 import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
 import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
 import com.sickworm.intellij.jugg.logger.JuggLogger
+import kotlinx.coroutines.CancellationException
 import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 import java.nio.file.Paths
+import java.util.Optional
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Listen file changes in project by Intellij callback
@@ -32,6 +40,20 @@ class IdeaFileChangeMonitor(
     override fun startListen(listener: FileChangesListener) {
         this.listener = listener
         initIdeEventOnce()
+    }
+
+    override fun flushPendingWrites(changedFiles: List<File>) {
+        if (changedFiles.isEmpty()) return
+        val managingFs = try {
+            ManagingFS.getInstance()
+        } catch (e: Throwable) {
+            if (e is CancellationException || e is ProcessCanceledException) {
+                throw e
+            }
+            logger.debug("ManagingFS unavailable while flushing pending writes", e)
+            return
+        } ?: return
+        flushPendingVfsUpdates(managingFs, logger)
     }
 
     private var isInitIdeEvent = false
@@ -117,4 +139,33 @@ class IdeaFileChangeMonitor(
         logger.debug("${project.basePath} dispose")
     }
 
+}
+
+private val flushPendingUpdatesMethodCache = ConcurrentHashMap<Class<*>, Optional<Method>>()
+
+/**
+ * Flushes IntelliJ 2026.2+ asynchronous local VFS writes (AsyncableLocalFileSystemImpl) to disk
+ * before Jugg inspects file mtime/length snapshots or source contents.
+ */
+internal fun flushPendingVfsUpdates(managingFs: Any, logger: Logger) {
+    val method = flushPendingUpdatesMethodCache.computeIfAbsent(managingFs.javaClass) { clazz ->
+        val resolved = runCatching { clazz.getMethod("flushPendingUpdatesOrNotify") }.getOrNull()
+            ?: runCatching { clazz.getMethod("flushPendingUpdates") }.getOrNull()
+        Optional.ofNullable(resolved)
+    }.orElse(null) ?: return
+
+    try {
+        method.invoke(managingFs)
+    } catch (e: InvocationTargetException) {
+        val cause = e.targetException ?: e
+        if (cause is CancellationException || cause is ProcessCanceledException) {
+            throw cause
+        }
+        logger.debug("Flush pending VFS updates failed", cause)
+    } catch (e: Throwable) {
+        if (e is CancellationException || e is ProcessCanceledException) {
+            throw e
+        }
+        logger.debug("Flush pending VFS updates failed", e)
+    }
 }

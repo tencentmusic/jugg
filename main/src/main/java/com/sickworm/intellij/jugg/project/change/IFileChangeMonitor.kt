@@ -6,6 +6,9 @@ import java.io.File
 interface IFileChangeMonitor : AutoCloseable {
     fun startListen(listener: FileChangesListener)
 
+    /** Ensures asynchronous host writes for [changedFiles] are visible on disk before inspection. */
+    fun flushPendingWrites(changedFiles: List<File>) = Unit
+
     override fun close() = Unit
 }
 

@@ -1,6 +1,6 @@
 # Engineering: IDE Plugin Layer
 
-> Last verified: 2026-12-19
+> Last verified: 2026-12-24
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Scope and Entry Points
@@ -30,6 +30,7 @@ project open -> JuggInitializer / JuggLoader -> JuggManagerCreator.create() -> J
 - `[GradleSyncState single subscription]` `JuggProjectManagerListener` registers one reflective 3-arg `GradleSyncState.subscribe` listener per project (bound to disposal). Newer Studio forwards it to root-aware topics—subscribing to both duplicates Sync events. `SUCCEEDED` refreshes project info, resets `hasRun`, and reconciles Run Configurations; `SKIPPED` reconciles without marking Sync succeeded; `STARTED`/`FAILED` update dependency-sync state.
 - `[IdeaCompileEnvironmentSource / IdeaPlatformApi]` Loads IntelliJ's GUI shell env (`PATH`, process-env fallback) and resolves `JAVA_HOME` (Gradle JVM preferred over project/module Java SDK; Android SDK is never a Java SDK) and `ANDROID_HOME`. The same host env runs local project-info dry runs before remote builds (`LocalGradleCompileClient.buildCompileEnv()`).
 - `[IdeaFileChangeMonitor / FileChangeManager]` Converts VFS events into serialized per-Runtime batches; `DeployStateManager` blocks compile while persisting a batch. Background `source_files.db` writes must enter the Project Runtime Lock so displaced Runtimes cannot mutate state. Directory events prune against project + external module roots and exclude *local* build dirs by module path, never remote build paths.
+- `[Async VFS write flush (IntelliJ 2026.2+)]` `AsyncableLocalFileSystemImpl` fires `afterVfsChange()` before async disk writes land. For non-empty filtered monitor batches, `FileChangeManager` calls `IFileChangeMonitor.flushPendingWrites()` off-EDT before `addChangedFile()` (`IdeaFileChangeMonitor` & `JuggDebugProgramRunner` preflight reflectively call `ManagingFS.flushPendingUpdatesOrNotify()` / `flushPendingUpdates()`) so `DeployFileStateTracker` never drops edits on stale disk snapshots.
 
 ## 4. Run Configuration Reconciliation
 
