@@ -1565,6 +1565,7 @@ class CompileCacheSnapshotStoreTest {
             setHostCompilingAction = { hostCompilingFlag = it },
             reloadAction = { bridge.reloadAfterCacheImport(emptySet()) },
             resetBuildStateAction = {
+                depChangeManager.onEndBuilding(isSuccess = false, isCancelled = true)
                 depChangeManager.init(repo, compileContextManager.compileContext)
                 buildFileChanged = false
                 whatBuildFileChanged = ""
@@ -1590,11 +1591,14 @@ class CompileCacheSnapshotStoreTest {
 
         class GradleFallbackStopped : RuntimeException()
         val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        val oldMaxFilePoints = JuggSettings.maxCompileSourceFilePoints
         try {
             JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
             val prompts = mutableListOf<com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo>()
             val progressTitles = mutableListOf<String>()
+            val dialogOrder = mutableListOf<String>()
             var buildChoice = com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.FALLBACK
+            var tooManyChoice = com.sickworm.intellij.jugg.compiler.ui.TooManyChangesConfirmResult.FALLBACK
             var backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
             var rpcMode = false
             var fallbackBalloonCount = 0
@@ -1606,10 +1610,18 @@ class CompileCacheSnapshotStoreTest {
                     override val isRpcMode: Boolean get() = rpcMode
                     override val isCanceled: Boolean get() = canceledFlag
                     override fun cancel() { canceledFlag = true }
-                    override fun confirmBuildChanges(changedBuildFiles: List<Pair<File, File?>>) = buildChoice
+                    override fun confirmBuildChanges(changedBuildFiles: List<Pair<File, File?>>): com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult {
+                        dialogOrder += "buildChanges"
+                        return buildChoice
+                    }
+                    override fun confirmTooManyChanges(info: com.sickworm.intellij.jugg.compiler.TooManyChangesInfo): com.sickworm.intellij.jugg.compiler.ui.TooManyChangesConfirmResult {
+                        dialogOrder += "tooManyChanges"
+                        return tooManyChoice
+                    }
                     override fun confirmBackupOnCompileCommandChange(
                         info: com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo,
                     ): com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult {
+                        dialogOrder += "backup"
                         prompts += info
                         return backupChoice
                     }
@@ -1642,6 +1654,7 @@ class CompileCacheSnapshotStoreTest {
             runGit(repo, "add", "app/build.gradle")
             runGit(repo, "commit", "-q", "-m", "main pull")
             val mainPullCommit = git.getLastCommitHash()!!
+            dialogOrder.clear()
             enteredGradle = false
             try {
                 fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
@@ -1650,38 +1663,20 @@ class CompileCacheSnapshotStoreTest {
             }
             assertTrue("Same-branch pull build.gradle change should fall back to Gradle", enteredGradle)
             assertTrue("Same-branch pull must NOT trigger branch-switch backup prompt", prompts.isEmpty())
+            assertEquals(listOf("buildChanges"), dialogOrder)
             assertEquals(0, fixture.store.listSnapshots(false).data["count"])
 
             seedBaseline(repo, "apk-main-v2", compileCommand = cmd)
             assertTrue(fixture.reload())
 
-            // 3. Switch main -> feature1, cancel Build file changes -> no backup prompt.
+            // 3. Switch main -> feature1 (no feature1 snapshot yet): backup dialog MUST precede Build file changes;
+            //    canceling backup stops immediately BEFORE Build file changes, fallback balloon, and Gradle.
             runGit(repo, "checkout", "-q", "feature1")
-            buildChoice = com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.CANCEL
-            prompts.clear()
-            val cancelBuildRes = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
-            assertFalse(cancelBuildRes.isSuccess)
-            assertTrue("Cancel on Build file changes must not prompt cache backup", prompts.isEmpty())
-
-            // 4. RPC mode never prompts or backs up on branch switch.
-            rpcMode = true
             buildChoice = com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.FALLBACK
-            enteredGradle = false
-            try {
-                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
-            } catch (_: GradleFallbackStopped) {
-                enteredGradle = true
-            }
-            assertTrue(enteredGradle)
-            assertTrue("RPC mode must never prompt on branch switch", prompts.isEmpty())
-            assertEquals(0, fixture.store.listSnapshots(false).data["count"])
-            rpcMode = false
-
-            // 5. Fallback then CANCEL in backup dialog -> stops BEFORE fallback balloon & Gradle.
-            fixture.resetBuildState()
             backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.CANCEL
             fallbackBalloonCount = 0
             prompts.clear()
+            dialogOrder.clear()
             enteredGradle = false
             val cancelBackupRes = try {
                 fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
@@ -1694,17 +1689,40 @@ class CompileCacheSnapshotStoreTest {
             assertFalse("Canceling backup dialog must not enter Gradle", enteredGradle)
             assertEquals(0, fallbackBalloonCount)
             assertTrue(canceledFlag)
+            assertEquals("Backup dialog must precede and short-circuit Build file changes on Cancel", listOf("backup"), dialogOrder)
             assertEquals(1, prompts.size)
             assertTrue(prompts[0].isBranchChanged)
             assertFalse(prompts[0].isCompileCommandChanged)
             assertEquals("main", prompts[0].currentBranch)
             assertEquals("feature1", prompts[0].nextBranch)
 
-            // 6. Confirm backup -> saves main under main's slot with main's commit (never falsely matches feature1!).
+            // 4. Skip backup then CANCEL Build file changes -> backup runs first, then Build file changes aborts cleanly without re-prompting.
             fixture.resetBuildState()
-            backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+            backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.SKIP
+            buildChoice = com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.CANCEL
             prompts.clear()
-            progressTitles.clear()
+            dialogOrder.clear()
+            enteredGradle = false
+            val cancelBuildRes = try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+                null
+            }
+            assertNotNull(cancelBuildRes)
+            assertFalse(cancelBuildRes!!.isSuccess)
+            assertFalse("Canceling Build file changes must not enter Gradle", enteredGradle)
+            assertTrue(canceledFlag)
+            assertEquals(listOf("backup", "buildChanges"), dialogOrder)
+            assertEquals(1, prompts.size)
+            assertEquals(0, fixture.store.listSnapshots(false).data["count"])
+
+            // 5. RPC mode never prompts or backs up on branch switch.
+            fixture.resetBuildState()
+            rpcMode = true
+            buildChoice = com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.FALLBACK
+            prompts.clear()
+            dialogOrder.clear()
             enteredGradle = false
             try {
                 fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
@@ -1712,6 +1730,27 @@ class CompileCacheSnapshotStoreTest {
                 enteredGradle = true
             }
             assertTrue(enteredGradle)
+            assertTrue("RPC mode must never prompt on branch switch", prompts.isEmpty())
+            assertEquals(listOf("buildChanges"), dialogOrder)
+            assertEquals(0, fixture.store.listSnapshots(false).data["count"])
+            rpcMode = false
+
+            // 6. Confirm backup then fallback in Build file changes -> prompts backup ONCE before Build file changes,
+            //    saves main under main's slot with main's commit (never falsely matches feature1!), and does NOT re-prompt before Gradle.
+            fixture.resetBuildState()
+            backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+            buildChoice = com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.FALLBACK
+            prompts.clear()
+            progressTitles.clear()
+            dialogOrder.clear()
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertEquals(listOf("backup", "buildChanges"), dialogOrder)
             assertEquals(1, prompts.size)
             assertEquals(listOf("Backing up compilation cache"), progressTitles)
             assertNull(
@@ -1723,8 +1762,65 @@ class CompileCacheSnapshotStoreTest {
             assertEquals(1, listed.size)
             assertEquals("main", listed[0]["branch"])
             assertEquals(mainPullCommit, listed[0]["headCommit"])
+
+            // 7. TooManyChanges on branch switch (no target snapshot yet): backup dialog MUST also precede TooManyChanges.
+            runGit(repo, "checkout", "-q", "main")
+            runGit(repo, "checkout", "-q", "-b", "feature2")
+            File(repo, "app/src/main/java/com/demo/Feature2.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass Feature2\n")
+            }
+            runGit(repo, "add", "app/src/main/java/com/demo/Feature2.kt")
+            runGit(repo, "commit", "-q", "-m", "feature2 kotlin change")
+
+            runGit(repo, "checkout", "-q", "main")
+            seedBaseline(repo, "apk-main-v3", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            JuggSettings.maxCompileSourceFilePoints = 1
+
+            // 7a. Cancel backup on TooManyChanges -> stops BEFORE confirmTooManyChanges and Gradle.
+            runGit(repo, "checkout", "-q", "feature2")
+            backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.CANCEL
+            tooManyChoice = com.sickworm.intellij.jugg.compiler.ui.TooManyChangesConfirmResult.FALLBACK
+            fallbackBalloonCount = 0
+            prompts.clear()
+            dialogOrder.clear()
+            enteredGradle = false
+            val cancelTooManyBackupRes = try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+                null
+            }
+            assertNotNull(cancelTooManyBackupRes)
+            assertFalse(cancelTooManyBackupRes!!.isSuccess)
+            assertFalse("Canceling backup before TooManyChanges must not enter Gradle", enteredGradle)
+            assertEquals(0, fallbackBalloonCount)
+            assertTrue(canceledFlag)
+            assertEquals("Backup dialog must precede and short-circuit TooManyChanges on Cancel", listOf("backup"), dialogOrder)
+            assertEquals(1, prompts.size)
+            assertEquals("main", prompts[0].currentBranch)
+            assertEquals("feature2", prompts[0].nextBranch)
+
+            // 7b. Confirm backup then FALLBACK in TooManyChanges -> prompts backup ONCE before TooManyChanges, then enters Gradle.
+            backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+            tooManyChoice = com.sickworm.intellij.jugg.compiler.ui.TooManyChangesConfirmResult.FALLBACK
+            prompts.clear()
+            progressTitles.clear()
+            dialogOrder.clear()
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertEquals(listOf("backup", "tooManyChanges"), dialogOrder)
+            assertEquals(1, prompts.size)
+            assertEquals(listOf("Backing up compilation cache"), progressTitles)
         } finally {
             JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+            JuggSettings.maxCompileSourceFilePoints = oldMaxFilePoints
         }
     }
 

@@ -16,8 +16,8 @@
     - `baselineBranch == currentBranch`（同分支 `git pull` / `commit` / `rebase` 后降级）→ 不触发分支备份。
     - `baselineBranch != currentBranch`（包括切到另一具名分支或从具名分支切到 detached HEAD）→ 触发备份评估。
   - **两个覆盖前触发点（同一次 Run 至多触发一次）**：
-    1. `attemptAutoRecoverBeforeFallback()` 命中目标快照、即将覆盖当前活动基线前（传入 `protectedFromEvictionSnapshotId = candidate.id` 保护即将恢复的快照不被淘汰）；
-    2. `doCompile()` 确认无法增量且即将进入 `gradleCompile()` 之前（位于 `Build file changes` / `TooManyChanges` 等确认框之后、发 fallback 通知与启动 Gradle 之前；用户在备份框点 Cancel 时直接中止本次 Run）。
+    1. `attemptAutoRecoverBeforeFallback()` 在确认无目标快照提前返回**之前**即评估切换备份：有目标快照时传入 `protectedFromEvictionSnapshotId = candidate.id` 保护即将恢复的快照不被淘汰；无目标快照时同样先于 `TooManyChanges` / `Build file changes` 等降级确认框提示备份（与编译命令切换优先级一致），用户在备份框点 Cancel 时直接中止本次 Run；
+    2. `doCompile()` 确认无法增量且即将进入 `gradleCompile()` 之前（兜底覆盖未经过 `attemptAutoRecoverBeforeFallback()` 的降级路径，例如 `No file changes -> Fallback` 或纯设备异常降级；若已在前置步骤评估过则因 `attemptedSwitchBackupThisCompile` 跳过、不重复弹窗）。
     - 编译命令变化与分支切换同时发生时合并为单次弹窗；不做增量污染标记。
 - **单组三态策略**：
   - 保留现有全局设置 key `cacheBackupOnCompileCommandChange`（`ask` / `auto` / `never`，默认 `ask`）以维持配置、CLI 和 E2E 兼容，更新其 Control Panel 展示名称与描述。

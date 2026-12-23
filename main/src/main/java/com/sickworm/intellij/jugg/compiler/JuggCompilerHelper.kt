@@ -466,6 +466,9 @@ class JuggCompilerHelper(
             if (tryAutoRecover(reason)) {
                 return finishAfterEmbeddedCheck()
             }
+            if (uiHandler.isCanceled) {
+                return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
+            }
             logger.info("$reason, forcing Gradle full compile.")
             return CompileTaskResult.incrementalFailed(true, reason)
         }
@@ -487,6 +490,9 @@ class JuggCompilerHelper(
             if (externalBuildSources.all { it.file.exists() } && tryAutoRecover(reason)) {
                 return finishAfterEmbeddedCheck()
             }
+            if (uiHandler.isCanceled) {
+                return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
+            }
             logger.info("$reason, forcing Gradle full compile.")
             return CompileTaskResult.incrementalFailed(true, reason)
         }
@@ -502,6 +508,9 @@ class JuggCompilerHelper(
                 if (tryAutoRecover(reason)) {
                     return finishAfterEmbeddedCheck()
                 }
+                if (uiHandler.isCanceled) {
+                    return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
+                }
                 logger.info("External source changes require a derivable Gradle command, forcing Gradle full compile.")
                 return CompileTaskResult.incrementalFailed(true, reason)
             }
@@ -510,6 +519,9 @@ class JuggCompilerHelper(
         getInitialFullCompileReason()?.let { reason ->
             if (tryAutoRecover(reason)) {
                 return finishAfterEmbeddedCheck()
+            }
+            if (uiHandler.isCanceled) {
+                return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
             }
             return CompileTaskResult.incrementalFailed(true, reason)
         }
@@ -527,6 +539,9 @@ class JuggCompilerHelper(
             if (tryAutoRecover(GRADLE_PROJECT_INFO_UNAVAILABLE)) {
                 return finishAfterEmbeddedCheck()
             }
+            if (uiHandler.isCanceled) {
+                return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
+            }
             logger.info("Gradle project info unavailable, forcing Gradle full compile.")
             return CompileTaskResult.incrementalFailed(true, GRADLE_PROJECT_INFO_UNAVAILABLE)
         }
@@ -538,6 +553,9 @@ class JuggCompilerHelper(
         if (isLastGradleCompileFailed) {
             if (tryAutoRecover("Last Gradle full compile failed")) {
                 return finishAfterEmbeddedCheck()
+            }
+            if (uiHandler.isCanceled) {
+                return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
             }
             val deployState = deployStateManager.updateDeployState()
             logger.info("Deploy state ${deployStateManager.deployState} not ready for incremental compile. Return.")
@@ -581,6 +599,9 @@ class JuggCompilerHelper(
         if (!deployState.isReadyIncCompile) {
             if (deployState.ideDeployState.state == IdeDeployState.State.OK && tryAutoRecover(deployState.msg)) {
                 return finishAfterEmbeddedCheck()
+            }
+            if (uiHandler.isCanceled) {
+                return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
             }
             logger.info("Deploy state $deployState not ready for incremental compile. Return.")
             return CompileTaskResult.incrementalFailed(true, deployState.msg)
@@ -686,13 +707,18 @@ class JuggCompilerHelper(
             return false
         }
         val candidate = store.findAutoRecoveryCandidate(options.buildTarget, options.compileCommand)
-            ?: return false
 
+        // Evaluate switch backup before returning on a missing candidate so the backup prompt precedes
+        // TooManyChanges and Build file changes dialogs (matching compile-command switch order).
         if (!uiHandler.isRpcMode && !deployHistoryManager.isLastFullCompileFailed) {
-            maybeBackupBeforeBaselineSwitch(options, uiHandler, incomingCandidateId = candidate.id)
+            maybeBackupBeforeBaselineSwitch(options, uiHandler, incomingCandidateId = candidate?.id)
             if (uiHandler.isCanceled) {
                 return false
             }
+        }
+
+        if (candidate == null) {
+            return false
         }
 
         // Isolate the candidate reload from any in-flight Git jobs scheduled for the previous baseline.
