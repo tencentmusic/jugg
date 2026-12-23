@@ -150,7 +150,12 @@ open class JuggCompileUiHandler(
             doNotAskAction = { rememberChoice = true },
             checkBoxText = "Remember my choice (can be changed in Settings)",
         )
-        recordConfirm("Back up cache on compile command change", confirm)
+        val actionTitle = if (info.isBranchChanged && !info.isCompileCommandChanged) {
+            "Back up cache on branch switch"
+        } else {
+            "Back up cache on compile command change"
+        }
+        recordConfirm(actionTitle, confirm)
         val result = when (confirm) {
             ConfirmResult.POSITIVE -> CacheSwitchBackupConfirmResult.BACKUP
             ConfirmResult.NEGATIVE -> CacheSwitchBackupConfirmResult.SKIP
@@ -315,12 +320,33 @@ open class JuggCompileUiHandler(
     private fun buildSwitchBackupPromptHtml(info: CacheSwitchBackupPromptInfo): String {
         val currentCmd = escapeHtml(info.currentCompileCommand)
         val nextCmd = escapeHtml(info.nextCompileCommand)
+        val currentBranch = info.currentBranch?.let { escapeHtml(it) }
+        val nextBranch = info.nextBranch?.let { escapeHtml(it) } ?: "detached HEAD"
         val quotaWarning = buildQuotaWarningHtml(info)
+        val headline = when {
+            info.isBranchChanged && info.isCompileCommandChanged ->
+                "Git branch and compile command changed. Back up the current baseline so switching back can reuse incremental compilation?"
+            info.isBranchChanged ->
+                "Git branch changed. Back up the current baseline so switching back can reuse incremental compilation?"
+            else ->
+                "Compile command changed. Back up the current baseline so switching back can reuse incremental compilation?"
+        }
         return buildString {
             append("<html>")
-            append("<p>Compile command changed. Back up the current baseline so switching back can reuse incremental compilation?</p>")
-            append("<p><b>Current:</b> <code>").append(currentCmd).append("</code><br>")
-            append("<b>Next:</b> <code>").append(nextCmd).append("</code></p>")
+            append("<p>").append(headline).append("</p>")
+            append("<p>")
+            if (info.isBranchChanged && currentBranch != null) {
+                append("<b>Current branch:</b> <code>").append(currentBranch).append("</code><br>")
+                append("<b>Next branch:</b> <code>").append(nextBranch).append("</code>")
+                if (info.isCompileCommandChanged) {
+                    append("<br>")
+                }
+            }
+            if (info.isCompileCommandChanged || !info.isBranchChanged) {
+                append("<b>Current:</b> <code>").append(currentCmd).append("</code><br>")
+                append("<b>Next:</b> <code>").append(nextCmd).append("</code>")
+            }
+            append("</p>")
             if (quotaWarning != null) {
                 append("<p>").append(quotaWarning).append("</p>")
             }

@@ -133,14 +133,14 @@ interface CacheProgressReporter {
     }
 }
 
-/** User choice for backing up the active baseline before switching compile commands in the IDE. */
+/** User choice for backing up the active baseline before switching branch or compile command in the IDE. */
 enum class CacheSwitchBackupConfirmResult {
     BACKUP,
     SKIP,
     CANCEL,
 }
 
-/** Metadata rendered by the IDE confirmation dialog before switching compile commands. */
+/** Metadata rendered by the IDE confirmation dialog before switching branch or compile command. */
 data class CacheSwitchBackupPromptInfo(
     val currentCompileCommand: String,
     val nextCompileCommand: String,
@@ -154,4 +154,8 @@ data class CacheSwitchBackupPromptInfo(
     val evictedSnapshotLabels: List<String>,
     val quotaBlocked: Boolean,
     val quotaBlockedReason: String? = null,
+    val currentBranch: String? = null,
+    val nextBranch: String? = null,
+    val isBranchChanged: Boolean = false,
+    val isCompileCommandChanged: Boolean = true,
 )

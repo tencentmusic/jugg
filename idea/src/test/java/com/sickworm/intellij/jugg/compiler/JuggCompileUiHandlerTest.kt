@@ -193,4 +193,126 @@ class JuggCompileUiHandlerTest {
 
         Mockito.verify(runToolWindow).activate(null)
     }
+
+    @Test
+    fun `confirmBackupOnCompileCommandChange renders branch, command, and combined switch prompts`() {
+        val application = Mockito.mock(Application::class.java)
+        Mockito.doAnswer { invocation ->
+            invocation.getArgument<Runnable>(0).run()
+            null
+        }.`when`(application).invokeAndWait(Mockito.any(Runnable::class.java))
+
+        val baseInfo = CacheSwitchBackupPromptInfo(
+            currentCompileCommand = "./gradlew :app:assembleDebug",
+            nextCompileCommand = "./gradlew :app:assembleDebug",
+            currentProjectSnapshotCount = 1,
+            maxSnapshotsPerProject = 3,
+            currentGlobalSizeBytes = 1024L,
+            maxTotalSizeBytes = 10L * 1024 * 1024 * 1024,
+            estimatedBytes = 512L,
+            willEvictByCount = false,
+            willEvictBySize = false,
+            evictedSnapshotLabels = emptyList(),
+            quotaBlocked = false,
+        )
+
+        val cases = listOf(
+            baseInfo.copy(
+                currentBranch = "main",
+                nextBranch = "feature/pay",
+                isBranchChanged = true,
+                isCompileCommandChanged = false,
+                willEvictByCount = true,
+                currentProjectSnapshotCount = 3,
+                evictedSnapshotLabels = listOf(":app:assembleDebug (old-branch)"),
+            ) to listOf("Git branch changed", "main", "feature/pay", "Cache snapshot limit reached (3/3)", "old-branch"),
+            baseInfo.copy(
+                currentBranch = "main",
+                nextBranch = null,
+                isBranchChanged = true,
+                isCompileCommandChanged = false,
+            ) to listOf("Git branch changed", "main", "detached HEAD"),
+            baseInfo.copy(
+                nextCompileCommand = "./gradlew :app:assembleRelease",
+                isBranchChanged = false,
+                isCompileCommandChanged = true,
+            ) to listOf("Compile command changed", "assembleDebug", "assembleRelease"),
+            baseInfo.copy(
+                nextCompileCommand = "./gradlew :app:assembleRelease",
+                currentBranch = "main",
+                nextBranch = "release/4.0",
+                isBranchChanged = true,
+                isCompileCommandChanged = true,
+            ) to listOf("Git branch and compile command changed", "main", "release/4.0", "assembleRelease"),
+        )
+
+        val oldPolicy = com.sickworm.intellij.jugg.ide.bean.JuggSettings.cacheBackupOnCompileCommandChange
+        try {
+            Mockito.mockStatic(ApplicationManager::class.java).use { applicationManager ->
+                applicationManager.`when`<Application> { ApplicationManager.getApplication() }.thenReturn(application)
+                val handler = createHandler()
+                for ((info, expectedSubstrings) in cases) {
+                    var capturedContent = ""
+                    Mockito.mockConstruction(CommonConfirmDialog::class.java) { dialog, ctx ->
+                        capturedContent = ctx.arguments()[1] as String
+                        Mockito.`when`(dialog.checkBox).thenReturn(com.intellij.ui.components.JBCheckBox())
+                        Mockito.`when`(dialog.showAndGet()).thenReturn(true)
+                    }.use {
+                        Assert.assertEquals(
+                            CacheSwitchBackupConfirmResult.BACKUP,
+                            handler.confirmBackupOnCompileCommandChange(info),
+                        )
+                    }
+                    for (sub in expectedSubstrings) {
+                        Assert.assertTrue("Expected '$sub' in dialog HTML: $capturedContent", capturedContent.contains(sub))
+                    }
+                }
+
+                // Remember choice persists "never" on negative decline and "auto" on positive confirm.
+                val branchOnlyInfo = baseInfo.copy(
+                    currentBranch = "main",
+                    nextBranch = "feature/pay",
+                    isBranchChanged = true,
+                    isCompileCommandChanged = false,
+                )
+                Mockito.mockConstruction(CommonConfirmDialog::class.java) { dialog, _ ->
+                    val checked = com.intellij.ui.components.JBCheckBox().apply { isSelected = true }
+                    Mockito.`when`(dialog.checkBox).thenReturn(checked)
+                    Mockito.`when`(dialog.showAndGet()).thenReturn(false)
+                    Mockito.`when`(dialog.isClickCloseButton).thenReturn(false)
+                    Mockito.`when`(dialog.isClickLeftButton).thenReturn(false)
+                }.use {
+                    Assert.assertEquals(
+                        CacheSwitchBackupConfirmResult.SKIP,
+                        handler.confirmBackupOnCompileCommandChange(branchOnlyInfo),
+                    )
+                }
+                Assert.assertEquals(
+                    com.sickworm.intellij.jugg.ide.bean.JuggSettings.CACHE_BACKUP_NEVER,
+                    com.sickworm.intellij.jugg.ide.bean.JuggSettings.cacheBackupOnCompileCommandChange,
+                )
+
+                Mockito.mockConstruction(CommonConfirmDialog::class.java) { dialog, _ ->
+                    val checked = com.intellij.ui.components.JBCheckBox().apply { isSelected = true }
+                    Mockito.`when`(dialog.checkBox).thenReturn(checked)
+                    Mockito.`when`(dialog.showAndGet()).thenReturn(true)
+                }.use {
+                    Assert.assertEquals(
+                        CacheSwitchBackupConfirmResult.BACKUP,
+                        handler.confirmBackupOnCompileCommandChange(branchOnlyInfo),
+                    )
+                }
+                Assert.assertEquals(
+                    com.sickworm.intellij.jugg.ide.bean.JuggSettings.CACHE_BACKUP_AUTO,
+                    com.sickworm.intellij.jugg.ide.bean.JuggSettings.cacheBackupOnCompileCommandChange,
+                )
+            }
+        } finally {
+            if (oldPolicy == com.sickworm.intellij.jugg.ide.bean.JuggSettings.CACHE_BACKUP_ASK) {
+                com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor().reset("cacheBackupOnCompileCommandChange")
+            } else {
+                com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor().set("cacheBackupOnCompileCommandChange", oldPolicy)
+            }
+        }
+    }
 }

@@ -152,6 +152,7 @@ class TestIdeCacheRecovery(unittest.TestCase):
         )
         orig_branch = _run_git(self.workspace.project_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
         snap_id: Optional[str] = None
+        branch_b_snap_id: Optional[str] = None
         branch_b = "ide-e2e/cache-branch-b"
 
         try:
@@ -201,11 +202,26 @@ class TestIdeCacheRecovery(unittest.TestCase):
             snap_b = launch_probe_and_read_snapshot(self.device)
             self.assertEqual(snap_b.get("java"), "java_ide_branch_b", snap_b)
 
-            # 4. Switch back to branch A, edit Kotlin probe, and trigger normal IDEA Run -> must auto-recover without Gradle
-            #    and without prompting BuildChangesConfirmDialog!
+            # 4. Switch back to branch A, edit Kotlin probe, and trigger normal IDEA Run -> must prompt to back up
+            #    branch B before overwriting, auto-recover branch A without Gradle, and skip BuildChangesConfirmDialog!
             _run_git(self.workspace.project_dir, "checkout", "-q", orig_branch)
             self.workspace.replace_text(KOTLIN_PROBE_REL, '= "kotlin_v1"', '= "kotlin_ide_recovered"')
             client.refresh_file_changes()
+
+            client.invoke(
+                "com.sickworm.intellij.jugg.ide.e2e.IdeE2eServer",
+                "clearQueuedDialogResults",
+                [],
+                include_project_dir=False,
+                edt=False,
+            ).raise_for_error("clearQueuedDialogResults before returning to branch A")
+            client.invoke(
+                "com.sickworm.intellij.jugg.ide.e2e.IdeE2eServer",
+                "queueDialogResult",
+                ["POSITIVE", False],
+                include_project_dir=False,
+                edt=False,
+            ).raise_for_error("queueDialogResult(POSITIVE) for branch-switch backup")
 
             prev_id = client.latest_run_id()
             self.assertEqual(client.run_configuration("run", "jugg_e2e_app"), "jugg_e2e_app")
@@ -220,6 +236,25 @@ class TestIdeCacheRecovery(unittest.TestCase):
                 "INCREMENTAL",
                 f"Expected IDEA Run to auto-recover and compile incrementally, got: {recovered_summary}",
             )
+
+            captured_dialog = client.invoke(
+                "com.sickworm.intellij.jugg.ide.e2e.IdeE2eServer",
+                "lastInterceptedDialog",
+                [],
+                include_project_dir=False,
+                edt=False,
+            ).raise_for_error("lastInterceptedDialog after branch-switch backup")
+            self.assertIsInstance(captured_dialog, dict, f"Expected branch-switch backup dialog: {captured_dialog}")
+            self.assertEqual(captured_dialog.get("title"), "Back up compilation cache before switching")
+            self.assertIn(branch_b, captured_dialog.get("content", ""))
+            self.assertIn(orig_branch, captured_dialog.get("content", ""))
+
+            listed_after_return = cli.cache("list", timeout=60)
+            self.assertTrue(listed_after_return.ok, listed_after_return.stdout)
+            snaps = listed_after_return.data.get("snapshots") or []
+            branch_b_entries = [s for s in snaps if s.get("branch") == branch_b]
+            self.assertTrue(branch_b_entries, f"Expected branch B snapshot to be backed up: {listed_after_return.stdout}")
+            branch_b_snap_id = branch_b_entries[0].get("id")
 
             logs = read_combined_jugg_logs(self.workspace.project_dir, self.studio)
             self.assertIn(
@@ -238,11 +273,22 @@ class TestIdeCacheRecovery(unittest.TestCase):
             self.assertEqual(snap_a.get("java"), "java_v1", f"Branch B leaked into IDE branch A: {snap_a}")
             self.assertEqual(snap_a.get("kotlin"), "kotlin_ide_recovered", snap_a)
         finally:
-            if snap_id is not None:
-                try:
-                    cli.cache("drop", snap_id, timeout=60)
-                except Exception:
-                    pass
+            try:
+                client.invoke(
+                    "com.sickworm.intellij.jugg.ide.e2e.IdeE2eServer",
+                    "clearQueuedDialogResults",
+                    [],
+                    include_project_dir=False,
+                    edt=False,
+                )
+            except Exception:
+                pass
+            for sid in (branch_b_snap_id, snap_id):
+                if sid is not None:
+                    try:
+                        cli.cache("drop", sid, timeout=60)
+                    except Exception:
+                        pass
             _run_git(self.workspace.project_dir, "checkout", "--", KOTLIN_PROBE_REL, check=False)
             _run_git(self.workspace.project_dir, "checkout", "-q", orig_branch, check=False)
             _run_git(self.workspace.project_dir, "branch", "-D", branch_b, check=False)
@@ -406,7 +452,7 @@ class TestIdeMultiVariantCacheRecovery(unittest.TestCase):
         # 1. Configure cache snapshot settings through Control Panel controller and verify model snapshot.
         self._update_panel_setting(
             "cacheBackupOnCompileCommandChange",
-            "Back up cache when compile command changes",
+            "Back up cache when switching branch or compile command",
             "auto",
         )
         self._update_panel_setting(
@@ -505,7 +551,7 @@ class TestIdeMultiVariantCacheRecovery(unittest.TestCase):
             # 1. Switch policy to "ask" and tighten per-project quota to 2 via Control Panel.
             self._update_panel_setting(
                 "cacheBackupOnCompileCommandChange",
-                "Back up cache when compile command changes",
+                "Back up cache when switching branch or compile command",
                 "ask",
             )
             self._update_panel_setting(

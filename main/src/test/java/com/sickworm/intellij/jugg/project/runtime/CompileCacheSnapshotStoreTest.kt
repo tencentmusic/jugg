@@ -1090,10 +1090,12 @@ class CompileCacheSnapshotStoreTest {
             listOf(ApkInfo(listOf(ApkFileUnit("com.demo", "app", true, apkFile)), "com.demo")),
             mapOf("app" to appModule),
         )
-        val head = (GitManager.createGitManagerAndTrySearchParent(projectDir) as GitManager).getLastCommitHash()!!
+        val gitManager = GitManager.createGitManagerAndTrySearchParent(projectDir) as GitManager
+        val head = gitManager.getLastCommitHash()!!
+        val branch = gitManager.getCurrentBranchName()
         File(pm.deployHistoryDbDir, "logs").deleteRecursively()
         File(pm.deployHistoryDbDir, "forced_recompile_paths.json").delete()
-        DeployHistoryData(head, emptyMap(), 0, emptyMap())
+        DeployHistoryData(head, emptyMap(), 0, emptyMap(), gitBranch = branch)
             .save(File(pm.deployHistoryDbDir, "deploy_history.json"))
         pm.historyProjectDirFile.parentFile.mkdirs()
         pm.historyProjectDirFile.writeText(projectDir.path)
@@ -1416,6 +1418,566 @@ class CompileCacheSnapshotStoreTest {
         assertTrue("Expected auto-recovery to clear failed full-build state and skip Gradle: $result", result.isSuccess)
         assertFalse("Must not fall back to Gradle after snapshot auto-recovery", result.isGradleCompile)
         assertFalse("last_full_compile_failed_flag must be cleared", historyManager.isLastFullCompileFailed)
+    }
+
+    private class BranchSwitchTestFixture(
+        val repo: File,
+        val pathManager: JuggPathManager,
+        val snapshotsDir: File,
+        val historyManager: DeployHistoryManager,
+        val compileContextManager: CompileContextManager,
+        val depChangeManager: IDependencyChangeManager,
+        val store: CompileCacheSnapshotStore,
+        val compilerHelper: JuggCompilerHelper,
+        private val setHostCompilingAction: (Boolean) -> Unit,
+        private val reloadAction: () -> Boolean,
+        private val resetBuildStateAction: () -> Unit,
+    ) {
+        fun setHostCompiling(value: Boolean) = setHostCompilingAction(value)
+        fun reload(): Boolean = reloadAction()
+        fun resetBuildState() = resetBuildStateAction()
+    }
+
+    private fun createBranchSwitchFixture(name: String, cmd: String): BranchSwitchTestFixture {
+        val repo = initGitRepo(name).canonicalFile
+        val pathManager = JuggPathManager(repo)
+        val snapshotsDir = tempFolder.newFolder("$name-snapshots")
+        seedBaseline(repo, "apk-initial", compileCommand = cmd)
+
+        val fileChangesHandler = FileChangesHandler(repo, pathManager.juggRootDir, logger)
+        val historyManager = DeployHistoryManager(pathManager, fileChangesHandler, logger)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
+        val juggServer = mock(JuggServer::class.java)
+        val stateManager = mock(IDeployStateManager::class.java)
+        `when`(stateManager.isInitializingIncrementalCompile).thenReturn(false)
+        `when`(stateManager.hasPendingFileProcessing()).thenReturn(false)
+        var buildFileChanged = false
+        var whatBuildFileChanged = ""
+        `when`(stateManager.isBuildFileChanged).thenAnswer { buildFileChanged }
+        `when`(stateManager.whatBuildFileChanged).thenAnswer { whatBuildFileChanged }
+        org.mockito.Mockito.doAnswer { inv -> buildFileChanged = inv.getArgument(0); null }.`when`(stateManager).isBuildFileChanged = org.mockito.ArgumentMatchers.anyBoolean()
+        org.mockito.Mockito.doAnswer { inv -> whatBuildFileChanged = inv.getArgument(0); null }.`when`(stateManager).whatBuildFileChanged = org.mockito.ArgumentMatchers.anyString()
+        `when`(stateManager.updateDeployState()).thenAnswer {
+            if (buildFileChanged) {
+                com.sickworm.intellij.jugg.deploy.JuggDeployState(
+                    com.sickworm.intellij.jugg.deploy.JuggDeployState.State.READY_FULL_COMPILE,
+                    "$whatBuildFileChanged changed",
+                    com.sickworm.intellij.jugg.deploy.run.IdeDeployState.ok,
+                )
+            } else {
+                com.sickworm.intellij.jugg.deploy.JuggDeployState.READY
+            }
+        }
+        val targetManager = mock(IDeployTargetManager::class.java)
+        val depChangeManager = IDependencyChangeManager.create(logger)
+        val taskRunner = TaskRunnerManager(
+            logger, stateManager, juggServer,
+            object : IHostTaskExecutor {
+                override val isOnEdt = false
+                override fun submit(title: String, cancelText: String, showIndicator: Boolean, action: Runnable) = action.run()
+            },
+            pathManager, "standalone", "test", scope,
+        )
+        val deployFileManager = DeployFileManager(pathManager, taskRunner, logger).also { deployFileManagers += it }
+        val fakeAndroidHome = tempFolder.newFolder("fake-android-sdk-$name").also { sdk ->
+            val androidJar = File(sdk, "platforms/android-34/android.jar").apply { parentFile.mkdirs() }
+            ZipOutputStream(FileOutputStream(androidJar)).use { zip ->
+                zip.putNextEntry(ZipEntry("META-INF/MANIFEST.MF"))
+                zip.write("Manifest-Version: 1.0\n".toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            File(sdk, "build-tools/34.0.0/aapt2").apply { parentFile.mkdirs(); writeText("") }
+        }
+        val envSource = object : ICompileEnvironmentSource {
+            override fun getAndroidHome(logger: com.intellij.openapi.diagnostic.Logger): File = fakeAndroidHome
+            override fun buildCompileEnv(logger: com.intellij.openapi.diagnostic.Logger): List<String> = emptyList()
+        }
+        val compileContextManager = CompileContextManager(
+            pathManager,
+            GradleProjectModelSource(pathManager, logger),
+            deployFileManager,
+            historyManager,
+            com.sickworm.intellij.jugg.compiler.custom.CustomCompilerManager(repo, pathManager.customCompilerDir, juggServer, logger),
+            envSource,
+            com.sickworm.intellij.jugg.compiler.ICompileContext.Scene.IDE,
+            logger,
+        )
+        val localFetchManager = GradleProjectInfoLocalFetchManager(
+            pathManager, compileContextManager, taskRunner, depChangeManager, historyManager, envSource, logger,
+        )
+        val gitDetector = GitFileChangesDetector(historyManager, deployFileManager, taskRunner, logger)
+        val fileChangeManager = com.sickworm.intellij.jugg.project.change.FileChangeManager(
+            fileChangesHandler, deployFileManager, depChangeManager, gitDetector, stateManager, taskRunner, logger,
+        )
+        gitDetector.startListen(object : com.sickworm.intellij.jugg.project.change.FileChangesListener {
+            override fun onFileChanges(changedFiles: List<File>, deletedFiles: List<File>) {
+                fileChangeManager.processFileChanges(
+                    changedFiles,
+                    deletedFiles,
+                    com.sickworm.intellij.jugg.project.change.FileChangeSource.GIT,
+                )
+            }
+        })
+        val runningStatus = JuggRunningTaskStatusManager()
+
+        var hostCompilingFlag = true
+        val bridge = object : ICompileCacheHostBridge {
+            override val pathManager = pathManager
+            override val deployHistoryManager: IDeployHistoryManager = historyManager
+            override val deployFileManager: DeployFileManager = deployFileManager
+            override fun isCompiling() = hostCompilingFlag
+            override fun <T : Any> tryWithProjectWriteLocked(command: String, claimRuntimeOwner: Boolean, action: () -> T): T? = action()
+            override fun reloadAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean {
+                historyManager.invalidateCache()
+                val recover = historyManager.tryGetContextRecoverInfoFromDb(isOnInit = true) ?: return false
+                compileContextManager.setCompileContext(recover.compileContextInfo, reloadProjectModel = true)
+                deployFileManager.init(recover.compileContextInfo.apkInfos, recover.deployedFiles, null)
+                fileChangesHandler.init(compileContextManager.compileContext)
+                depChangeManager.init(repo, compileContextManager.compileContext)
+                buildFileChanged = false
+                whatBuildFileChanged = ""
+                gitDetector.init(repo, compileContextManager.compileContext.modules)
+                return true
+            }
+            override fun clearRuntimeStateAfterCacheRollback() {
+                deployFileManager.init(emptyList(), emptyList(), null)
+            }
+        }
+        val store = CompileCacheSnapshotStore(bridge, logger, snapshotsDir)
+        val compilerHelper = JuggCompilerHelper(
+            pathManager, juggServer, targetManager, stateManager, deployFileManager, historyManager,
+            runningStatus, compileContextManager, fileChangesHandler, depChangeManager,
+            localFetchManager, envSource, gitDetector, taskRunner, logger,
+        )
+        compilerHelper.cacheSnapshotStore = store
+        compilerHelper.juggCompiler = mock(com.sickworm.intellij.jugg.compiler.JuggCompiler::class.java)
+        assertTrue(bridge.reloadAfterCacheImport(emptySet()))
+
+        return BranchSwitchTestFixture(
+            repo = repo,
+            pathManager = pathManager,
+            snapshotsDir = snapshotsDir,
+            historyManager = historyManager,
+            compileContextManager = compileContextManager,
+            depChangeManager = depChangeManager,
+            store = store,
+            compilerHelper = compilerHelper,
+            setHostCompilingAction = { hostCompilingFlag = it },
+            reloadAction = { bridge.reloadAfterCacheImport(emptySet()) },
+            resetBuildStateAction = {
+                depChangeManager.init(repo, compileContextManager.compileContext)
+                buildFileChanged = false
+                whatBuildFileChanged = ""
+            },
+        )
+    }
+
+    @Test
+    fun `branch switch prompts before fallback, skips same-branch pull and build-target switch, and isolates snapshot slots`() {
+        val cmd = "./gradlew :app:assembleDebug"
+        val fixture = createBranchSwitchFixture("snap-branch-fallback", cmd)
+        val repo = fixture.repo
+        val git = GitManager.createGitManagerAndTrySearchParent(repo) as GitManager
+
+        runGit(repo, "checkout", "-q", "-b", "feature1")
+        File(repo, "app/build.gradle").writeText("// feature1 build change\n")
+        runGit(repo, "add", "app/build.gradle")
+        runGit(repo, "commit", "-q", "-m", "feature1 build change")
+
+        runGit(repo, "checkout", "-q", "main")
+        seedBaseline(repo, "apk-main-v1", compileCommand = cmd)
+        assertTrue(fixture.reload())
+
+        class GradleFallbackStopped : RuntimeException()
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        try {
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
+            val prompts = mutableListOf<com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo>()
+            val progressTitles = mutableListOf<String>()
+            var buildChoice = com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.FALLBACK
+            var backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+            var rpcMode = false
+            var fallbackBalloonCount = 0
+            var canceledFlag = false
+
+            fun makeHandler(): CompileUiHandler {
+                canceledFlag = false
+                return object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                    override val isRpcMode: Boolean get() = rpcMode
+                    override val isCanceled: Boolean get() = canceledFlag
+                    override fun cancel() { canceledFlag = true }
+                    override fun confirmBuildChanges(changedBuildFiles: List<Pair<File, File?>>) = buildChoice
+                    override fun confirmBackupOnCompileCommandChange(
+                        info: com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo,
+                    ): com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult {
+                        prompts += info
+                        return backupChoice
+                    }
+                    override fun <T> runWithCacheProgress(title: String, action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T): T {
+                        progressTitles += title
+                        return action(com.sickworm.intellij.jugg.compiler.CacheProgressReporter.NOOP)
+                    }
+                    override fun notifyFallbackByBalloon(reason: String) { fallbackBalloonCount++ }
+                    override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                        if (isGradleCompile) throw GradleFallbackStopped()
+                    }
+                }
+            }
+
+            // 1. Same-branch BuildTarget switch with a DIFFERENT compile command must NOT prompt or back up.
+            val androidTestDiffCmd = createTestCompileOptions(repo, fixture.pathManager, "./gradlew :app:assembleDebugAndroidTest")
+                .copy(buildTarget = BuildTarget.ANDROID_TEST)
+            var enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(androidTestDiffCmd, makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue("Same-branch BuildTarget switch should fall back to Gradle", enteredGradle)
+            assertTrue("Same-branch BuildTarget switch with different command must not prompt", prompts.isEmpty())
+            assertEquals(0, fixture.store.listSnapshots(false).data["count"])
+
+            // 2. Same-branch pull/commit causing build.gradle fallback must NOT prompt or back up.
+            File(repo, "app/build.gradle").writeText("// main pull build change\n")
+            runGit(repo, "add", "app/build.gradle")
+            runGit(repo, "commit", "-q", "-m", "main pull")
+            val mainPullCommit = git.getLastCommitHash()!!
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue("Same-branch pull build.gradle change should fall back to Gradle", enteredGradle)
+            assertTrue("Same-branch pull must NOT trigger branch-switch backup prompt", prompts.isEmpty())
+            assertEquals(0, fixture.store.listSnapshots(false).data["count"])
+
+            seedBaseline(repo, "apk-main-v2", compileCommand = cmd)
+            assertTrue(fixture.reload())
+
+            // 3. Switch main -> feature1, cancel Build file changes -> no backup prompt.
+            runGit(repo, "checkout", "-q", "feature1")
+            buildChoice = com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.CANCEL
+            prompts.clear()
+            val cancelBuildRes = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            assertFalse(cancelBuildRes.isSuccess)
+            assertTrue("Cancel on Build file changes must not prompt cache backup", prompts.isEmpty())
+
+            // 4. RPC mode never prompts or backs up on branch switch.
+            rpcMode = true
+            buildChoice = com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.FALLBACK
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertTrue("RPC mode must never prompt on branch switch", prompts.isEmpty())
+            assertEquals(0, fixture.store.listSnapshots(false).data["count"])
+            rpcMode = false
+
+            // 5. Fallback then CANCEL in backup dialog -> stops BEFORE fallback balloon & Gradle.
+            fixture.resetBuildState()
+            backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.CANCEL
+            fallbackBalloonCount = 0
+            prompts.clear()
+            enteredGradle = false
+            val cancelBackupRes = try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+                null
+            }
+            assertNotNull(cancelBackupRes)
+            assertFalse(cancelBackupRes!!.isSuccess)
+            assertFalse("Canceling backup dialog must not enter Gradle", enteredGradle)
+            assertEquals(0, fallbackBalloonCount)
+            assertTrue(canceledFlag)
+            assertEquals(1, prompts.size)
+            assertTrue(prompts[0].isBranchChanged)
+            assertFalse(prompts[0].isCompileCommandChanged)
+            assertEquals("main", prompts[0].currentBranch)
+            assertEquals("feature1", prompts[0].nextBranch)
+
+            // 6. Confirm backup -> saves main under main's slot with main's commit (never falsely matches feature1!).
+            fixture.resetBuildState()
+            backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+            prompts.clear()
+            progressTitles.clear()
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertEquals(1, prompts.size)
+            assertEquals(listOf("Backing up compilation cache"), progressTitles)
+            assertNull(
+                "Main's backed-up snapshot must NOT falsely match feature1 by headCommit or branch",
+                fixture.store.findAutoRecoveryCandidate(BuildTarget.APP, cmd),
+            )
+            @Suppress("UNCHECKED_CAST")
+            val listed = fixture.store.listSnapshots(false).data["snapshots"] as List<Map<String, Any?>>
+            assertEquals(1, listed.size)
+            assertEquals("main", listed[0]["branch"])
+            assertEquals(mainPullCommit, listed[0]["headCommit"])
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+        }
+    }
+
+    @Test
+    fun `branch ping-pong protects incoming target under quota eviction, same-slot conflict, and fast dedup`() {
+        val cmd = "./gradlew :app:assembleDebug"
+        val fixture = createBranchSwitchFixture("snap-branch-pingpong", cmd)
+        val repo = fixture.repo
+        val git = GitManager.createGitManagerAndTrySearchParent(repo) as GitManager
+        val mainCommitA = git.getLastCommitHash()!!
+
+        // Create branch "other" and branch "feature1" with distinct build.gradle files.
+        runGit(repo, "checkout", "-q", "-b", "other")
+        File(repo, "app/build.gradle").writeText("// other build\n")
+        runGit(repo, "add", "app/build.gradle")
+        runGit(repo, "commit", "-q", "-m", "other build")
+
+        runGit(repo, "checkout", "-q", "-b", "feature1", "main")
+        File(repo, "app/build.gradle").writeText("// feature1 build\n")
+        runGit(repo, "add", "app/build.gradle")
+        runGit(repo, "commit", "-q", "-m", "feature1 build")
+
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        val oldMaxCount = JuggSettings.maxCacheSnapshotsPerProject
+        try {
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
+            JuggSettings.maxCacheSnapshotsPerProject = 2
+
+            // Save oldest snapshot = main@A, newer snapshot = other.
+            fixture.setHostCompiling(false)
+            runGit(repo, "checkout", "-q", "main")
+            seedBaseline(repo, "apk-main-a", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            val saveMain = fixture.store.saveSnapshot(null)
+            assertTrue("save main failed: $saveMain", saveMain.isSuccess)
+            val mainSnapId = saveMain.data["snapshotId"] as String
+
+            Thread.sleep(20)
+            runGit(repo, "checkout", "-q", "other")
+            seedBaseline(repo, "apk-other", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            assertTrue(fixture.store.saveSnapshot(null).isSuccess)
+            fixture.setHostCompiling(true)
+
+            // Active baseline is now unsaved feature1. Returning to main under quota=2 MUST evict "other", NOT incoming "main"!
+            runGit(repo, "checkout", "-q", "feature1")
+            seedBaseline(repo, "apk-feature1", compileCommand = cmd)
+            assertTrue(fixture.reload())
+
+            val prompts = mutableListOf<com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo>()
+            val progressTitles = mutableListOf<String>()
+            val handler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override fun confirmBackupOnCompileCommandChange(
+                    info: com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo,
+                ): com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult {
+                    prompts += info
+                    return com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+                }
+                override fun <T> runWithCacheProgress(title: String, action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T): T {
+                    progressTitles += title
+                    return action(com.sickworm.intellij.jugg.compiler.CacheProgressReporter.NOOP)
+                }
+            }
+
+            runGit(repo, "checkout", "-q", "main")
+            val returnMain = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
+            assertTrue("Returning to main must auto-recover despite quota=2: $returnMain", returnMain.isSuccess)
+            assertFalse(returnMain.isGradleCompile)
+            assertEquals(1, prompts.size)
+            assertTrue("Quota pressure (2/2) must trigger eviction warning", prompts[0].willEvictByCount)
+            assertTrue("Evicted snapshot must be 'other', not incoming 'main'", prompts[0].evictedSnapshotLabels.any { it.contains("other") })
+            assertEquals(listOf("Backing up compilation cache", "Restoring compilation cache"), progressTitles)
+            assertEquals("main", DeployHistoryData.load(File(fixture.pathManager.deployHistoryDbDir, "deploy_history.json"), isUseCache = false)?.gitBranch)
+
+            // Immediately switch back to feature1 -> fast dedup skips prompt & backup for unchanged main!
+            runGit(repo, "checkout", "-q", "feature1")
+            prompts.clear()
+            progressTitles.clear()
+            val returnFeature = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
+            assertTrue("Returning to feature1 must auto-recover: $returnFeature", returnFeature.isSuccess)
+            assertFalse(returnFeature.isGradleCompile)
+            assertTrue("Fast dedup must skip prompt for unchanged main", prompts.isEmpty())
+            assertEquals(listOf("Restoring compilation cache"), progressTitles)
+
+            // Same-slot conflict protection: advance main to commit B (rebuilt, unsaved) while mainSnapId (commit A)
+            // still occupies main's slot. Checking out detached commit A must preserve mainSnapId and auto-recover it!
+            runGit(repo, "checkout", "-q", "main")
+            File(repo, "app/build.gradle").writeText("// main commit B build\n")
+            runGit(repo, "add", "app/build.gradle")
+            runGit(repo, "commit", "-q", "-m", "main commit B")
+            seedBaseline(repo, "apk-main-b", compileCommand = cmd)
+            assertTrue(fixture.reload())
+
+            runGit(repo, "checkout", "-q", "--detach", mainCommitA)
+            prompts.clear()
+            progressTitles.clear()
+            val recoverSameSlot = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
+            assertTrue("Detached commit A must auto-recover mainSnapId without replacing it: $recoverSameSlot", recoverSameSlot.isSuccess)
+            assertFalse(recoverSameSlot.isGradleCompile)
+            assertTrue("Same-slot protected candidate must skip outgoing backup prompt", prompts.isEmpty())
+            assertEquals(listOf("Restoring compilation cache"), progressTitles)
+            assertEquals(mainSnapId, fixture.store.findAutoRecoveryCandidate(BuildTarget.APP, cmd)?.id)
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+            JuggSettings.maxCacheSnapshotsPerProject = oldMaxCount
+        }
+    }
+
+    @Test
+    fun `branch switch backup handles detached HEAD, combined command switch, dialog-time external clean, and worktree copy`() {
+        val cmd = "./gradlew :app:assembleDebug"
+        val cmdOther = "./gradlew :app:assembleRelease"
+        val fixture = createBranchSwitchFixture("snap-branch-edges", cmd)
+        val repo = fixture.repo
+        val git = GitManager.createGitManagerAndTrySearchParent(repo) as GitManager
+        val mainBaseCommit = git.getLastCommitHash()!!
+
+        runGit(repo, "checkout", "-q", "-b", "feature1")
+        File(repo, "app/build.gradle").writeText("// feature1 build\n")
+        runGit(repo, "add", "app/build.gradle")
+        runGit(repo, "commit", "-q", "-m", "feature1 build")
+        val feature1Commit = git.getLastCommitHash()!!
+
+        class GradleFallbackStopped : RuntimeException()
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        try {
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
+            val prompts = mutableListOf<com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo>()
+            var onConfirmHook: (() -> Unit)? = null
+            var backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.SKIP
+            val balloons = mutableListOf<String>()
+
+            fun makeHandler(): CompileUiHandler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override fun confirmBuildChanges(changedBuildFiles: List<Pair<File, File?>>) =
+                    com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.FALLBACK
+                override fun confirmBackupOnCompileCommandChange(
+                    info: com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo,
+                ): com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult {
+                    prompts += info
+                    onConfirmHook?.invoke()
+                    return backupChoice
+                }
+                override fun notifyByBalloon(text: String) { balloons += text }
+                override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                    if (isGradleCompile) throw GradleFallbackStopped()
+                }
+            }
+
+            // 1. Combined branch + compile command change prompts ONCE with both flags set.
+            runGit(repo, "checkout", "-q", "main")
+            seedBaseline(repo, "apk-main-combined", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            runGit(repo, "checkout", "-q", "feature1")
+            prompts.clear()
+            var enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmdOther), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertEquals("Combined branch + command switch must prompt only once", 1, prompts.size)
+            assertTrue(prompts[0].isBranchChanged)
+            assertTrue(prompts[0].isCompileCommandChanged)
+            assertEquals("main", prompts[0].currentBranch)
+            assertEquals("feature1", prompts[0].nextBranch)
+            assertEquals(cmd, prompts[0].currentCompileCommand)
+            assertEquals(cmdOther, prompts[0].nextCompileCommand)
+
+            // 2. Named branch -> detached HEAD prompts with nextBranch = null.
+            runGit(repo, "checkout", "-q", "main")
+            seedBaseline(repo, "apk-main-detach", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            runGit(repo, "checkout", "-q", "--detach", feature1Commit)
+            prompts.clear()
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertEquals(1, prompts.size)
+            assertTrue(prompts[0].isBranchChanged)
+            assertEquals("main", prompts[0].currentBranch)
+            assertNull(prompts[0].nextBranch)
+
+            // 3. Baseline built on detached HEAD (gitBranch == null) must NOT prompt when switching to named branch.
+            seedBaseline(repo, "apk-detached-base", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            runGit(repo, "checkout", "-q", "main")
+            prompts.clear()
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertTrue("Detached baseline must not prompt branch-switch backup", prompts.isEmpty())
+
+            // 4. External gradle clean BEFORE assessment skips backup prompt.
+            runGit(repo, "checkout", "-q", "main")
+            seedBaseline(repo, "apk-main-preclean", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            File(repo, "app/build/tmp").deleteRecursively()
+            runGit(repo, "checkout", "-q", "feature1")
+            prompts.clear()
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertTrue("Externally cleaned baseline must skip backup prompt", prompts.isEmpty())
+
+            // 5. External gradle clean WHILE dialog is open must abort export cleanly without publishing empty snapshot.
+            runGit(repo, "checkout", "-q", "main")
+            seedBaseline(repo, "apk-main-midclean", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            runGit(repo, "checkout", "-q", "feature1")
+            prompts.clear()
+            balloons.clear()
+            backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+            onConfirmHook = { File(repo, "app/build/tmp").deleteRecursively() }
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            } finally {
+                onConfirmHook = null
+            }
+            assertTrue("Gradle fallback should still proceed after mid-dialog clean", enteredGradle)
+            assertEquals(1, prompts.size)
+            assertEquals("Must NOT publish a broken snapshot after dialog-time external clean", 0, fixture.store.listSnapshots(false).data["count"])
+            assertTrue("Expected cache backup skipped warning balloon", balloons.any { it.contains("Cache backup skipped") })
+
+            // 6. Cross-worktree copyFrom records target worktree's own branch in target deploy_history.json.
+            runGit(repo, "checkout", "-q", "main")
+            seedBaseline(repo, "apk-main-copy", compileCommand = cmd)
+            val wtDir = File(tempFolder.root, "wt-branch-copy-edges").canonicalFile
+            runGit(repo, "worktree", "add", "-b", "feature-wt", wtDir.absolutePath, mainBaseCommit)
+            val wtHost = TestHostBridge(wtDir, compileTarget = BuildTarget.APP to cmd)
+            val wtStore = CompileCacheSnapshotStore(wtHost, logger, fixture.snapshotsDir)
+            val copyRes = wtStore.copyFrom(repo.absolutePath)
+            assertTrue("copyFrom failed: $copyRes", copyRes.isSuccess)
+            val wtHistory = DeployHistoryData.load(File(wtHost.pathManager.deployHistoryDbDir, "deploy_history.json"), isUseCache = false)
+            assertEquals("feature-wt", wtHistory?.gitBranch)
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+        }
     }
 
     private inner class TestHostBridge(

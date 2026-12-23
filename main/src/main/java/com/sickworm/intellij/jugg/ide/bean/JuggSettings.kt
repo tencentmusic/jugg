@@ -119,7 +119,7 @@ object JuggSettings {
     const val CACHE_BACKUP_AUTO = "auto"
     const val CACHE_BACKUP_NEVER = "never"
 
-    /** IDE behavior when compileCommand changes and a valid baseline exists: "ask", "auto", or "never". */
+    /** IDE behavior before a branch or compile command switch overwrites a valid baseline: "ask", "auto", or "never". */
     var cacheBackupOnCompileCommandChange by setting(CACHE_BACKUP_ASK)
 
     /** limit min compiler error to recreate once */

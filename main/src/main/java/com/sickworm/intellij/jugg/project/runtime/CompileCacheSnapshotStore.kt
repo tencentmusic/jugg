@@ -147,21 +147,28 @@ class CompileCacheSnapshotStore(
     }
 
     /**
-     * Metadata-only assessment before switching compile commands in an already-locked compile transaction.
-     * Detects whether the active baseline is exportable, already backed up identically, or would evict/hit quotas.
+     * Metadata-only assessment before switching branch or compile command in an already-locked compile transaction.
+     * Detects whether a switch occurred, whether the active baseline is exportable, already backed up identically,
+     * or would evict/hit quotas.
      */
     internal fun assessSwitchBackup(
+        nextBuildTarget: BuildTarget,
         nextCompileCommand: String,
         protectedFromEvictionSnapshotId: String? = null,
     ): SwitchBackupAssessment {
-        val inspection = try {
-            copier.inspectActiveBaselineForSwitchBackup(host)
+        val inspectionOutcome = try {
+            copier.inspectActiveBaselineForSwitchBackup(host, nextBuildTarget, nextCompileCommand)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logger.debug("Skipping switch backup assessment due to inspection failure", e)
-            null
-        } ?: return SwitchBackupAssessment.Skip("baselineNotExportable")
+            SwitchBaselineInspectionOutcome.NotExportable
+        }
+        val inspection = when (inspectionOutcome) {
+            is SwitchBaselineInspectionOutcome.NoSwitch -> return SwitchBackupAssessment.Skip("noSwitchDetected")
+            is SwitchBaselineInspectionOutcome.NotExportable -> return SwitchBackupAssessment.Skip("baselineNotExportable")
+            is SwitchBaselineInspectionOutcome.Ready -> inspectionOutcome.inspection
+        }
 
         val index = try {
             readIndexStrict()
@@ -202,8 +209,16 @@ class CompileCacheSnapshotStore(
         ) {
             val safeDir = resolveSafeSnapshotDir(existingInSlot.relativeDir)
             if (safeDir != null && File(safeDir, "manifest.json").isFile) {
-                return SwitchBackupAssessment.AlreadyBackedUp(existingInSlot.id)
+                return SwitchBackupAssessment.AlreadyBackedUp(
+                    snapshotId = existingInSlot.id,
+                    isCompileCommandChanged = inspection.isCompileCommandChanged,
+                )
             }
+        }
+
+        // Never replace the exact snapshot about to be auto-recovered (e.g. detached HEAD matching an older same-slot snapshot).
+        if (existingInSlot != null && existingInSlot.id == protectedFromEvictionSnapshotId) {
+            return SwitchBackupAssessment.Skip("targetSnapshotOccupiesSlot")
         }
 
         val maxPerProject = JuggSettings.maxCacheSnapshotsPerProject.coerceAtLeast(1)
@@ -256,7 +271,7 @@ class CompileCacheSnapshotStore(
         }
 
         return SwitchBackupAssessment.Eligible(
-            CacheSwitchBackupPromptInfo(
+            promptInfo = CacheSwitchBackupPromptInfo(
                 currentCompileCommand = inspection.compileCommand,
                 nextCompileCommand = nextCompileCommand,
                 currentProjectSnapshotCount = currentProjectCount,
@@ -269,7 +284,13 @@ class CompileCacheSnapshotStore(
                 evictedSnapshotLabels = toEvict.map { formatSnapshotLabel(it) },
                 quotaBlocked = quotaBlocked,
                 quotaBlockedReason = quotaBlockedReason,
+                currentBranch = inspection.currentBranch,
+                nextBranch = inspection.nextBranch,
+                isBranchChanged = inspection.isBranchChanged,
+                isCompileCommandChanged = inspection.isCompileCommandChanged,
             ),
+            snapshotBranchOverride = if (inspection.isBranchChanged) inspection.currentBranch else null,
+            snapshotHeadCommitOverride = inspection.snapshotHeadCommitOverride,
         )
     }
 
@@ -280,6 +301,8 @@ class CompileCacheSnapshotStore(
     internal fun saveSnapshotForSwitch(
         protectedFromEvictionSnapshotId: String? = null,
         progress: CacheProgressReporter = CacheProgressReporter.NOOP,
+        overrideSnapshotBranch: String? = null,
+        overrideSnapshotHeadCommit: String? = null,
     ): CacheOperationResult {
         return saveSnapshotInternal(
             name = null,
@@ -287,6 +310,8 @@ class CompileCacheSnapshotStore(
             ignoreHostCompilingCheck = true,
             protectedFromEvictionSnapshotId = protectedFromEvictionSnapshotId,
             progress = progress,
+            overrideSnapshotBranch = overrideSnapshotBranch,
+            overrideSnapshotHeadCommit = overrideSnapshotHeadCommit,
         )
     }
 
@@ -296,6 +321,8 @@ class CompileCacheSnapshotStore(
         ignoreHostCompilingCheck: Boolean,
         protectedFromEvictionSnapshotId: String?,
         progress: CacheProgressReporter,
+        overrideSnapshotBranch: String? = null,
+        overrideSnapshotHeadCommit: String? = null,
     ): CacheOperationResult {
         val startMs = System.currentTimeMillis()
         val normalizedName = normalizeSnapshotName(name)
@@ -355,6 +382,8 @@ class CompileCacheSnapshotStore(
                 alreadyHoldsLock = alreadyHoldsLock,
                 ignoreHostCompilingCheck = ignoreHostCompilingCheck,
                 progress = progress,
+                overrideSnapshotBranch = overrideSnapshotBranch,
+                overrideSnapshotHeadCommit = overrideSnapshotHeadCommit,
             )
             if (!exportResult.isSuccess) {
                 return CacheOperationResult(
@@ -494,6 +523,11 @@ class CompileCacheSnapshotStore(
                             remainingSlots = (maxPerProject - updatedSnapshots.count { it.projectKey == projectKey }).coerceAtLeast(0),
                             remainingBytes = (maxTotalBytes - updatedSnapshots.sumOf { it.logicalSizeBytes } - pendingBytes).coerceAtLeast(0L),
                         )
+                    }
+
+                    // Never replace the protected incoming recovery snapshot occupying this same slot.
+                    if (existingInSlot != null && existingInSlot.id == protectedFromEvictionSnapshotId) {
+                        return@withGlobalResourceLock PublishDecision.ProtectedSlotConflict(existingInSlot.id)
                     }
 
                     // MVCC replacement: if an existing snapshot in this slot is still being read by another
@@ -645,6 +679,19 @@ class CompileCacheSnapshotStore(
                             maxTotalBytes = publishOutcome.maxTotalBytes,
                             costMs = costMs,
                             reused = true,
+                        ),
+                    )
+                }
+                is PublishDecision.ProtectedSlotConflict -> {
+                    CacheOperationResult(
+                        isSuccess = false,
+                        outcome = "skipped",
+                        reason = "targetSnapshotOccupiesSlot",
+                        message = "Skipped backup to preserve the incoming recovery snapshot ${publishOutcome.snapshotId}.",
+                        data = mapOf(
+                            "reason" to "targetSnapshotOccupiesSlot",
+                            "protectedSnapshotId" to publishOutcome.snapshotId,
+                            "costMs" to (System.currentTimeMillis() - startMs),
                         ),
                     )
                 }
@@ -2299,6 +2346,8 @@ class CompileCacheSnapshotStore(
 
         data class Busy(val message: String) : PublishDecision()
 
+        data class ProtectedSlotConflict(val snapshotId: String) : PublishDecision()
+
         data class QuotaExceeded(
             val deficitCount: Int,
             val deficitBytes: Long,
@@ -2339,8 +2388,15 @@ data class AutoRecoveryResult(
 
 sealed class SwitchBackupAssessment {
     data class Skip(val reason: String) : SwitchBackupAssessment()
-    data class AlreadyBackedUp(val snapshotId: String) : SwitchBackupAssessment()
-    data class Eligible(val promptInfo: CacheSwitchBackupPromptInfo) : SwitchBackupAssessment()
+    data class AlreadyBackedUp(
+        val snapshotId: String,
+        val isCompileCommandChanged: Boolean = true,
+    ) : SwitchBackupAssessment()
+    data class Eligible(
+        val promptInfo: CacheSwitchBackupPromptInfo,
+        val snapshotBranchOverride: String? = null,
+        val snapshotHeadCommitOverride: String? = null,
+    ) : SwitchBackupAssessment()
 }
 
 data class SnapshotIndex(

@@ -319,7 +319,7 @@ class JuggControlPanelControllerTest {
         val oldMaxCount = JuggSettings.maxCacheSnapshotsPerProject
         val oldMaxSize = JuggSettings.maxCacheSnapshotSizeGiB
         try {
-            controller.updateSettingValue("cacheBackupOnCompileCommandChange", "Back up cache when compile command changes", "auto")
+            controller.updateSettingValue("cacheBackupOnCompileCommandChange", "Back up cache when switching branch or compile command", "auto")
             controller.updateSettingValue("maxCacheSnapshotsPerProject", "Maximum cache snapshots per project", "5")
             controller.updateSettingValue("maxCacheSnapshotSizeGiB", "Maximum cache snapshot size (GiB)", "20")
 

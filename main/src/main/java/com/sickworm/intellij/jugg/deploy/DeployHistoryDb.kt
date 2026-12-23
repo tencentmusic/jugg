@@ -55,6 +55,9 @@ class DeployHistoryDb(
     private val isRootGitAvailable: Boolean
         get() = gitManager.hasInitGit && (gitManager.getLastCommitHash() != null)
 
+    private fun currentRootGitBranch(): String? =
+        if (isRootGitAvailable) (gitManager as? GitManager)?.getCurrentBranchName() else null
+
     val isAvailable: Boolean
         get() = isRootGitAvailable || hasAvailableSubmoduleGitHistory()
 
@@ -349,7 +352,13 @@ class DeployHistoryDb(
             submoduleGitManager.getLastCommitHash()
         }
 
-        return DeployHistoryData(newCommitHash, subModulesFullCompileGitCommitHash, 0, changedFiles)
+        return DeployHistoryData(
+            fullCompileGitCommitHash = newCommitHash,
+            subModulesFullCompileGitCommitHash = subModulesFullCompileGitCommitHash,
+            incDeployTimes = 0,
+            changedFiles = changedFiles,
+            gitBranch = currentRootGitBranch(),
+        )
     }
 
     private fun updateBuildFilesAfterFullBuild(newDeployHistoryData: DeployHistoryData) {
@@ -413,6 +422,7 @@ class DeployHistoryDb(
         nextIncDeployHistoryData = deployHistoryData.copy(
             changedFiles = (deployHistoryData.changedFiles ?: emptyMap()) + newDeployedFiles,
             incDeployTimes = deployHistoryData.incDeployTimes + 1,
+            gitBranch = currentRootGitBranch(),
         )
 
         // print log file
@@ -705,6 +715,8 @@ data class DeployHistoryData(
      */
     val changedFiles: Map<String, Long>?,
     val version: Int = LATEST_VERSION,
+    /** Root Git branch active when this history entry was recorded, or null for detached HEAD / non-root Git / legacy v2 files. */
+    val gitBranch: String? = null,
 ) {
 
     val hasValidGitHistory: Boolean

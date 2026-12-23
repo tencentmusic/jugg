@@ -85,6 +85,7 @@ class JuggCompilerHelper(
     var cacheSnapshotStore: CompileCacheSnapshotStore? = null
 
     private var allowLargeIncrementalThisCompile = false
+    private var attemptedSwitchBackupThisCompile = false
 
     private val gradleCompileClientManager = GradleCompileClientManager(
         pathManager.projectDir, compileEnvironmentSource, logger,
@@ -171,6 +172,7 @@ class JuggCompilerHelper(
         isAndroidTestRun: Boolean,
     ): CompileTaskResult {
         allowLargeIncrementalThisCompile = false
+        attemptedSwitchBackupThisCompile = false
         if (deployStateManager.isInitializingIncrementalCompile) {
             logger.info("Waiting Jugg initializing finish...")
             while (deployStateManager.isInitializingIncrementalCompile) {
@@ -236,6 +238,13 @@ class JuggCompilerHelper(
                     logger.warn("Running again without changing any files will fall back to a Gradle build.\n")
                 }
                 return incrementalResult
+            }
+        }
+
+        if (!uiHandler.isRpcMode && !deployHistoryManager.isLastFullCompileFailed) {
+            maybeBackupBeforeBaselineSwitch(options, uiHandler, incomingCandidateId = null)
+            if (uiHandler.isCanceled) {
+                return CompileTaskResult.incrementalCanceled(startTime)
             }
         }
 
@@ -463,12 +472,6 @@ class JuggCompilerHelper(
 
         val lastCompileCommand = deployHistoryManager.getFullBuildInfo()?.compileCommand
         if (lastCompileCommand != null && lastCompileCommand != options.compileCommand) {
-            if (!uiHandler.isRpcMode && !isLastGradleCompileFailed) {
-                maybeBackupBeforeCompileCommandChange(options, uiHandler)
-                if (uiHandler.isCanceled) {
-                    return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
-                }
-            }
             if (tryAutoRecover("Compile command changed")) {
                 return finishAfterEmbeddedCheck()
             }
@@ -550,6 +553,9 @@ class JuggCompilerHelper(
         if (tooManyChanges != null && tryAutoRecover("Too many file changes")) {
             return finishAfterEmbeddedCheck()
         }
+        if (uiHandler.isCanceled) {
+            return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
+        }
 
         checkFilesFallback(deployFileManager.getUncompiledFiles(), uiHandler = uiHandler)?.let {
             return it
@@ -562,6 +568,9 @@ class JuggCompilerHelper(
             if (!isAlreadyDecided && JuggSettings.isEnableInjectGradleCompile && changedBuildFiles.isNotEmpty()) {
                 if (tryAutoRecover("${changedBuildFiles.first().file.name} changed")) {
                     return finishAfterEmbeddedCheck()
+                }
+                if (uiHandler.isCanceled) {
+                    return CompileTaskResult.incrementalCanceled(System.currentTimeMillis())
                 }
             }
             checkLibraryIncrementalCompile(options, uiHandler) // user may cancel in this step
@@ -580,10 +589,14 @@ class JuggCompilerHelper(
         return finishAfterEmbeddedCheck()
     }
 
-    private fun maybeBackupBeforeCompileCommandChange(
+    private fun maybeBackupBeforeBaselineSwitch(
         options: JuggGradleCompileOptions,
         uiHandler: CompileUiHandler,
+        incomingCandidateId: String?,
     ) {
+        if (attemptedSwitchBackupThisCompile) {
+            return
+        }
         val store = cacheSnapshotStore ?: return
         if (uiHandler.isForceGradleCompile || uiHandler.isGradleCacheRefreshRequested || uiHandler.isCanceled) {
             return
@@ -592,26 +605,33 @@ class JuggCompilerHelper(
         if (policy == JuggSettings.CACHE_BACKUP_NEVER) {
             return
         }
-        val incomingCandidateId = store.findAutoRecoveryCandidate(options.buildTarget, options.compileCommand)?.id
+        attemptedSwitchBackupThisCompile = true
         val assessment = store.assessSwitchBackup(
+            nextBuildTarget = options.buildTarget,
             nextCompileCommand = options.compileCommand,
             protectedFromEvictionSnapshotId = incomingCandidateId,
         )
-        val promptInfo = when (assessment) {
+        val eligible = when (assessment) {
             is SwitchBackupAssessment.Skip -> {
-                logger.debug("Skipping compile-command switch cache backup: ${assessment.reason}")
+                if (assessment.reason != "noSwitchDetected") {
+                    logger.debug("Skipping switch cache backup: ${assessment.reason}")
+                }
                 return
             }
             is SwitchBackupAssessment.AlreadyBackedUp -> {
-                logger.debug("Skipping compile-command switch cache backup; active baseline already matches ${assessment.snapshotId}.")
+                if (assessment.isCompileCommandChanged) {
+                    logger.debug("Skipping compile-command switch cache backup; active baseline already matches ${assessment.snapshotId}.")
+                } else {
+                    logger.debug("Skipping branch switch cache backup; active baseline already matches ${assessment.snapshotId}.")
+                }
                 return
             }
-            is SwitchBackupAssessment.Eligible -> assessment.promptInfo
+            is SwitchBackupAssessment.Eligible -> assessment
         }
 
         val shouldBackup = when (policy) {
             JuggSettings.CACHE_BACKUP_AUTO -> true
-            JuggSettings.CACHE_BACKUP_ASK -> when (uiHandler.confirmBackupOnCompileCommandChange(promptInfo)) {
+            JuggSettings.CACHE_BACKUP_ASK -> when (uiHandler.confirmBackupOnCompileCommandChange(eligible.promptInfo)) {
                 CacheSwitchBackupConfirmResult.BACKUP -> true
                 CacheSwitchBackupConfirmResult.SKIP -> false
                 CacheSwitchBackupConfirmResult.CANCEL -> {
@@ -630,6 +650,8 @@ class JuggCompilerHelper(
                 store.saveSnapshotForSwitch(
                     protectedFromEvictionSnapshotId = incomingCandidateId,
                     progress = progress,
+                    overrideSnapshotBranch = eligible.snapshotBranchOverride,
+                    overrideSnapshotHeadCommit = eligible.snapshotHeadCommitOverride,
                 )
             }
         } catch (_: java.util.concurrent.CancellationException) {
@@ -637,7 +659,7 @@ class JuggCompilerHelper(
             uiHandler.cancel()
             return
         } catch (e: Exception) {
-            logger.warn("Compilation cache backup failed before compile command switch; continuing.", e)
+            logger.warn("Compilation cache backup failed before baseline switch; continuing.", e)
             uiHandler.notifyByBalloon("Cache backup failed: ${e.message ?: e.javaClass.simpleName}")
             return
         }
@@ -645,9 +667,11 @@ class JuggCompilerHelper(
             return
         }
         if (saveResult.isSuccess) {
-            logger.info("Backed up compilation cache snapshot ${saveResult.data["snapshotId"]} before switching compile command.")
+            logger.info("Backed up compilation cache snapshot ${saveResult.data["snapshotId"]} before baseline switch.")
+        } else if (saveResult.reason == "targetSnapshotOccupiesSlot") {
+            logger.debug("Skipping switch cache backup to preserve incoming recovery snapshot: ${saveResult.message}")
         } else {
-            logger.warn("Compilation cache backup skipped before compile command switch: ${saveResult.message}")
+            logger.warn("Compilation cache backup skipped before baseline switch: ${saveResult.message}")
             uiHandler.notifyByBalloon("Cache backup skipped: ${saveResult.message}")
         }
     }
@@ -663,6 +687,13 @@ class JuggCompilerHelper(
         }
         val candidate = store.findAutoRecoveryCandidate(options.buildTarget, options.compileCommand)
             ?: return false
+
+        if (!uiHandler.isRpcMode && !deployHistoryManager.isLastFullCompileFailed) {
+            maybeBackupBeforeBaselineSwitch(options, uiHandler, incomingCandidateId = candidate.id)
+            if (uiHandler.isCanceled) {
+                return false
+            }
+        }
 
         // Isolate the candidate reload from any in-flight Git jobs scheduled for the previous baseline.
         gitChangeChecker.cancelAsyncCheck()

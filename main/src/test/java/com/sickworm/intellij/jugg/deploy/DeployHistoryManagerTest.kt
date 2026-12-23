@@ -84,6 +84,7 @@ class DeployHistoryManagerTest {
                         if (isWindows) 901992344 else 2808648208 // "/r/n" vs "/n"
                 ),
                 2,
+                gitManager.getCurrentBranchName(),
             ), deployHistoryData)
         }
 
@@ -107,7 +108,75 @@ class DeployHistoryManagerTest {
                         if (isWindows) 3934764329 else 1715140577 // "/r/n" vs "/n"
                 ),
                 2,
+                gitManager.getCurrentBranchName(),
             ), deployHistoryData)
+        }
+    }
+
+    @Test
+    fun `deploy history persists gitBranch across full and incremental deploys and loads legacy v2 json`() {
+        val tempRoot = Files.createTempDirectory("jugg_history_branch").toFile()
+        try {
+            File(tempRoot, "app/src/A.kt").apply { parentFile.mkdirs(); writeText("class A") }
+            val runGit: (Array<out String>) -> Unit = { args ->
+                val proc = ProcessBuilder(listOf("git") + args).directory(tempRoot).redirectErrorStream(true).start()
+                val out = proc.inputStream.bufferedReader().readText()
+                check(proc.waitFor() == 0) { "git ${args.joinToString(" ")} failed: $out" }
+            }
+            runGit(arrayOf("init", "-b", "main"))
+            runGit(arrayOf("config", "user.email", "test@jugg.dev"))
+            runGit(arrayOf("config", "user.name", "Jugg Test"))
+            runGit(arrayOf("add", "."))
+            runGit(arrayOf("commit", "-q", "-m", "initial"))
+
+            val tempPathManager = JuggPathManager(tempRoot)
+            val tempFileChangesHandler = FileChangesHandler(tempPathManager.projectDir, tempPathManager.juggRootDir, logger)
+            val moduleA = mockModule.copy(name = "app", moduleRootDir = File(tempRoot, "app"), projectRootDir = tempRoot)
+            val apkFile = File(tempRoot, "app/build/app-debug.apk").apply { parentFile.mkdirs(); writeText("apk") }
+            val apkInfos = listOf(com.sickworm.intellij.jugg.apk.ApkInfo(apkFile, "com.example.branch"))
+            val historyManager = DeployHistoryManager(tempPathManager, tempFileChangesHandler, logger)
+            val historyFile = File(tempPathManager.deployHistoryDbDir, "deploy_history.json")
+
+            // 1. Full build records active branch.
+            historyManager.reInitAfterFullCompiled(
+                FullBuildInfo("./gradlew :app:assembleDebug", BuildTarget.APP, System.currentTimeMillis()),
+                apkInfos,
+                mapOf(moduleA.name to moduleA),
+                System.currentTimeMillis(),
+            )
+            assertEquals("main", DeployHistoryData.load(historyFile, isUseCache = false)?.gitBranch)
+
+            // 2. Uncommitted/aborted incremental compile on another branch does not overwrite deploy_history.json.
+            runGit(arrayOf("checkout", "-q", "-b", "feature/login"))
+            historyManager.beforeIncrementalCompile(emptyList())
+            assertEquals("main", DeployHistoryData.load(historyFile, isUseCache = false)?.gitBranch)
+
+            // 3. Committed incremental deploy updates gitBranch to the deployed branch.
+            historyManager.updateHistoryOnAfterDeployed(emptyList())
+            assertEquals("feature/login", DeployHistoryData.load(historyFile, isUseCache = false)?.gitBranch)
+
+            // 4. Detached HEAD records null gitBranch on full build.
+            val headCommit = GitManager(tempRoot).getLastCommitHash()!!
+            runGit(arrayOf("checkout", "-q", "--detach", headCommit))
+            historyManager.reInitAfterFullCompiled(
+                FullBuildInfo("./gradlew :app:assembleDebug", BuildTarget.APP, System.currentTimeMillis()),
+                apkInfos,
+                mapOf(moduleA.name to moduleA),
+                System.currentTimeMillis(),
+            )
+            assertNull(DeployHistoryData.load(historyFile, isUseCache = false)?.gitBranch)
+
+            // 5. Legacy v2 JSON without gitBranch loads cleanly with gitBranch == null.
+            historyFile.writeText(
+                """{"fullCompileGitCommitHash":"$headCommit","subModulesFullCompileGitCommitHash":{},"incDeployTimes":0,"changedFiles":{},"version":2}""",
+            )
+            DeployHistoryData.invalidateCache(historyFile)
+            val legacy = DeployHistoryData.load(historyFile, isUseCache = false)
+            assertNotNull(legacy)
+            assertEquals(headCommit, legacy.fullCompileGitCommitHash)
+            assertNull(legacy.gitBranch)
+        } finally {
+            tempRoot.deleteRecursively()
         }
     }
 

@@ -515,11 +515,15 @@ class CompileCacheCopier(
 
     /**
      * Metadata-only inspection of the current active baseline inside an already-locked project.
-     * Returns null when the active baseline cannot be exported cleanly.
+     * Returns [SwitchBaselineInspectionOutcome.NoSwitch] when neither branch nor same-target compile command changed,
+     * [SwitchBaselineInspectionOutcome.NotExportable] when the baseline cannot be exported cleanly,
+     * or [SwitchBaselineInspectionOutcome.Ready] with snapshot ownership and size metadata.
      */
     internal fun inspectActiveBaselineForSwitchBackup(
         host: ICompileCacheHostBridge,
-    ): ActiveBaselineSwitchInspection? {
+        nextBuildTarget: BuildTarget,
+        nextCompileCommand: String,
+    ): SwitchBaselineInspectionOutcome {
         val sourcePathManager = host.pathManager
         val sourceProjectDir = runCatching { sourcePathManager.projectDir.canonicalFile }
             .getOrElse { sourcePathManager.projectDir.absoluteFile.normalize() }
@@ -529,43 +533,62 @@ class CompileCacheCopier(
             logger = logger,
         )
         if (File(sourcePathManager.juggRootDir, ".dirty").exists()) {
-            return null
+            return SwitchBaselineInspectionOutcome.NotExportable
         }
         if (sourceCompileContextDb.isLastFullCompileFailed || !sourceCompileContextDb.hasBeenFullCompiled) {
-            return null
+            return SwitchBaselineInspectionOutcome.NotExportable
         }
-        val fullBuildInfo = sourceCompileContextDb.getFullBuildInfoFromDb() ?: return null
-        val compileCommand = fullBuildInfo.compileCommand?.takeIf { it.isNotBlank() } ?: return null
-        if (hasSensitiveArguments(compileCommand)) return null
-        val compileContextInfo = sourceCompileContextDb.readCompileContextReadOnly() ?: return null
+        val fullBuildInfo = sourceCompileContextDb.getFullBuildInfoFromDb()
+            ?: return SwitchBaselineInspectionOutcome.NotExportable
+        val compileCommand = fullBuildInfo.compileCommand?.takeIf { it.isNotBlank() }
+            ?: return SwitchBaselineInspectionOutcome.NotExportable
         val sourceHistoryDb = DeployHistoryDb(
             projectDir = sourceProjectDir,
             dbDir = sourcePathManager.deployHistoryDbDir,
             fileChangesHandler = FileChangesHandler(sourceProjectDir, sourcePathManager.juggRootDir, logger),
             logger = logger,
         )
-        val deployHistoryData = sourceHistoryDb.readDeployHistoryDataReadOnly() ?: return null
+        val deployHistoryData = sourceHistoryDb.readDeployHistoryDataReadOnly()
+            ?: return SwitchBaselineInspectionOutcome.NotExportable
         if (!deployHistoryData.hasValidGitHistory || deployHistoryData.fullCompileGitCommitHash.isNullOrBlank()) {
-            return null
+            return SwitchBaselineInspectionOutcome.NotExportable
+        }
+        val gitManager = GitManager.createGitManagerAndTrySearchParent(sourceProjectDir) as? GitManager
+            ?: return SwitchBaselineInspectionOutcome.NotExportable
+        if (!gitManager.hasInitGit) return SwitchBaselineInspectionOutcome.NotExportable
+        val currentHead = gitManager.getLastCommitHash()
+            ?: return SwitchBaselineInspectionOutcome.NotExportable
+        val currentBranch = gitManager.getCurrentBranchName()
+
+        val baselineBranch = deployHistoryData.gitBranch?.takeIf { it.isNotBlank() }
+        val isBuildTargetChanged = fullBuildInfo.buildTarget != nextBuildTarget
+        val isCompileCommandChanged = !isBuildTargetChanged && compileCommand != nextCompileCommand
+        val isBranchChanged = baselineBranch != null && baselineBranch != currentBranch
+        if (!isCompileCommandChanged && !isBranchChanged) {
+            return SwitchBaselineInspectionOutcome.NoSwitch
+        }
+
+        if (hasSensitiveArguments(compileCommand)) return SwitchBaselineInspectionOutcome.NotExportable
+        val compileContextInfo = sourceCompileContextDb.readCompileContextReadOnly()
+            ?: return SwitchBaselineInspectionOutcome.NotExportable
+        if (!hasAnyModuleBuildOutput(compileContextInfo)) {
+            return SwitchBaselineInspectionOutcome.NotExportable
         }
         val currentSettingsRevisions = readCurrentSettingsRevisions()
         if (!isSettingsRevisionCompatible(readAppliedSettingsRevisions(sourcePathManager), currentSettingsRevisions)) {
-            return null
+            return SwitchBaselineInspectionOutcome.NotExportable
         }
         val primaryProjectInfo = ProjectInfoSerializer(sourcePathManager.gradleProjectInfoFile, logger)
-            .loadPreservingFile(isSkipVersionCheck = false) ?: return null
-        if (primaryProjectInfo.modules.isEmpty()) return null
+            .loadPreservingFile(isSkipVersionCheck = false)
+            ?: return SwitchBaselineInspectionOutcome.NotExportable
+        if (primaryProjectInfo.modules.isEmpty()) return SwitchBaselineInspectionOutcome.NotExportable
         val includedFiles = resolveIncludedBuildSnapshotFiles(sourcePathManager.gradleIncludeBuildsFile)
         val allSourceModules = linkedMapOf<String, ModuleInfo>().apply { putAll(primaryProjectInfo.modules) }
         for (snapshotFile in includedFiles) {
             val info = ProjectInfoSerializer(snapshotFile, logger).loadPreservingFile(isSkipVersionCheck = false)
-                ?: return null
+                ?: return SwitchBaselineInspectionOutcome.NotExportable
             info.modules.forEach { (k, v) -> allSourceModules.putIfAbsent(k, v) }
         }
-        val gitManager = GitManager.createGitManagerAndTrySearchParent(sourceProjectDir) as? GitManager ?: return null
-        if (!gitManager.hasInitGit) return null
-        val headCommit = gitManager.getLastCommitHash() ?: return null
-        val branchName = gitManager.getCurrentBranchName() ?: "detached/$headCommit"
         val liveState = LiveCacheSourceState(
             pathManager = sourcePathManager,
             ownsPendingCompileLog = host.deployHistoryManager.ownsPendingCompileLog,
@@ -574,7 +597,7 @@ class CompileCacheCopier(
             hasPendingStagingOutputs = host.deployFileManager.getStagingFiles().isNotEmpty(),
         )
         val forcedPaths = resolveSourceForcedRecompilePaths(sourceProjectDir, sourceHistoryDb, liveState)
-        if (!forcedPaths.isSuccess) return null
+        if (!forcedPaths.isSuccess) return SwitchBaselineInspectionOutcome.NotExportable
 
         val appModule = selectPrimaryModule(allSourceModules, fullBuildInfo.buildTarget)
         val estimatedBytes = estimateSourceBytes(sourcePathManager, compileContextInfo, sourceCompileContextDb)
@@ -584,16 +607,38 @@ class CompileCacheCopier(
             forcedRecompilePaths = forcedPaths.relativePaths,
             settingsRevisions = currentSettingsRevisions,
         )
-        return ActiveBaselineSwitchInspection(
-            compileCommand = compileCommand,
-            buildTarget = fullBuildInfo.buildTarget.name,
-            appModuleName = appModule?.name.orEmpty(),
-            buildVariant = appModule?.buildVariant.orEmpty(),
-            branchName = branchName,
-            gitCommonDir = gitManager.commonGitDir.path,
-            quickStateKey = quickStateKey,
-            estimatedBytes = estimatedBytes,
+        // For cross-branch backup, attribute the snapshot to the baseline's original branch and full-build commit
+        // rather than the newly checked-out branch/HEAD so recovery matches the original branch and never false-matches the new branch.
+        val snapshotBranchName = if (isBranchChanged) {
+            baselineBranch!!
+        } else {
+            currentBranch ?: "detached/$currentHead"
+        }
+        val snapshotHeadCommitOverride = if (isBranchChanged) deployHistoryData.fullCompileGitCommitHash else null
+
+        return SwitchBaselineInspectionOutcome.Ready(
+            ActiveBaselineSwitchInspection(
+                compileCommand = compileCommand,
+                buildTarget = fullBuildInfo.buildTarget.name,
+                appModuleName = appModule?.name.orEmpty(),
+                buildVariant = appModule?.buildVariant.orEmpty(),
+                branchName = snapshotBranchName,
+                gitCommonDir = gitManager.commonGitDir.path,
+                quickStateKey = quickStateKey,
+                estimatedBytes = estimatedBytes,
+                currentBranch = baselineBranch,
+                nextBranch = currentBranch,
+                isBranchChanged = isBranchChanged,
+                isCompileCommandChanged = isCompileCommandChanged,
+                snapshotHeadCommitOverride = snapshotHeadCommitOverride,
+            ),
         )
+    }
+
+    private fun hasAnyModuleBuildOutput(compileContextInfo: CompileContextInfo): Boolean {
+        return compileContextInfo.moduleBuildPathInfos.values.any { info ->
+            info.allBuildPaths.any { it.isFile || (it.isDirectory && it.list()?.isNotEmpty() == true) }
+        }
     }
 
     /** Exports the current project's compilation cache into [bundleDir] using logical root placeholders. */
@@ -603,6 +648,8 @@ class CompileCacheCopier(
         alreadyHoldsLock: Boolean = false,
         ignoreHostCompilingCheck: Boolean = false,
         progress: CacheProgressReporter = CacheProgressReporter.NOOP,
+        overrideSnapshotBranch: String? = null,
+        overrideSnapshotHeadCommit: String? = null,
     ): ExportBundleResult {
         val action: () -> ExportBundleResult = {
             if (!ignoreHostCompilingCheck && host.isCompiling()) {
@@ -621,6 +668,8 @@ class CompileCacheCopier(
                     bundleDir = bundleDir,
                     useLogicalRoot = true,
                     progress = progress,
+                    overrideSnapshotBranch = overrideSnapshotBranch,
+                    overrideSnapshotHeadCommit = overrideSnapshotHeadCommit,
                 )
             }
         }
@@ -828,6 +877,8 @@ class CompileCacheCopier(
         useLogicalRoot: Boolean,
         progress: CacheProgressReporter = CacheProgressReporter.NOOP,
         expectedTarget: Pair<BuildTarget, String>? = null,
+        overrideSnapshotBranch: String? = null,
+        overrideSnapshotHeadCommit: String? = null,
     ): ExportBundleResult {
         checkNotCanceled(progress)
         progress.update("Checking active compilation baseline...", 0.02)
@@ -866,6 +917,9 @@ class CompileCacheCopier(
         }
         val compileContextInfo = sourceCompileContextDb.readCompileContextReadOnly()
             ?: return ExportBundleResult.failure("sourceInvalid", "Source compile context (APKs or module build paths) is incomplete or unreadable.")
+        if (!hasAnyModuleBuildOutput(compileContextInfo)) {
+            return ExportBundleResult.failure("sourceInvalid", "Source module build outputs are missing (likely cleaned externally).")
+        }
 
         val sourceFileChangesHandler = FileChangesHandler(sourceProjectDir, sourcePathManager.juggRootDir, logger)
         val sourceHistoryDb = DeployHistoryDb(
@@ -918,9 +972,11 @@ class CompileCacheCopier(
         if (gitManager == null || !gitManager.hasInitGit) {
             return ExportBundleResult.failure("sourceInvalid", "Source project is not inside a valid Git repository.")
         }
-        val headCommit = gitManager.getLastCommitHash()
+        val observedHead = gitManager.getLastCommitHash()
             ?: return ExportBundleResult.failure("sourceInvalid", "Source Git repository has no resolvable HEAD commit.")
-        val branchName = gitManager.getCurrentBranchName()
+        val observedBranch = gitManager.getCurrentBranchName()
+        val headCommit = overrideSnapshotHeadCommit ?: observedHead
+        val branchName = overrideSnapshotBranch ?: observedBranch
         val gitCommonDir = gitManager.commonGitDir.path
 
         // Resolve compiled-but-undeployed and forced recompile paths.
@@ -990,6 +1046,7 @@ class CompileCacheCopier(
         classpathRootDst.mkdirs()
         val moduleBuildSpecs = linkedMapOf<String, ModuleBuildBundleSpec>()
         val copiedSourceDirs = mutableSetOf<String>()
+        val filesBeforeModuleOutputs = copyStats.fileCount
         val totalModules = compileContextInfo.moduleBuildPathInfos.size.coerceAtLeast(1)
         var moduleIndex = 0
         for ((moduleName, buildPathInfo) in compileContextInfo.moduleBuildPathInfos) {
@@ -1033,6 +1090,10 @@ class CompileCacheCopier(
                 buildVariant = buildPathInfo.buildVariant,
                 buildDirRelativePath = buildPathInfo.buildDirRelativePath,
             )
+        }
+        if (copyStats.fileCount == filesBeforeModuleOutputs) {
+            bundleDir.deleteRecursively()
+            return ExportBundleResult.failure("sourceInvalid", "Source module build outputs are missing or empty (likely cleaned externally).")
         }
 
         // Copy optional backed-up libraries and native_strip baseline.
@@ -1235,10 +1296,10 @@ class CompileCacheCopier(
             }
         }
 
-        // 7. Re-verify source markers AFTER copying to detect concurrent external Gradle mutation.
+        // 7. Re-verify source markers AFTER copying to detect concurrent external Gradle or Git mutation.
         val postCopyWatchlist = captureSourceConsistencyMarkers(sourcePathManager, compileContextInfo)
-        if (preCopyWatchlist != postCopyWatchlist || headCommit != gitManager.getLastCommitHash() ||
-            branchName != gitManager.getCurrentBranchName() || currentSettingsRevisions != readCurrentSettingsRevisions()
+        if (preCopyWatchlist != postCopyWatchlist || observedHead != gitManager.getLastCommitHash() ||
+            observedBranch != gitManager.getCurrentBranchName() || currentSettingsRevisions != readCurrentSettingsRevisions()
         ) {
             bundleDir.deleteRecursively()
             return ExportBundleResult.failure(
@@ -1560,6 +1621,7 @@ class CompileCacheCopier(
         }
         val targetDeployHistory = bundleHistory.copy(
             subModulesFullCompileGitCommitHash = remappedSubmoduleCommits,
+            gitBranch = targetBranch,
         )
         writeTextAtomically(File(readyDeployHistoryDir, "deploy_history.json"), gson.toJson(targetDeployHistory))
         val bundleBuildFiles = File(bundleDir, "build_files")
@@ -2462,6 +2524,12 @@ data class CacheBundleManifest(
     val quickStateKey: String? = null,
 )
 
+internal sealed class SwitchBaselineInspectionOutcome {
+    object NoSwitch : SwitchBaselineInspectionOutcome()
+    object NotExportable : SwitchBaselineInspectionOutcome()
+    data class Ready(val inspection: ActiveBaselineSwitchInspection) : SwitchBaselineInspectionOutcome()
+}
+
 internal data class ActiveBaselineSwitchInspection(
     val compileCommand: String,
     val buildTarget: String,
@@ -2471,6 +2539,11 @@ internal data class ActiveBaselineSwitchInspection(
     val gitCommonDir: String,
     val quickStateKey: String,
     val estimatedBytes: Long,
+    val currentBranch: String?,
+    val nextBranch: String?,
+    val isBranchChanged: Boolean,
+    val isCompileCommandChanged: Boolean,
+    val snapshotHeadCommitOverride: String?,
 )
 
 internal class CacheRollbackException(cause: Throwable) : IllegalStateException("Cache rollback incomplete", cause)
