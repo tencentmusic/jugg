@@ -3,13 +3,21 @@ package com.sickworm.intellij.jugg.ide.logic
 import com.google.gson.Gson
 import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.ide.plugins.cl.PluginAwareClassLoader
+import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.loader.JuggHotUpdateBootstrap
 import com.sickworm.intellij.jugg.project.runtime.StandaloneHotUpdateManifest
 import java.io.File
 import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.ServiceLoader
+import java.util.UUID
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import javax.tools.JavaCompiler
@@ -18,6 +26,9 @@ import javax.tools.ToolProvider
 /** Installs the embedded standalone Bundle without adding its JARs to the IDEA classpath. */
 object StandaloneBundleInstallService {
     private const val BUNDLE_MANIFEST = "standalone_bundle_manifest.json"
+    private const val FALLBACK_BUNDLE_FILE_KEY = "standalone/bundle"
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 60_000
 
     fun install() {
         val embeddedBundle = resolveBundle()
@@ -74,11 +85,134 @@ object StandaloneBundleInstallService {
         val plugin = (JuggHotUpdateBootstrap::class.java.classLoader as? PluginAwareClassLoader)
             ?.pluginDescriptor as? IdeaPluginDescriptor
             ?: error("Jugg plugin is not installed")
-        val standaloneDir = plugin.pluginPath.resolve("standalone").toFile()
-        val bundle = standaloneDir.listFiles().orEmpty().singleOrNull {
+        return resolveBundle(
+            pluginPath = plugin.pluginPath.toFile(),
+            pluginVersion = plugin.version,
+            serverUrl = JuggSettings.serverUrl,
+            cacheDir = JuggGlobalPathManager.rootDir.resolve("hot_update/standalone_fallback"),
+        )
+    }
+
+    /**
+     * Resolves the embedded standalone Bundle from [pluginPath], falling back to a cached or freshly
+     * downloaded bundle from [serverUrl] when the plugin was upgraded from 3.x via hot update.
+     */
+    internal fun resolveBundle(
+        pluginPath: File,
+        pluginVersion: String?,
+        serverUrl: String?,
+        cacheDir: File,
+        bundleDownloader: (url: String, targetFile: File) -> String? = ::downloadBundleFromServer,
+    ): EmbeddedBundleLocation {
+        val pluginLibDir = File(pluginPath, "lib")
+        val standaloneDir = File(pluginPath, "standalone")
+        val embeddedBundle = standaloneDir.listFiles().orEmpty().singleOrNull {
             it.isFile && it.name.startsWith("jugg-standalone-") && it.extension == "zip"
-        } ?: error("Jugg standalone Bundle is missing")
-        return EmbeddedBundleLocation(bundle, plugin.pluginPath.resolve("lib").toFile())
+        }
+        if (embeddedBundle != null) {
+            return EmbeddedBundleLocation(embeddedBundle, pluginLibDir)
+        }
+
+        val normalizedVersion = pluginVersion?.trim()?.takeIf(::isValidVersionSegment)
+            ?: error("Jugg standalone Bundle is missing")
+        val cachedBundle = File(cacheDir, "jugg-standalone-$normalizedVersion.zip")
+        if (cachedBundle.isFile) {
+            if (isValidFallbackBundle(cachedBundle, normalizedVersion)) {
+                return EmbeddedBundleLocation(cachedBundle, pluginLibDir)
+            }
+            cachedBundle.delete()
+        }
+
+        val baseUrl = serverUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+            ?: error("Jugg standalone Bundle is missing (no Jugg server configured for fallback download)")
+        val downloadUrl = "$baseUrl/download_hot_update?version=${URLEncoder.encode(normalizedVersion, "UTF-8")}" +
+            "&fileKey=$FALLBACK_BUNDLE_FILE_KEY"
+
+        cacheDir.mkdirs()
+        val tempFile = File(cacheDir, "${cachedBundle.name}.${UUID.randomUUID()}.tmp")
+        try {
+            val expectedMd5 = bundleDownloader(downloadUrl, tempFile)?.trim()?.takeIf { it.isNotEmpty() }
+            check(tempFile.isFile && tempFile.length() > 0L) {
+                "Jugg standalone Bundle is missing (downloaded fallback bundle is empty)"
+            }
+            if (expectedMd5 != null) {
+                val actualMd5 = tempFile.md5Hex()
+                check(actualMd5.equals(expectedMd5, ignoreCase = true)) {
+                    "Jugg standalone Bundle fallback MD5 check failed: expect=$expectedMd5, actual=$actualMd5"
+                }
+            }
+            val manifest = readBundleManifest(tempFile)
+            check(manifest.targetVersion.isBlank() || manifest.targetVersion == normalizedVersion) {
+                "Jugg standalone Bundle fallback version mismatch: expect=$normalizedVersion, actual=${manifest.targetVersion}"
+            }
+            moveAtomically(tempFile, cachedBundle)
+            cacheDir.listFiles().orEmpty()
+                .filter { it.isFile && it.name.startsWith("jugg-standalone-") && it.extension == "zip" && it.name != cachedBundle.name }
+                .forEach(File::delete)
+            return EmbeddedBundleLocation(cachedBundle, pluginLibDir)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    private fun isValidVersionSegment(version: String): Boolean {
+        return version.isNotBlank() &&
+            version != "." &&
+            !version.contains('/') &&
+            !version.contains('\\') &&
+            !version.contains("..") &&
+            version.none(Char::isISOControl)
+    }
+
+    private fun isValidFallbackBundle(bundle: File, expectedVersion: String): Boolean {
+        val manifest = runCatching { readBundleManifest(bundle) }.getOrNull() ?: return false
+        return manifest.targetVersion.isBlank() || manifest.targetVersion == expectedVersion
+    }
+
+    private fun downloadBundleFromServer(url: String, targetFile: File): String? {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = true
+        }
+        try {
+            val responseCode = connection.responseCode
+            check(responseCode in 200..299) {
+                "Jugg standalone Bundle is missing (fallback download failed with HTTP $responseCode)"
+            }
+            targetFile.parentFile?.mkdirs()
+            connection.inputStream.use { input ->
+                targetFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            return connection.getHeaderField("X-Jugg-MD5")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun moveAtomically(source: File, target: File) {
+        target.parentFile?.mkdirs()
+        try {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    private fun File.md5Hex(): String {
+        val digest = MessageDigest.getInstance("MD5")
+        inputStream().use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun readBundleManifest(bundle: File): StandaloneHotUpdateManifest {
@@ -174,5 +308,5 @@ object StandaloneBundleInstallService {
         }
     }
 
-    private data class EmbeddedBundleLocation(val bundle: File, val pluginLibDir: File)
+    internal data class EmbeddedBundleLocation(val bundle: File, val pluginLibDir: File)
 }

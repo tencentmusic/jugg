@@ -596,6 +596,152 @@ class StandaloneBundleInstallServiceTest {
         }
     }
 
+    @Test
+    fun `resolveBundle uses embedded bundle without network call when present`() {
+        val workDir = Files.createTempDirectory("jugg-resolve-embedded").toFile()
+        try {
+            val pluginDir = workDir.resolve("plugin").apply { mkdirs() }
+            val embedded = pluginDir.resolve("standalone/jugg-standalone-4.0.9-release.zip").apply {
+                parentFile.mkdirs()
+                writeZipBundle("4.0.9-release", "build-409")
+            }
+            var downloaded = false
+
+            val location = StandaloneBundleInstallService.resolveBundle(
+                pluginPath = pluginDir,
+                pluginVersion = "4.0.9-release",
+                serverUrl = "http://server.local:12305",
+                cacheDir = workDir.resolve("cache"),
+                bundleDownloader = { _, _ ->
+                    downloaded = true
+                    null
+                },
+            )
+
+            assertEquals(embedded, location.bundle)
+            assertEquals(pluginDir.resolve("lib"), location.pluginLibDir)
+            assertFalse(downloaded)
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `resolveBundle downloads and caches fallback bundle when embedded bundle is missing`() {
+        val workDir = Files.createTempDirectory("jugg-resolve-fallback").toFile()
+        try {
+            val pluginDir = workDir.resolve("plugin").apply { mkdirs() }
+            val cacheDir = workDir.resolve("cache").apply { mkdirs() }
+            val staleBundle = cacheDir.resolve("jugg-standalone-4.0.7-release.zip").apply {
+                writeZipBundle("4.0.7-release", "build-407")
+            }
+            val remoteZip = workDir.resolve("remote.zip").apply {
+                writeZipBundle("4.0.9-release", "build-409")
+            }
+            val remoteBytes = remoteZip.readBytes()
+            val requestedUrls = mutableListOf<String>()
+
+            val first = StandaloneBundleInstallService.resolveBundle(
+                pluginPath = pluginDir,
+                pluginVersion = "4.0.9-release",
+                serverUrl = "http://server.local:12305/",
+                cacheDir = cacheDir,
+                bundleDownloader = { url, target ->
+                    requestedUrls.add(url)
+                    target.writeBytes(remoteBytes)
+                    remoteBytes.md5()
+                },
+            )
+
+            assertEquals(
+                listOf("http://server.local:12305/download_hot_update?version=4.0.9-release&fileKey=standalone/bundle"),
+                requestedUrls,
+            )
+            assertEquals(cacheDir.resolve("jugg-standalone-4.0.9-release.zip"), first.bundle)
+            assertTrue(first.bundle.isFile)
+            assertFalse(staleBundle.exists())
+
+            // 第二次命中本地缓存，不再请求网络
+            val second = StandaloneBundleInstallService.resolveBundle(
+                pluginPath = pluginDir,
+                pluginVersion = "4.0.9-release",
+                serverUrl = "http://server.local:12305/",
+                cacheDir = cacheDir,
+                bundleDownloader = { _, _ -> error("Should reuse cached fallback bundle") },
+            )
+            assertEquals(first.bundle, second.bundle)
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `resolveBundle rejects mismatched md5 or version and fails cleanly without server`() {
+        val workDir = Files.createTempDirectory("jugg-resolve-fallback-error").toFile()
+        try {
+            val pluginDir = workDir.resolve("plugin").apply { mkdirs() }
+            val cacheDir = workDir.resolve("cache")
+            val validZipBytes = workDir.resolve("valid.zip").apply {
+                writeZipBundle("4.0.9-release", "build-409")
+            }.readBytes()
+            val wrongVersionZipBytes = workDir.resolve("wrong.zip").apply {
+                writeZipBundle("4.0.8-release", "build-408")
+            }.readBytes()
+
+            val noServerErr = runCatching {
+                StandaloneBundleInstallService.resolveBundle(
+                    pluginPath = pluginDir,
+                    pluginVersion = "4.0.9-release",
+                    serverUrl = null,
+                    cacheDir = cacheDir,
+                )
+            }.exceptionOrNull()
+            assertContains(noServerErr?.message.orEmpty(), "Jugg standalone Bundle is missing")
+
+            val md5Err = runCatching {
+                StandaloneBundleInstallService.resolveBundle(
+                    pluginPath = pluginDir,
+                    pluginVersion = "4.0.9-release",
+                    serverUrl = "http://server.local:12305",
+                    cacheDir = cacheDir,
+                    bundleDownloader = { _, target ->
+                        target.writeBytes(validZipBytes)
+                        "00000000000000000000000000000000"
+                    },
+                )
+            }.exceptionOrNull()
+            assertContains(md5Err?.message.orEmpty(), "MD5 check failed")
+            assertFalse(cacheDir.resolve("jugg-standalone-4.0.9-release.zip").exists())
+
+            val versionErr = runCatching {
+                StandaloneBundleInstallService.resolveBundle(
+                    pluginPath = pluginDir,
+                    pluginVersion = "4.0.9-release",
+                    serverUrl = "http://server.local:12305",
+                    cacheDir = cacheDir,
+                    bundleDownloader = { _, target ->
+                        target.writeBytes(wrongVersionZipBytes)
+                        wrongVersionZipBytes.md5()
+                    },
+                )
+            }.exceptionOrNull()
+            assertContains(versionErr?.message.orEmpty(), "version mismatch")
+            assertFalse(cacheDir.resolve("jugg-standalone-4.0.9-release.zip").exists())
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    private fun File.writeZipBundle(targetVersion: String, releaseBuildId: String) {
+        parentFile?.mkdirs()
+        ZipOutputStream(outputStream()).use { zip ->
+            zip.writeEntry(
+                "standalone_bundle_manifest.json",
+                Gson().toJson(manifest(releaseBuildId, releaseBuildId, "external", targetVersion)).toByteArray(Charsets.UTF_8),
+            )
+        }
+    }
+
     private fun ByteArray.md5(): String =
         MessageDigest.getInstance("MD5").digest(this).joinToString("") { "%02x".format(it) }
     private fun manifest(
