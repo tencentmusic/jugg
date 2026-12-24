@@ -53,8 +53,8 @@ class ApkParserProcessLauncher(
         val outputFile = File.createTempFile("apk_parse_result_", ".json")
 
         try {
-            logger.info("Starting isolated process to parse APK files...")
-            logger.info("APK files: ${apkFiles.map { it.apkFile.name }}")
+            logger.debug("Starting isolated process to parse APK files...")
+            logger.debug("APK files: ${apkFiles.map { it.apkFile.name }}")
 
             // Serialize input parameters
             val apkFilesJson = serializeApkFiles(apkFiles)
@@ -100,7 +100,7 @@ class ApkParserProcessLauncher(
             }
 
             val exitCode = process.exitValue()
-            logger.info("Process exited with code: $exitCode")
+            logger.debug("Process exited with code: $exitCode")
 
             if (exitCode != 0) {
                 val errorContent = if (outputFile.exists()) outputFile.readText() else "No output file"

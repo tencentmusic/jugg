@@ -1103,7 +1103,7 @@ class JuggManager @TestOnly constructor(
         startCompileTime: Long?,
         reloadProjectModel: Boolean = false,
     ) {
-        logger.info("Init compile...")
+        logger.debug("Init compile...")
 
         deployStateManager.isBuildFileChanged = false
 
@@ -1128,7 +1128,7 @@ class JuggManager @TestOnly constructor(
 
     private fun startFileMonitoring() {
         fileChangeManager.start(fileChangesDetector, ::handleFileChangeResult)
-        logger.info("Jugg init complete, start listening file changes.")
+        logger.debug("Jugg init complete, start listening file changes.")
         controlPanelController.refresh()
 
         if (JuggSettings.isEnableWarmUp) {

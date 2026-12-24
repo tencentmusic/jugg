@@ -141,7 +141,7 @@ class DeployDataDatabase(private val dbDir: File, private val logger: Logger) : 
         val useIsolatedProcess = launcher.shouldUseIsolatedProcess(apkFiles)
 
         return if (useIsolatedProcess) {
-            logger.info("APK size exceeds threshold, using isolated process for parsing")
+            logger.debug("APK size exceeds threshold, using isolated process for parsing")
             try {
                 launcher.parseInIsolatedProcess(dbDir, apkFiles, applicationId)
             } catch (e: Exception) {
@@ -177,7 +177,7 @@ class DeployDataDatabase(private val dbDir: File, private val logger: Logger) : 
         TimeLogger.end("ApkParser.parse", logger)
 
         if (isFullUpdate) {
-            logger.info("${apkFiles.map { it.apkFile.name }} dex changes too much (${allChangedDexFileSize}/$dexFileSize), full update this APK.")
+            logger.debug("${apkFiles.map { it.apkFile.name }} dex changes too much (${allChangedDexFileSize}/$dexFileSize), full update this APK.")
             helper.recreateDatabase()
         } else {
             logger.debug("${apkFiles.map { it.apkFile.name }} incremental update database.")
