@@ -151,7 +151,6 @@ data class CacheSwitchBackupPromptInfo(
     val maxSnapshotsPerProject: Int,
     val currentGlobalSizeBytes: Long,
     val maxTotalSizeBytes: Long,
-    val estimatedBytes: Long,
     val willEvictByCount: Boolean,
     val willEvictBySize: Boolean,
     val evictedSnapshotLabels: List<String>,

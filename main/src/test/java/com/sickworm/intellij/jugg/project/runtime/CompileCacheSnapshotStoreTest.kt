@@ -2590,6 +2590,106 @@ class CompileCacheSnapshotStoreTest {
         }
     }
 
+    @Test
+    fun `global size limit saves without scanning while under cap and evicts oldest back under cap on next save`() {
+        val oldMaxCount = JuggSettings.maxCacheSnapshotsPerProject
+        val oldMaxSizeGiB = JuggSettings.maxCacheSnapshotSizeGiB
+        try {
+            JuggSettings.maxCacheSnapshotsPerProject = 5
+            JuggSettings.maxCacheSnapshotSizeGiB = 1
+            val snapshotsDir = tempFolder.newFolder("snapshots-delayed-size-evict")
+            val repo = initGitRepo("repo-delayed-size")
+            val cmd = "./gradlew :app:assembleDebug"
+            runGit(repo, "checkout", "-q", "-b", "branch-1")
+            seedBaseline(repo, "apk-1", compileCommand = cmd)
+
+            val host = TestHostBridge(repo, compileTarget = BuildTarget.APP to cmd)
+            val store = CompileCacheSnapshotStore(host, logger, snapshotsDir)
+            val save1 = store.saveSnapshot(null)
+            assertTrue(save1.isSuccess)
+            val id1 = save1.data["snapshotId"] as String
+
+            // Inflate s1 to 700 MiB (still <= 1 GiB limit): saving s2 must NOT evict s1 or report quotaBlocked.
+            val indexFile = File(snapshotsDir, "index.json")
+            val gson = com.google.gson.Gson()
+            val root1 = com.google.gson.JsonParser.parseString(indexFile.readText()).asJsonObject
+            root1.getAsJsonArray("snapshots").get(0).asJsonObject.addProperty("logicalSizeBytes", 700L * 1024L * 1024L)
+            indexFile.writeText(gson.toJson(root1))
+
+            runGit(repo, "checkout", "-q", "-b", "branch-2")
+            seedBaseline(repo, "apk-2", compileCommand = cmd)
+            val assess2 = store.assessManualSave(null)
+            assertTrue(assess2.isExportable)
+            assertFalse("Under 1 GiB existing total must not trigger size eviction", assess2.willEvictBySize)
+            assertFalse(assess2.quotaBlocked)
+            val save2 = store.saveSnapshot(null)
+            assertTrue(save2.isSuccess)
+            val id2 = save2.data["snapshotId"] as String
+
+            // Simulate total existing snapshots now exceeding 1 GiB (s1=700 MiB older + s2=600 MiB newer = 1.3 GiB > 1 GiB).
+            val root2 = com.google.gson.JsonParser.parseString(indexFile.readText()).asJsonObject
+            val snaps2 = root2.getAsJsonArray("snapshots")
+            for (el in snaps2) {
+                val obj = el.asJsonObject
+                when (obj.get("id").asString) {
+                    id1 -> {
+                        obj.addProperty("logicalSizeBytes", 700L * 1024L * 1024L)
+                        obj.addProperty("lastUsedAt", 1_000L)
+                    }
+                    id2 -> {
+                        obj.addProperty("logicalSizeBytes", 600L * 1024L * 1024L)
+                        obj.addProperty("lastUsedAt", 2_000L)
+                    }
+                }
+            }
+            indexFile.writeText(gson.toJson(root2))
+
+            // On the next save (branch-3), preview and publish both evict s1 (oldest) to bring existing size
+            // from 1.3 GiB down to 600 MiB <= 1 GiB while keeping s2 intact.
+            runGit(repo, "checkout", "-q", "-b", "branch-3")
+            seedBaseline(repo, "apk-3", compileCommand = cmd)
+            val assess3 = store.assessManualSave(null)
+            assertTrue(assess3.isExportable)
+            assertFalse(assess3.willEvictByCount)
+            assertTrue("Over 1 GiB existing total must predict size eviction", assess3.willEvictBySize)
+            assertFalse(assess3.quotaBlocked)
+            assertEquals(listOf("branch-1 · :app:assembleDebug"), assess3.evictedSnapshotLabels)
+
+            val save3 = store.saveSnapshot(null)
+            assertTrue(save3.isSuccess)
+            @Suppress("UNCHECKED_CAST")
+            val remainingIds = (store.listSnapshots(false).data["snapshots"] as List<Map<String, Any?>>)
+                .map { it["id"] as String }
+                .toSet()
+            assertFalse("Oldest snapshot s1 must be evicted to drop below 1 GiB", id1 in remainingIds)
+            assertTrue("Newer snapshot s2 must be retained once total is <= 1 GiB", id2 in remainingIds)
+            assertTrue((save3.data["snapshotId"] as String) in remainingIds)
+
+            // When existing snapshots exceed 1 GiB and belong to another project (not evictable here),
+            // both assessment and save report quotaBlocked / quotaExceeded consistently.
+            val otherRepo = initGitRepo("repo-delayed-size-other")
+            seedBaseline(otherRepo, "apk-other", compileCommand = cmd)
+            val otherStore = CompileCacheSnapshotStore(
+                TestHostBridge(otherRepo, compileTarget = BuildTarget.APP to cmd),
+                logger,
+                snapshotsDir,
+            )
+            val root3 = com.google.gson.JsonParser.parseString(indexFile.readText()).asJsonObject
+            root3.getAsJsonArray("snapshots").get(0).asJsonObject.addProperty("logicalSizeBytes", 1_200L * 1024L * 1024L)
+            indexFile.writeText(gson.toJson(root3))
+
+            val blockedAssess = otherStore.assessManualSave(null)
+            assertTrue("Un-evictable >1 GiB existing total must report quotaBlocked", blockedAssess.quotaBlocked)
+            assertNotNull(blockedAssess.quotaBlockedReason)
+            val blockedSave = otherStore.saveSnapshot(null)
+            assertFalse(blockedSave.isSuccess)
+            assertEquals("quotaExceeded", blockedSave.reason)
+        } finally {
+            JuggSettings.maxCacheSnapshotsPerProject = oldMaxCount
+            JuggSettings.maxCacheSnapshotSizeGiB = oldMaxSizeGiB
+        }
+    }
+
     private inner class TestHostBridge(
         projectDir: File,
         private val compileTarget: Pair<BuildTarget, String>? = null,

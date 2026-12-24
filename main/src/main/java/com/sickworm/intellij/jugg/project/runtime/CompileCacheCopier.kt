@@ -36,13 +36,19 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CancellationException
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /** Host-neutral cache management contract exposed to MCP actions and CLI commands. */
 interface ICompileCacheManager {
@@ -107,10 +113,14 @@ class CompileCacheCopier(
 ) {
 
     companion object {
-        const val BUNDLE_FORMAT_VERSION = 1
+        const val BUNDLE_FORMAT_VERSION = 2
+        private const val LEGACY_BUNDLE_FORMAT_VERSION = 1
         internal val CURRENT_PROJECT_INFO_MODEL_VERSION: Int =
             JuggProjectInfoSerialize.serialize(JuggProjectInfo(emptyMap(), null)).version
         private const val DISK_SAFETY_MARGIN_BYTES = 64L * 1024L * 1024L
+        private const val APFS_SINGLE_FILE_CLONE_MIN_BYTES = 1024L * 1024L
+        private const val PARALLEL_VERIFY_MIN_FILES = 128
+        private const val CANCEL_CHECK_INTERVAL = 256
         private const val LIVE_SOURCE_LOCK_RETRY_MS = 500L
         private const val LOGICAL_PROJECT_ROOT = "/__jugg_logical_project_root__"
         private const val LOGICAL_JUGG_ROOT = "/__jugg_logical_project_root__/build/jugg"
@@ -600,7 +610,6 @@ class CompileCacheCopier(
         if (!forcedPaths.isSuccess) return SwitchBaselineInspectionOutcome.NotExportable
 
         val appModule = selectPrimaryModule(allSourceModules, fullBuildInfo.buildTarget)
-        val estimatedBytes = estimateSourceBytes(sourcePathManager, compileContextInfo, sourceCompileContextDb)
         val baselineStateKey = computeBaselineStateKey(
             compileCommand = fullBuildInfo.compileCommand,
             buildTarget = fullBuildInfo.buildTarget.name,
@@ -633,7 +642,6 @@ class CompileCacheCopier(
                 gitCommonDir = gitManager.commonGitDir.path,
                 quickStateKey = quickStateKey,
                 baselineStateKey = baselineStateKey,
-                estimatedBytes = estimatedBytes,
                 currentBranch = baselineBranch,
                 nextBranch = currentBranch,
                 isBranchChanged = isBranchChanged,
@@ -755,7 +763,6 @@ class CompileCacheCopier(
         }
 
         val appModule = selectPrimaryModule(allSourceModules, fullBuildInfo.buildTarget)
-        val estimatedBytes = estimateSourceBytes(sourcePathManager, compileContextInfo, sourceCompileContextDb)
         return ManualSaveBaselineInspectionOutcome.Ready(
             ActiveBaselineManualSaveInspection(
                 compileCommand = compileCommand,
@@ -765,7 +772,6 @@ class CompileCacheCopier(
                 branchName = currentBranch,
                 headCommit = currentHead,
                 gitCommonDir = gitManager.commonGitDir.path,
-                estimatedBytes = estimatedBytes,
             ),
         )
     }
@@ -1015,8 +1021,9 @@ class CompileCacheCopier(
         overrideSnapshotBranch: String? = null,
         overrideSnapshotHeadCommit: String? = null,
     ): ExportBundleResult {
+        val exportStartMs = System.currentTimeMillis()
         checkNotCanceled(progress)
-        progress.update("Checking active compilation baseline...", 0.02)
+        progress.update("Preparing cache backup...", 0.02)
         val sourceProjectDir = runCatching { sourcePathManager.projectDir.canonicalFile }
             .getOrElse { sourcePathManager.projectDir.absoluteFile.normalize() }
 
@@ -1128,15 +1135,18 @@ class CompileCacheCopier(
         // Capture source state markers before copying to detect concurrent external Gradle overwrites.
         val preCopyWatchlist = captureSourceConsistencyMarkers(sourcePathManager, compileContextInfo)
 
-        // Estimate source size and check free disk space on bundle volume.
-        val estimatedBytes = estimateSourceBytes(sourcePathManager, compileContextInfo, sourceCompileContextDb)
+        // O(1) free disk space pre-check (APKs + safety margin) without walking tens of thousands of classpath files.
+        var apkBytes = 0L
+        compileContextInfo.apkInfos.forEach { apk -> apk.files.forEach { apkBytes += it.apkFile.length() } }
         val bundleVolume = existingAncestor(bundleDir)
-        if (bundleVolume.usableSpace < estimatedBytes + DISK_SAFETY_MARGIN_BYTES) {
+        val minRequiredBytes = apkBytes + DISK_SAFETY_MARGIN_BYTES
+        if (bundleVolume.usableSpace < minRequiredBytes) {
             return ExportBundleResult.failure(
                 "insufficientDiskSpace",
-                "Not enough free disk space to export cache (need ~${(estimatedBytes + DISK_SAFETY_MARGIN_BYTES) / (1024 * 1024)} MiB, available ${bundleVolume.usableSpace / (1024 * 1024)} MiB).",
+                "Not enough free disk space to export cache (need at least ${minRequiredBytes / (1024 * 1024)} MiB, available ${bundleVolume.usableSpace / (1024 * 1024)} MiB).",
             )
         }
+        val prepCostMs = System.currentTimeMillis() - exportStartMs
 
         // Begin clean export into bundleDir.
         bundleDir.deleteRecursively()
@@ -1146,6 +1156,7 @@ class CompileCacheCopier(
         val metadataChecksums = linkedMapOf<String, String>()
 
         // 1. Copy APKs.
+        val apkStartMs = System.currentTimeMillis()
         checkNotCanceled(progress)
         progress.update("Backing up baseline APKs...", 0.10)
         val apkMappings = mutableListOf<ApkBundleEntry>()
@@ -1173,15 +1184,18 @@ class CompileCacheCopier(
                 )
             }
         }
+        val apkCostMs = System.currentTimeMillis() - apkStartMs
 
         // 2. Copy module build paths (from backed-up classpath or real module build dirs via allBuildPaths).
+        val modulesStartMs = System.currentTimeMillis()
         checkNotCanceled(progress)
         progress.update("Backing up module build outputs...", 0.25)
         val classpathRootDst = File(bundleDir, "classpath/root")
         classpathRootDst.mkdirs()
         val moduleBuildSpecs = linkedMapOf<String, ModuleBuildBundleSpec>()
         val copiedSourceDirs = mutableSetOf<String>()
-        val filesBeforeModuleOutputs = copyStats.fileCount
+        val filesBeforeClasspath = copyStats.fileCount
+        val bytesBeforeClasspath = copyStats.totalBytes
         val totalModules = compileContextInfo.moduleBuildPathInfos.size.coerceAtLeast(1)
         var moduleIndex = 0
         for ((moduleName, buildPathInfo) in compileContextInfo.moduleBuildPathInfos) {
@@ -1190,7 +1204,7 @@ class CompileCacheCopier(
             if (moduleIndex == 1 || moduleIndex % 10 == 0 || moduleIndex == totalModules) {
                 progress.update(
                     "Backing up module outputs ($moduleIndex/$totalModules)...",
-                    0.25 + 0.35 * (moduleIndex.toDouble() / totalModules),
+                    0.25 + 0.60 * (moduleIndex.toDouble() / totalModules),
                 )
             }
             val moduleRelPath = safeRelativePath(buildPathInfo.projectRootDir, buildPathInfo.moduleRootDir)
@@ -1215,7 +1229,7 @@ class CompileCacheCopier(
                 if (!copiedSourceDirs.add(dedupKey)) continue
                 val dst = File(classpathRootDst, rel)
                 try {
-                    copyTreeIndependent(buildPath, dst, copyStats)
+                    copyTreeIndependent(buildPath, dst, copyStats, progress)
                 } catch (e: SymlinkRejectedException) {
                     return ExportBundleResult.failure("sourceInvalid", e.message ?: "Symbolic link rejected in source build output.")
                 }
@@ -1226,7 +1240,7 @@ class CompileCacheCopier(
                 buildDirRelativePath = buildPathInfo.buildDirRelativePath,
             )
         }
-        if (copyStats.fileCount == filesBeforeModuleOutputs) {
+        if (copyStats.fileCount == filesBeforeClasspath) {
             bundleDir.deleteRecursively()
             return ExportBundleResult.failure("sourceInvalid", "Source module build outputs are missing or empty (likely cleaned externally).")
         }
@@ -1236,7 +1250,7 @@ class CompileCacheCopier(
         var hasLibrariesBackup = false
         if (sourceLibrariesBackupDir.isDirectory && sourceLibrariesBackupDir.listFiles()?.isNotEmpty() == true) {
             try {
-                copyTreeIndependent(sourceLibrariesBackupDir, File(bundleDir, "classpath/libraries"), copyStats)
+                copyTreeIndependent(sourceLibrariesBackupDir, File(bundleDir, "classpath/libraries"), copyStats, progress)
                 hasLibrariesBackup = true
             } catch (e: SymlinkRejectedException) {
                 return ExportBundleResult.failure("sourceInvalid", e.message ?: "Symbolic link rejected in libraries backup.")
@@ -1246,12 +1260,15 @@ class CompileCacheCopier(
         var hasNativeStrip = false
         if (sourceNativeStripDir.isDirectory && sourceNativeStripDir.listFiles()?.isNotEmpty() == true) {
             try {
-                copyTreeIndependent(sourceNativeStripDir, File(bundleDir, "classpath/native_strip"), copyStats)
+                copyTreeIndependent(sourceNativeStripDir, File(bundleDir, "classpath/native_strip"), copyStats, progress)
                 hasNativeStrip = true
             } catch (e: SymlinkRejectedException) {
                 return ExportBundleResult.failure("sourceInvalid", e.message ?: "Symbolic link rejected in native_strip cache.")
             }
         }
+        val classpathFileCount = copyStats.fileCount - filesBeforeClasspath
+        val classpathTotalBytes = copyStats.totalBytes - bytesBeforeClasspath
+        val modulesCostMs = System.currentTimeMillis() - modulesStartMs
 
         // 3. Copy committed deployed artifacts mapped by logical APK identity.
         val deployedEntries = sourceCompileContextDb.readDeployedEntriesReadOnly(compileContextInfo.apkInfos)
@@ -1284,10 +1301,13 @@ class CompileCacheCopier(
         }
 
         // 4. Copy stashed build_files/ for build-file diffing.
+        val metadataStartMs = System.currentTimeMillis()
+        checkNotCanceled(progress)
+        progress.update("Saving cache metadata...", 0.88)
         val sourceBuildFilesDir = File(sourcePathManager.deployHistoryDbDir, "build_files")
         if (sourceBuildFilesDir.isDirectory) {
             try {
-                copyTreeIndependent(sourceBuildFilesDir, File(bundleDir, "build_files"), copyStats)
+                copyTreeIndependent(sourceBuildFilesDir, File(bundleDir, "build_files"), copyStats, progress)
             } catch (e: SymlinkRejectedException) {
                 return ExportBundleResult.failure("sourceInvalid", e.message ?: "Symbolic link rejected in build_files.")
             }
@@ -1401,34 +1421,12 @@ class CompileCacheCopier(
         copyStats.recordWrittenFile(fullBuildDst)
         metadataChecksums["full_build_info.json"] = sha256File(fullBuildDst)
 
-        // Include classpath, generated inputs and build files in both deduplication and recovery.
+        // Hash stashed build_files/ for baselineStateKey and integrity checks; classpath/ uses lightweight
+        // file-count + total-byte verification in v2 bundles to avoid reading tens of thousands of .class files.
         checkNotCanceled(progress)
-        progress.update("Calculating cache checksums...", 0.65)
-        val filesToHash = mutableListOf<File>()
-        for (dir in listOf("classpath", "build_files")) {
-            val root = File(bundleDir, dir)
-            if (root.isDirectory) {
-                Files.walk(root.toPath()).use { paths ->
-                    paths.forEach { path ->
-                        checkNotCanceled(progress)
-                        check(!Files.isSymbolicLink(path)) { "Unexpected link in exported cache" }
-                        if (Files.isRegularFile(path)) {
-                            filesToHash += path.toFile()
-                        }
-                    }
-                }
-            }
-        }
-        val totalHashFiles = filesToHash.size.coerceAtLeast(1)
-        filesToHash.forEachIndexed { idx, file ->
-            checkNotCanceled(progress)
-            metadataChecksums[file.relativeTo(bundleDir).invariantSeparatorsPath] = sha256File(file)
-            if ((idx + 1) % 50 == 0 || idx + 1 == filesToHash.size) {
-                progress.update(
-                    "Calculating cache checksums (${idx + 1}/${filesToHash.size})...",
-                    0.65 + 0.30 * ((idx + 1).toDouble() / totalHashFiles),
-                )
-            }
+        val exportedBuildFilesDir = File(bundleDir, "build_files")
+        if (exportedBuildFilesDir.isDirectory) {
+            collectBuildFilesChecksums(exportedBuildFilesDir, bundleDir, metadataChecksums, progress)
         }
 
         // 7. Re-verify source markers AFTER copying to detect concurrent external Gradle or Git mutation.
@@ -1496,9 +1494,17 @@ class CompileCacheCopier(
             metadataChecksums = metadataChecksums,
             quickStateKey = quickStateKey,
             baselineStateKey = baselineStateKey,
+            classpathFileCount = classpathFileCount,
+            classpathTotalBytes = classpathTotalBytes,
         )
         val manifestFile = File(bundleDir, "manifest.json")
         writeTextAtomically(manifestFile, gson.toJson(manifest))
+        val metadataCostMs = System.currentTimeMillis() - metadataStartMs
+        val totalCostMs = System.currentTimeMillis() - exportStartMs
+        logger.debug("exportFromLockedSource completed in ${totalCostMs}ms " +
+                "(prep=${prepCostMs}ms, apks=${apkCostMs}ms, modules=${modulesCostMs}ms, " +
+                "metadata=${metadataCostMs}ms, files=${copyStats.fileCount}, " +
+                "classpathFiles=$classpathFileCount, bytes=${copyStats.totalBytes})")
         return ExportBundleResult.success(manifest)
     }
 
@@ -1697,18 +1703,18 @@ class CompileCacheCopier(
         progress.update("Restoring module build outputs...", 0.72)
         val bundleClasspathRoot = File(bundleDir, "classpath/root")
         if (bundleClasspathRoot.isDirectory) {
-            copyTreeIndependent(bundleClasspathRoot, readyClasspathRootDir, copyStats)
+            copyTreeIndependent(bundleClasspathRoot, readyClasspathRootDir, copyStats, progress)
         }
         if (manifest.hasLibrariesBackup) {
             val srcLibs = File(bundleDir, "classpath/libraries")
             if (srcLibs.isDirectory) {
-                copyTreeIndependent(srcLibs, File(readyClasspathDir, "libraries"), copyStats)
+                copyTreeIndependent(srcLibs, File(readyClasspathDir, "libraries"), copyStats, progress)
             }
         }
         if (manifest.hasNativeStrip) {
             val srcStrip = File(bundleDir, "classpath/native_strip")
             if (srcStrip.isDirectory) {
-                copyTreeIndependent(srcStrip, File(readyClasspathDir, "native_strip"), copyStats)
+                copyTreeIndependent(srcStrip, File(readyClasspathDir, "native_strip"), copyStats, progress)
             }
         }
 
@@ -1769,7 +1775,7 @@ class CompileCacheCopier(
         writeTextAtomically(File(readyDeployHistoryDir, "deploy_history.json"), gson.toJson(targetDeployHistory))
         val bundleBuildFiles = File(bundleDir, "build_files")
         if (bundleBuildFiles.isDirectory) {
-            copyTreeIndependent(bundleBuildFiles, File(readyDeployHistoryDir, "build_files"), copyStats)
+            copyTreeIndependent(bundleBuildFiles, File(readyDeployHistoryDir, "build_files"), copyStats, progress)
         }
         if (manifest.forcedRecompilePaths.isNotEmpty()) {
             val readyHistoryDb = DeployHistoryDb(
@@ -2083,7 +2089,9 @@ class CompileCacheCopier(
         manifest: CacheBundleManifest,
         progress: CacheProgressReporter = CacheProgressReporter.NOOP,
     ): String? {
-        if (manifest.formatVersion != BUNDLE_FORMAT_VERSION) {
+        val isLegacyV1 = manifest.formatVersion == LEGACY_BUNDLE_FORMAT_VERSION
+        val isV2 = manifest.formatVersion == BUNDLE_FORMAT_VERSION
+        if (!isV2 && !isLegacyV1) {
             return "Unsupported cache bundle format version: ${manifest.formatVersion}"
         }
         if (manifest.apkMappings.isEmpty()) {
@@ -2091,6 +2099,13 @@ class CompileCacheCopier(
         }
         if (manifest.moduleBuildSpecs.isEmpty()) {
             return "Cache bundle contains no module build paths."
+        }
+        if (isV2) {
+            val expectedCount = manifest.classpathFileCount
+            val expectedBytes = manifest.classpathTotalBytes
+            if (expectedCount == null || expectedCount <= 0 || expectedBytes == null || expectedBytes < 0L) {
+                return "Missing classpath integrity stats in cache bundle manifest."
+            }
         }
         val referenced = manifest.apkMappings.map { it.storedRelativePath } +
             manifest.deployedEntries.map { it.storedRelativePath } +
@@ -2107,36 +2122,152 @@ class CompileCacheCopier(
             manifest.forcedRecompilePaths.any { !isSafeRelative(it) } ||
             manifest.submoduleFullBuildCommits.keys.any { !isSafeRelative(it) }
         ) return "Unverified cache bundle paths."
-        Files.walk(bundleDir.toPath()).use { paths ->
-            for (path in paths.iterator()) {
-                if (Files.isSymbolicLink(path)) return "Unexpected link in cache bundle."
-                if (Files.isRegularFile(path)) {
-                    val rel = path.toFile().relativeTo(bundleDir).invariantSeparatorsPath
-                    if (rel != "manifest.json" && rel !in manifest.metadataChecksums) return "Unexpected file in cache bundle."
-                }
-            }
+
+        progress.update("Verifying cache files...", 0.05)
+        val bundleRootPath = bundleDir.toPath()
+        if (Files.isSymbolicLink(bundleRootPath)) {
+            return "Unexpected link in cache bundle."
         }
-        val totalVerify = manifest.metadataChecksums.size.coerceAtLeast(1)
-        var verifiedCount = 0
-        for ((relPath, expectedSha) in manifest.metadataChecksums) {
-            checkNotCanceled(progress)
+        var walkError: String? = null
+        var observedClasspathFiles = 0
+        var observedClasspathBytes = 0L
+        var visitedCount = 0
+        Files.walkFileTree(bundleRootPath, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.isSymbolicLink) {
+                    walkError = "Unexpected link in cache bundle."
+                    return FileVisitResult.TERMINATE
+                }
+                if (++visitedCount % CANCEL_CHECK_INTERVAL == 0) {
+                    checkNotCanceled(progress)
+                }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.isSymbolicLink) {
+                    walkError = "Unexpected link in cache bundle."
+                    return FileVisitResult.TERMINATE
+                }
+                if (++visitedCount % CANCEL_CHECK_INTERVAL == 0) {
+                    checkNotCanceled(progress)
+                }
+                if (!attrs.isRegularFile) {
+                    return FileVisitResult.CONTINUE
+                }
+                val rel = bundleRootPath.relativize(file).toString().replace('\\', '/')
+                if (rel == "manifest.json") {
+                    return FileVisitResult.CONTINUE
+                }
+                if (isV2 && rel.startsWith("classpath/")) {
+                    observedClasspathFiles++
+                    observedClasspathBytes += attrs.size()
+                    return FileVisitResult.CONTINUE
+                }
+                if (rel !in manifest.metadataChecksums) {
+                    walkError = "Unexpected file in cache bundle."
+                    return FileVisitResult.TERMINATE
+                }
+                return FileVisitResult.CONTINUE
+            }
+        })
+        if (walkError != null) return walkError
+
+        if (isV2 &&
+            (observedClasspathFiles != manifest.classpathFileCount || observedClasspathBytes != manifest.classpathTotalBytes)
+        ) {
+            return "Classpath integrity mismatch in cache bundle " +
+                "(expected ${manifest.classpathFileCount} files / ${manifest.classpathTotalBytes} bytes, " +
+                "found $observedClasspathFiles files / $observedClasspathBytes bytes)."
+        }
+
+        return verifyMetadataChecksums(bundleDir, manifest.metadataChecksums, progress)
+    }
+
+    private fun verifyMetadataChecksums(
+        bundleDir: File,
+        checksums: Map<String, String>,
+        progress: CacheProgressReporter,
+    ): String? {
+        val entries = checksums.entries.toList()
+        if (entries.isEmpty()) return null
+        val totalVerify = entries.size
+        // Validate paths upfront before spawning workers.
+        for ((relPath, _) in entries) {
             if (!isSafeRelative(relPath)) {
                 return "Unsafe path in cache bundle manifest: $relPath"
             }
-            val file = File(bundleDir, relPath)
-            if (!file.isFile || Files.isSymbolicLink(file.toPath())) {
-                return "Missing or invalid file in cache bundle: $relPath"
+        }
+        if (totalVerify < PARALLEL_VERIFY_MIN_FILES) {
+            for ((idx, entry) in entries.withIndex()) {
+                checkNotCanceled(progress)
+                verifySingleChecksum(bundleDir, entry.key, entry.value)?.let { return it }
+                val done = idx + 1
+                if (done % 10 == 0 || done == totalVerify) {
+                    progress.update(
+                        "Verifying cache files ($done/$totalVerify)...",
+                        0.25 + 0.25 * (done.toDouble() / totalVerify),
+                    )
+                }
             }
-            if (sha256File(file) != expectedSha) {
-                return "Checksum mismatch for $relPath in cache bundle."
+            return null
+        }
+
+        // Parallelize large legacy v1 checksum sets across a bounded pool while preserving cancel responsiveness.
+        val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val firstError = AtomicReference<String?>(null)
+        val cancelFailure = AtomicReference<CancellationException?>(null)
+        val verifiedCount = AtomicInteger(0)
+        val nextIndex = AtomicInteger(0)
+        val executor = Executors.newFixedThreadPool(workerCount)
+        try {
+            val futures = (0 until workerCount).map {
+                executor.submit {
+                    while (firstError.get() == null && cancelFailure.get() == null) {
+                        if (progress.isCanceled) {
+                            cancelFailure.compareAndSet(null, CancellationException("Cache operation canceled."))
+                            return@submit
+                        }
+                        val idx = nextIndex.getAndIncrement()
+                        if (idx >= totalVerify) return@submit
+                        val entry = entries[idx]
+                        val err = verifySingleChecksum(bundleDir, entry.key, entry.value)
+                        if (err != null) {
+                            firstError.compareAndSet(null, err)
+                            return@submit
+                        }
+                        val done = verifiedCount.incrementAndGet()
+                        if (done % 50 == 0 || done == totalVerify) {
+                            progress.update(
+                                "Verifying cache files ($done/$totalVerify)...",
+                                0.05 + 0.45 * (done.toDouble() / totalVerify),
+                            )
+                        }
+                    }
+                }
             }
-            verifiedCount++
-            if (verifiedCount % 50 == 0 || verifiedCount == totalVerify) {
-                progress.update(
-                    "Verifying cache files ($verifiedCount/$totalVerify)...",
-                    0.05 + 0.45 * (verifiedCount.toDouble() / totalVerify),
-                )
+            for (future in futures) {
+                try {
+                    future.get()
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    throw (e.cause ?: e)
+                }
             }
+        } finally {
+            executor.shutdownNow()
+        }
+        cancelFailure.get()?.let { throw it }
+        checkNotCanceled(progress)
+        return firstError.get()
+    }
+
+    private fun verifySingleChecksum(bundleDir: File, relPath: String, expectedSha: String): String? {
+        val file = File(bundleDir, relPath)
+        if (!file.isFile || Files.isSymbolicLink(file.toPath())) {
+            return "Missing or invalid file in cache bundle: $relPath"
+        }
+        if (sha256File(file) != expectedSha) {
+            return "Checksum mismatch for $relPath in cache bundle."
         }
         return null
     }
@@ -2165,43 +2296,14 @@ class CompileCacheCopier(
         }
     }
 
-    private fun estimateSourceBytes(
-        pathManager: JuggPathManager,
-        contextInfo: CompileContextInfo,
-        compileContextDb: CompileContextDb,
-    ): Long {
-        var bytes = 0L
-        contextInfo.apkInfos.forEach { apk -> apk.files.forEach { bytes += it.apkFile.length() } }
-        val seen = mutableSetOf<String>()
-        contextInfo.moduleBuildPathInfos.values.forEach { info ->
-            info.allBuildPaths.forEach { path ->
-                val key = path.absoluteFile.normalize().path
-                if (path.exists() && seen.add(key)) {
-                    bytes += computeTreeLogicalBytes(path)
-                }
-            }
-        }
-        compileContextDb.readDeployedEntriesReadOnly(contextInfo.apkInfos).forEach { bytes += it.file.length() }
-        bytes += computeTreeLogicalBytes(pathManager.localClasspathStoragePathManager.librariesBackupDir)
-        bytes += computeTreeLogicalBytes(pathManager.localClasspathStoragePathManager.nativeStripDir)
-        bytes += computeTreeLogicalBytes(File(pathManager.deployHistoryDbDir, "build_files"))
-        return bytes
-    }
-
-    private fun computeTreeLogicalBytes(root: File): Long {
-        if (!root.exists()) return 0L
-        if (root.isFile) return root.length()
-        var total = 0L
-        root.walkTopDown().forEach { f ->
-            if (f.isFile && !Files.isSymbolicLink(f.toPath())) {
-                total += f.length()
-            }
-        }
-        return total
-    }
-
-    private fun copyTreeIndependent(source: File, target: File, stats: CopyStats) {
-        if (Files.isSymbolicLink(source.toPath())) {
+    private fun copyTreeIndependent(
+        source: File,
+        target: File,
+        stats: CopyStats,
+        progress: CacheProgressReporter,
+    ) {
+        val sourcePath = source.toPath()
+        if (Files.isSymbolicLink(sourcePath)) {
             throw SymlinkRejectedException("Symbolic link is not allowed in cache artifacts: ${source.path}")
         }
         if (source.isFile) {
@@ -2210,30 +2312,43 @@ class CompileCacheCopier(
         }
         if (!source.isDirectory) return
 
-        // First walk: validate no symlinks and collect counts/bytes.
+        // Single walkFileTree pass: reuse BasicFileAttributes to reject symlinks and collect counts/bytes
+        // without issuing repeated per-file stat syscalls.
         val regularFiles = mutableListOf<File>()
         var treeBytes = 0L
-        Files.walk(source.toPath()).use { stream ->
-            val iterator = stream.iterator()
-            while (iterator.hasNext()) {
-                val p = iterator.next()
-                if (Files.isSymbolicLink(p)) {
-                    throw SymlinkRejectedException("Symbolic link is not allowed in cache artifacts: $p")
+        var visitedCount = 0
+        Files.walkFileTree(sourcePath, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.isSymbolicLink) {
+                    throw SymlinkRejectedException("Symbolic link is not allowed in cache artifacts: $dir")
                 }
-                if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
-                    val f = p.toFile()
-                    regularFiles += f
-                    treeBytes += f.length()
+                if (++visitedCount % CANCEL_CHECK_INTERVAL == 0) {
+                    checkNotCanceled(progress)
                 }
+                return FileVisitResult.CONTINUE
             }
-        }
+
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (attrs.isSymbolicLink) {
+                    throw SymlinkRejectedException("Symbolic link is not allowed in cache artifacts: $file")
+                }
+                if (++visitedCount % CANCEL_CHECK_INTERVAL == 0) {
+                    checkNotCanceled(progress)
+                }
+                if (attrs.isRegularFile) {
+                    regularFiles += file.toFile()
+                    treeBytes += attrs.size()
+                }
+                return FileVisitResult.CONTINUE
+            }
+        })
         if (regularFiles.isEmpty()) {
             target.mkdirs()
             return
         }
 
         // Try APFS CoW clone on macOS when source and target share the same FileStore.
-        if (isMac && tryApfsCloneDirectory(source, target, regularFiles.size)) {
+        if (isMac && tryApfsCloneDirectory(source, target)) {
             stats.fileCount += regularFiles.size
             stats.totalBytes += treeBytes
             return
@@ -2241,14 +2356,17 @@ class CompileCacheCopier(
 
         // Standard independent copy fallback (single write pass).
         target.mkdirs()
-        for (srcFile in regularFiles) {
+        for ((idx, srcFile) in regularFiles.withIndex()) {
+            if (idx % CANCEL_CHECK_INTERVAL == 0) {
+                checkNotCanceled(progress)
+            }
             val rel = srcFile.relativeTo(source).path
             val dstFile = File(target, rel)
             copySingleFileIndependent(srcFile, dstFile, stats, computeHash = false)
         }
     }
 
-    private fun tryApfsCloneDirectory(source: File, target: File, expectedFileCount: Int): Boolean {
+    private fun tryApfsCloneDirectory(source: File, target: File): Boolean {
         return try {
             target.parentFile?.mkdirs()
             if (target.exists()) {
@@ -2264,25 +2382,6 @@ class CompileCacheCopier(
                 .start()
             val exitCode = process.waitFor()
             if (exitCode != 0 || !target.isDirectory) {
-                target.deleteRecursively()
-                return false
-            }
-            // Verify expected file count after CoW clone.
-            var clonedFiles = 0
-            Files.walk(target.toPath()).use { stream ->
-                val it = stream.iterator()
-                while (it.hasNext()) {
-                    val p = it.next()
-                    if (Files.isSymbolicLink(p)) {
-                        target.deleteRecursively()
-                        return false
-                    }
-                    if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
-                        clonedFiles++
-                    }
-                }
-            }
-            if (clonedFiles != expectedFileCount) {
                 target.deleteRecursively()
                 return false
             }
@@ -2303,11 +2402,13 @@ class CompileCacheCopier(
             throw SymlinkRejectedException("Symbolic link is not allowed in cache artifacts: ${source.path}")
         }
         target.parentFile?.mkdirs()
-        // Use APFS clone for large single files (e.g. APKs) when hash is not needed; otherwise stream+hash in one pass.
-        if (!computeHash && isMac && tryApfsCloneSingleFile(source, target)) {
+        // Use APFS CoW clone for large single files (e.g. APKs) to avoid duplicating disk blocks;
+        // compute SHA-256 on the cloned file when requested instead of rewriting all bytes in Java.
+        val sourceLength = source.length()
+        if (isMac && sourceLength >= APFS_SINGLE_FILE_CLONE_MIN_BYTES && tryApfsCloneSingleFile(source, target)) {
             stats.fileCount++
-            stats.totalBytes += source.length()
-            return ""
+            stats.totalBytes += sourceLength
+            return if (computeHash) sha256File(target) else ""
         }
         val digest = if (computeHash) MessageDigest.getInstance("SHA-256") else null
         var copiedBytes = 0L
@@ -2429,18 +2530,54 @@ class CompileCacheCopier(
         return sha256String(sb.toString())
     }
 
+    private fun collectBuildFilesChecksums(
+        buildFilesDir: File,
+        bundleDir: File,
+        targetChecksums: MutableMap<String, String>,
+        progress: CacheProgressReporter,
+    ) {
+        val rootPath = buildFilesDir.toPath()
+        val bundleRootPath = bundleDir.toPath()
+        if (Files.isSymbolicLink(rootPath)) {
+            throw IllegalStateException("Unexpected link in exported cache")
+        }
+        Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                checkNotCanceled(progress)
+                check(!attrs.isSymbolicLink) { "Unexpected link in exported cache" }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                checkNotCanceled(progress)
+                check(!attrs.isSymbolicLink) { "Unexpected link in exported cache" }
+                if (attrs.isRegularFile) {
+                    val rel = bundleRootPath.relativize(file).toString().replace('\\', '/')
+                    targetChecksums[rel] = sha256File(file.toFile())
+                }
+                return FileVisitResult.CONTINUE
+            }
+        })
+    }
+
     private fun computeBuildFilesChecksums(buildFilesDir: File): Map<String, String> {
         if (!buildFilesDir.isDirectory) return emptyMap()
+        val rootPath = buildFilesDir.toPath()
+        if (Files.isSymbolicLink(rootPath)) return emptyMap()
         val result = sortedMapOf<String, String>()
-        Files.walk(buildFilesDir.toPath()).use { paths ->
-            paths.forEach { path ->
-                if (!Files.isSymbolicLink(path) && Files.isRegularFile(path)) {
-                    val file = path.toFile()
-                    val rel = file.relativeTo(buildFilesDir).invariantSeparatorsPath
-                    result[rel] = sha256File(file)
-                }
+        Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                return if (attrs.isSymbolicLink) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
             }
-        }
+
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (!attrs.isSymbolicLink && attrs.isRegularFile) {
+                    val rel = rootPath.relativize(file).toString().replace('\\', '/')
+                    result[rel] = sha256File(file.toFile())
+                }
+                return FileVisitResult.CONTINUE
+            }
+        })
         return result
     }
 
@@ -2717,6 +2854,8 @@ data class CacheBundleManifest(
     val metadataChecksums: Map<String, String>,
     val quickStateKey: String? = null,
     val baselineStateKey: String? = null,
+    val classpathFileCount: Int? = null,
+    val classpathTotalBytes: Long? = null,
 )
 
 internal sealed class SwitchBaselineInspectionOutcome {
@@ -2734,7 +2873,6 @@ internal data class ActiveBaselineSwitchInspection(
     val gitCommonDir: String,
     val quickStateKey: String,
     val baselineStateKey: String,
-    val estimatedBytes: Long,
     val currentBranch: String?,
     val nextBranch: String?,
     val isBranchChanged: Boolean,
@@ -2755,7 +2893,6 @@ internal data class ActiveBaselineManualSaveInspection(
     val branchName: String?,
     val headCommit: String,
     val gitCommonDir: String,
-    val estimatedBytes: Long,
 )
 
 internal class CacheRollbackException(cause: Throwable) : IllegalStateException("Cache rollback incomplete", cause)

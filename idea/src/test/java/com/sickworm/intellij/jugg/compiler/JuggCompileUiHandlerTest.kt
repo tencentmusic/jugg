@@ -209,7 +209,6 @@ class JuggCompileUiHandlerTest {
             maxSnapshotsPerProject = 3,
             currentGlobalSizeBytes = 1024L,
             maxTotalSizeBytes = 10L * 1024 * 1024 * 1024,
-            estimatedBytes = 512L,
             willEvictByCount = false,
             willEvictBySize = false,
             evictedSnapshotLabels = emptyList(),
@@ -444,7 +443,6 @@ class JuggCompileUiHandlerTest {
             maxSnapshotsPerProject = 3,
             currentGlobalSizeBytes = 1024L,
             maxTotalSizeBytes = 10L * 1024 * 1024 * 1024,
-            estimatedBytes = 512L,
             willEvictByCount = true,
             willEvictBySize = false,
             evictedSnapshotLabels = listOf(

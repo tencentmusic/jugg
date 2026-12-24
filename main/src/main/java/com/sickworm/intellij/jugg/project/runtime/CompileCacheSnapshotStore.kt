@@ -166,6 +166,7 @@ class CompileCacheSnapshotStore(
         protectedFromEvictionSnapshotId: String? = null,
         skipOnSameBaseline: Boolean = false,
     ): SwitchBackupAssessment {
+        val startMs = System.currentTimeMillis()
         val inspectionOutcome = try {
             copier.inspectActiveBaselineForSwitchBackup(host, nextBuildTarget, nextCompileCommand)
         } catch (e: CancellationException) {
@@ -251,11 +252,15 @@ class CompileCacheSnapshotStore(
             index = index,
             projectKey = projectKey,
             existingInSlot = existingInSlot,
-            estimatedBytes = inspection.estimatedBytes,
             protectedFromEvictionSnapshotId = protectedFromEvictionSnapshotId,
         )
 
         val labelMode = selectSwitchLabelMode(inspection.isBranchChanged, inspection.isCompileCommandChanged)
+        logger.debug("assessSwitchBackup ready in ${System.currentTimeMillis() - startMs}ms " +
+                "(count=${projection.currentProjectCount}/${projection.maxPerProject}, " +
+                "globalBytes=${projection.currentGlobalBytes}/${projection.maxTotalBytes}, " +
+                "willEvictByCount=${projection.willEvictByCount}, willEvictBySize=${projection.willEvictBySize}, " +
+                "quotaBlocked=${projection.quotaBlocked})")
         return SwitchBackupAssessment.Eligible(
             promptInfo = CacheSwitchBackupPromptInfo(
                 currentCompileCommand = inspection.compileCommand,
@@ -264,7 +269,6 @@ class CompileCacheSnapshotStore(
                 maxSnapshotsPerProject = projection.maxPerProject,
                 currentGlobalSizeBytes = projection.currentGlobalBytes,
                 maxTotalSizeBytes = projection.maxTotalBytes,
-                estimatedBytes = inspection.estimatedBytes,
                 willEvictByCount = projection.willEvictByCount,
                 willEvictBySize = projection.willEvictBySize,
                 evictedSnapshotLabels = projection.toEvict.map { formatSnapshotLabel(it, labelMode) },
@@ -373,7 +377,6 @@ class CompileCacheSnapshotStore(
             index = index,
             projectKey = projectKey,
             existingInSlot = existingInSlot,
-            estimatedBytes = inspection.estimatedBytes,
             protectedFromEvictionSnapshotId = null,
         )
 
@@ -387,7 +390,6 @@ class CompileCacheSnapshotStore(
             maxSnapshotsPerProject = projection.maxPerProject,
             currentGlobalSizeBytes = projection.currentGlobalBytes,
             maxTotalSizeBytes = projection.maxTotalBytes,
-            estimatedBytes = inspection.estimatedBytes,
             willEvictByCount = projection.willEvictByCount,
             willEvictBySize = projection.willEvictBySize,
             evictedSnapshotLabels = projection.toEvict.map { formatSnapshotLabel(it) },
@@ -400,7 +402,6 @@ class CompileCacheSnapshotStore(
         index: SnapshotIndex,
         projectKey: String,
         existingInSlot: SnapshotIndexEntry?,
-        estimatedBytes: Long,
         protectedFromEvictionSnapshotId: String?,
     ): QuotaProjection {
         val maxPerProject = JuggSettings.maxCacheSnapshotsPerProject.coerceAtLeast(1)
@@ -415,8 +416,10 @@ class CompileCacheSnapshotStore(
         val currentProjectCount = index.snapshots.count { it.projectKey == projectKey }
         val currentGlobalBytes = index.snapshots.sumOf { it.logicalSizeBytes } + pendingBytes
         val baseProjectCount = otherProjectSnapshots.size + 1
+        // Evaluate global size against already-stored snapshots only so pre-dialog assessment stays O(1).
+        // When already over maxTotalBytes, evict oldest snapshots back below maxTotalBytes on this save.
         val baseGlobalBytes = otherSnapshots.sumOf { it.logicalSizeBytes } +
-            pendingBytes + inUseReplacedBytes + estimatedBytes
+            pendingBytes + inUseReplacedBytes
 
         val evictCandidates = otherProjectSnapshots
             .filter {
@@ -713,8 +716,10 @@ class CompileCacheSnapshotStore(
                     val otherSnapshots = index.snapshots.filterNot { it.id == existingInSlot?.id }
                     val otherProjectSnapshots = otherSnapshots.filter { it.projectKey == projectKey }
                     val baseProjectCount = otherProjectSnapshots.size + 1
+                    // Match evaluateQuotaProjection: enforce maxTotalBytes against already-stored snapshots so
+                    // prompt preview and publish evict the exact same LRU set without scanning source trees upfront.
                     val baseGlobalBytes = otherSnapshots.sumOf { it.logicalSizeBytes } +
-                        pendingBytes + inUseReplacedBytes + manifest.logicalSizeBytes
+                        pendingBytes + inUseReplacedBytes
 
                     val evictCandidates = otherProjectSnapshots
                         .filter {
@@ -2829,7 +2834,6 @@ data class ManualSaveAssessment(
     val maxSnapshotsPerProject: Int = 5,
     val currentGlobalSizeBytes: Long = 0L,
     val maxTotalSizeBytes: Long = 10L * 1024L * 1024L * 1024L,
-    val estimatedBytes: Long = 0L,
     val willEvictByCount: Boolean = false,
     val willEvictBySize: Boolean = false,
     val evictedSnapshotLabels: List<String> = emptyList(),

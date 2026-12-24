@@ -425,20 +425,116 @@ class CompileCacheCopierTest {
     }
 
     @Test
-    fun `reject partial classpath and stale CI copies before replacing a target`() {
+    fun `reject partial classpath, tampered critical artifacts, and stale CI copies before replacing a target`() {
         val repo = initGitAndroidProject("repo-integrity")
         seedFullBuildBaseline(repo)
         val source = FakeHostBridge(repo)
         val bundle = tempFolder.newFolder("integrity")
         val copier = CompileCacheCopier(logger)
         val manifest = requireNotNull(copier.exportCurrentProjectToBundle(source, bundle).manifest)
-        val compiled = bundle.walkTopDown().first { it.name == "Main.class" }
-        compiled.writeBytes(ByteArray(compiled.length().toInt()))
+        assertEquals(CompileCacheCopier.BUNDLE_FORMAT_VERSION, manifest.formatVersion)
+        assertTrue(
+            "v2 bundle must omit classpath entries from metadataChecksums",
+            manifest.metadataChecksums.keys.none { it.startsWith("classpath/") },
+        )
+        assertTrue((manifest.classpathFileCount ?: 0) > 0)
+        assertTrue((manifest.classpathTotalBytes ?: 0L) > 0L)
+        assertNull(copier.verifyBundleIntegrity(bundle, manifest))
+
+        // 1. Critical metadata and APKs retain full SHA-256 verification (even same-length corruption).
+        val historyFile = File(bundle, "deploy_history.json")
+        val originalHistory = historyFile.readBytes()
+        historyFile.writeBytes(ByteArray(originalHistory.size))
         assertNotNull(copier.verifyBundleIntegrity(bundle, manifest))
+        historyFile.writeBytes(originalHistory)
+
+        val apkEntry = File(bundle, manifest.apkMappings.first().storedRelativePath)
+        val originalApk = apkEntry.readBytes()
+        apkEntry.writeBytes(ByteArray(originalApk.size))
+        assertNotNull(copier.verifyBundleIntegrity(bundle, manifest))
+        apkEntry.writeBytes(originalApk)
+        assertNull(copier.verifyBundleIntegrity(bundle, manifest))
+
+        // 2. Classpath truncation, extra files, symlinks, and missing files are all rejected by v2 stats + walk.
+        val compiled = bundle.walkTopDown().first { it.name == "Main.class" }
+        val originalCompiled = compiled.readBytes()
+        compiled.writeBytes(originalCompiled.copyOf(originalCompiled.size - 1))
+        assertNotNull(copier.verifyBundleIntegrity(bundle, manifest))
+        compiled.writeBytes(originalCompiled)
+
+        val extraFile = File(compiled.parentFile, "Injected.class").apply { writeText("extra") }
+        assertNotNull(copier.verifyBundleIntegrity(bundle, manifest))
+        extraFile.delete()
+
+        val symlinkTarget = tempFolder.newFile("bundle-symlink-target.class").apply { writeText("link") }
+        val symlinkInBundle = File(compiled.parentFile, "Linked.class")
+        Files.createSymbolicLink(symlinkInBundle.toPath(), symlinkTarget.toPath())
+        assertNotNull(copier.verifyBundleIntegrity(bundle, manifest))
+        symlinkInBundle.delete()
+
         compiled.delete()
         assertNotNull(copier.verifyBundleIntegrity(bundle, manifest))
+
+        // 3. Consumed CI baseline (.dirty) cannot be exported.
         File(source.pathManager.juggRootDir, ".dirty").createNewFile()
         assertFalse(copier.exportCurrentProjectToBundle(source, tempFolder.newFolder("ci")).isSuccess)
+    }
+
+    @Test
+    fun `supports large APK CoW clone with checksum and legacy v1 parallel bundle verification`() {
+        val repo = initGitAndroidProject("repo-large-and-v1")
+        seedFullBuildBaseline(repo)
+        // Grow APK above the 1 MiB single-file APFS CoW threshold so macOS exercises cp -c + post-clone SHA-256.
+        val apkFile = repo.walkTopDown().first { it.isFile && it.extension == "apk" }
+        val largeApkPayload = ByteArray(1024 * 1024 + 4096) { (it % 251).toByte() }
+        apkFile.writeBytes(largeApkPayload)
+
+        val source = FakeHostBridge(repo)
+        val bundle = tempFolder.newFolder("large-bundle")
+        val copier = CompileCacheCopier(logger)
+        val manifest = requireNotNull(copier.exportCurrentProjectToBundle(source, bundle).manifest)
+        val storedApk = File(bundle, manifest.apkMappings.first().storedRelativePath)
+        assertEquals(largeApkPayload.size.toLong(), storedApk.length())
+        assertEquals(CompileCacheCopier.sha256File(apkFile), manifest.metadataChecksums[manifest.apkMappings.first().storedRelativePath])
+        assertNull(copier.verifyBundleIntegrity(bundle, manifest))
+
+        // Synthesize a legacy v1 bundle with >= 128 classpath files to exercise parallel verification and v1 compatibility.
+        val legacyDir = tempFolder.newFolder("legacy-v1-bundle")
+        bundle.copyRecursively(legacyDir, overwrite = true)
+        val classesDir = File(legacyDir, "classpath/root/app/build/tmp/kotlin-classes/debug")
+        val legacyChecksums = LinkedHashMap(manifest.metadataChecksums)
+        for (i in 0 until 140) {
+            File(classesDir, "Generated$i.class").writeBytes("legacy-class-$i".toByteArray())
+        }
+        File(legacyDir, "classpath").walkTopDown().filter { it.isFile }.forEach { f ->
+            legacyChecksums[f.relativeTo(legacyDir).invariantSeparatorsPath] = CompileCacheCopier.sha256File(f)
+        }
+        val legacyManifest = manifest.copy(
+            formatVersion = 1,
+            metadataChecksums = legacyChecksums,
+            classpathFileCount = null,
+            classpathTotalBytes = null,
+        )
+        assertNull("Valid legacy v1 bundle must pass verification", copier.verifyBundleIntegrity(legacyDir, legacyManifest))
+
+        // Legacy v1 still detects same-length corruption in classpath files.
+        val targetClass = File(classesDir, "Generated42.class")
+        val origBytes = targetClass.readBytes()
+        targetClass.writeBytes(ByteArray(origBytes.size))
+        assertNotNull("Tampered v1 classpath file must fail verification", copier.verifyBundleIntegrity(legacyDir, legacyManifest))
+        targetClass.writeBytes(origBytes)
+
+        // Cancellation during parallel v1 verification must propagate CancellationException.
+        val canceledProgress = object : com.sickworm.intellij.jugg.compiler.CacheProgressReporter {
+            override val isCanceled: Boolean = true
+        }
+        var caughtCancel = false
+        try {
+            copier.verifyBundleIntegrity(legacyDir, legacyManifest, canceledProgress)
+        } catch (_: java.util.concurrent.CancellationException) {
+            caughtCancel = true
+        }
+        assertTrue("Canceled verification must throw CancellationException", caughtCancel)
     }
 
     @Test
