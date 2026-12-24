@@ -958,6 +958,10 @@ class JuggManager @TestOnly constructor(
         return cacheSnapshotStore.measureDirectorySizeBytes(dir)
     }
 
+    fun assessCacheSnapshotSave(name: String?): com.sickworm.intellij.jugg.project.runtime.ManualSaveAssessment {
+        return cacheSnapshotStore.assessManualSave(name)
+    }
+
     fun saveCacheSnapshot(name: String?): CacheOperationResult {
         return cacheSnapshotStore.saveSnapshot(name)
     }

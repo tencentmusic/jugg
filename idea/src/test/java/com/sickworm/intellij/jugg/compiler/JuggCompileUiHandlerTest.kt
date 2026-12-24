@@ -416,4 +416,155 @@ class JuggCompileUiHandlerTest {
             }
         }
     }
+
+    @Test
+    fun `confirmBackupOnCompileCommandChange supports manage link on eviction, multi-eviction copy, and quotaBlocked action`() {
+        val application = Mockito.mock(Application::class.java)
+        Mockito.doAnswer { invocation ->
+            invocation.getArgument<Runnable>(0).run()
+            null
+        }.`when`(application).invokeAndWait(Mockito.any(Runnable::class.java))
+
+        val controller = Mockito.mock(com.sickworm.intellij.jugg.ide.ui.JuggControlPanelController::class.java)
+        val project = Mockito.mock(Project::class.java)
+        val handler = JuggCompileUiHandler(
+            project = project,
+            isForceGradleCompile = false,
+            isRpcMode = false,
+            juggGradleCompileOptions = Mockito.mock(JuggGradleCompileOptions::class.java),
+            logger = Logger.getInstance("JuggCompileUiHandlerTest"),
+            userActions = controller,
+        )
+
+        val multiEvictInfo = CacheSwitchBackupPromptInfo(
+            currentCompileCommand = "./gradlew :app:assembleDebug",
+            nextCompileCommand = "./gradlew :app:assembleDebug",
+            currentProjectSnapshotCount = 5,
+            maxSnapshotsPerProject = 3,
+            currentGlobalSizeBytes = 1024L,
+            maxTotalSizeBytes = 10L * 1024 * 1024 * 1024,
+            estimatedBytes = 512L,
+            willEvictByCount = true,
+            willEvictBySize = false,
+            evictedSnapshotLabels = listOf(
+                ":app:assembleDebug (old-1)",
+                ":app:assembleDebug (old-2)",
+                ":app:assembleDebug (old-3)",
+                ":app:assembleDebug (old-4)",
+            ),
+            quotaBlocked = false,
+            currentBranch = "main",
+            nextBranch = "feature/new",
+            isBranchChanged = true,
+            isCompileCommandChanged = false,
+        )
+
+        val oldPolicy = com.sickworm.intellij.jugg.ide.bean.JuggSettings.cacheBackupOnCompileCommandChange
+        try {
+            Mockito.mockStatic(ApplicationManager::class.java).use { applicationManager ->
+                applicationManager.`when`<Application> { ApplicationManager.getApplication() }.thenReturn(application)
+
+                // 1. Multi-eviction warning renders plural + overflow count and exposes Manage snapshots link;
+                //    clicking the link opens snapshot manager with allowSaveCurrent=false and returns RETRY_AFTER_MANAGE without persisting rememberChoice.
+                var capturedContent = ""
+                var capturedLinkNames = emptyList<String>()
+                Mockito.mockConstruction(CommonConfirmDialog::class.java) { dialog, ctx ->
+                    capturedContent = ctx.arguments()[1] as String
+                    @Suppress("UNCHECKED_CAST")
+                    val links = ctx.arguments()[8] as List<CommonConfirmDialog.CustomLinkAction>
+                    capturedLinkNames = links.map { it.name }
+                    val checked = com.intellij.ui.components.JBCheckBox().apply { isSelected = true }
+                    Mockito.`when`(dialog.checkBox).thenReturn(checked)
+                    Mockito.`when`(dialog.showAndGet()).thenReturn(false)
+                    Mockito.`when`(dialog.isClickCloseButton).thenReturn(false)
+                    Mockito.`when`(dialog.isClickLeftButton).thenReturn(false)
+                    Mockito.`when`(dialog.isClickLinkButton).thenReturn(true)
+                }.use {
+                    Assert.assertEquals(
+                        CacheSwitchBackupConfirmResult.RETRY_AFTER_MANAGE,
+                        handler.confirmBackupOnCompileCommandChange(multiEvictInfo),
+                    )
+                }
+                Assert.assertTrue("Expected plural eviction text: $capturedContent", capturedContent.contains("replace 4 oldest snapshots"))
+                Assert.assertTrue("Expected overflow indicator: $capturedContent", capturedContent.contains("+1 more"))
+                Assert.assertEquals(listOf("Manage snapshots…"), capturedLinkNames)
+                Mockito.verify(controller).openCacheSnapshotManager(allowSaveCurrent = false)
+                Assert.assertEquals(
+                    "Clicking Manage snapshots link must not persist rememberChoice",
+                    oldPolicy,
+                    com.sickworm.intellij.jugg.ide.bean.JuggSettings.cacheBackupOnCompileCommandChange,
+                )
+
+                // 2. When quotaBlocked is true, primary button becomes "Manage snapshots…" (never "Back up")
+                //    and negative button becomes "Skip backup".
+                val blockedInfo = multiEvictInfo.copy(
+                    quotaBlocked = true,
+                    quotaBlockedReason = "per-project snapshot limit (3) is full with protected or active snapshots",
+                    evictedSnapshotLabels = emptyList(),
+                )
+                var blockedOk = ""
+                var blockedNeg = ""
+                var blockedLeft = ""
+                var blockedShowDoNotAsk = true
+                Mockito.mockConstruction(CommonConfirmDialog::class.java) { dialog, ctx ->
+                    blockedOk = ctx.arguments()[2] as String
+                    blockedNeg = ctx.arguments()[3] as String
+                    blockedLeft = ctx.arguments()[5] as String
+                    blockedShowDoNotAsk = ctx.arguments()[6] as Boolean
+                    Mockito.`when`(dialog.showAndGet()).thenReturn(true)
+                }.use {
+                    Assert.assertEquals(
+                        CacheSwitchBackupConfirmResult.RETRY_AFTER_MANAGE,
+                        handler.confirmBackupOnCompileCommandChange(blockedInfo),
+                    )
+                }
+                Assert.assertEquals("Manage snapshots…", blockedOk)
+                Assert.assertEquals("Skip backup", blockedNeg)
+                Assert.assertEquals("Cancel", blockedLeft)
+                Assert.assertFalse("Quota-blocked dialog must hide Remember choice checkbox", blockedShowDoNotAsk)
+                Mockito.verify(controller, Mockito.times(2)).openCacheSnapshotManager(allowSaveCurrent = false)
+
+                Mockito.mockConstruction(CommonConfirmDialog::class.java) { dialog, _ ->
+                    Mockito.`when`(dialog.showAndGet()).thenReturn(false)
+                    Mockito.`when`(dialog.isClickCloseButton).thenReturn(false)
+                    Mockito.`when`(dialog.isClickLeftButton).thenReturn(false)
+                }.use {
+                    Assert.assertEquals(
+                        CacheSwitchBackupConfirmResult.SKIP,
+                        handler.confirmBackupOnCompileCommandChange(blockedInfo),
+                    )
+                }
+            }
+
+            // 3. Auto-mode eviction & quota-blocked notifications record structured Control Panel actions.
+            handler.notifyCacheBackupEvicted(
+                savedLabel = ":app:assembleDebug (feature/pay)",
+                evictedLabels = listOf(":app:assembleDebug (old-branch)"),
+                currentCount = 3,
+                maxCount = 3,
+            )
+            handler.notifyCacheBackupQuotaBlocked(
+                reason = "per-project snapshot limit (3) is full with protected or active snapshots",
+                currentCount = 3,
+                maxCount = 3,
+            )
+            Mockito.verify(controller).recordUserAction(
+                "Backed up :app:assembleDebug (feature/pay). Removed oldest cache: :app:assembleDebug (old-branch) (limit 3/3).",
+                "Cache snapshot replaced",
+                com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent.Status.SUCCEEDED,
+            )
+            Mockito.verify(controller).recordUserAction(
+                "Cache snapshot quota is full (3/3: per-project snapshot limit (3) is full with protected or active snapshots). " +
+                    "Remove an older snapshot or increase the limit in Settings to resume automatic backups.",
+                "Cache backup skipped",
+                com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent.Status.FAILED,
+            )
+        } finally {
+            if (oldPolicy == com.sickworm.intellij.jugg.ide.bean.JuggSettings.CACHE_BACKUP_ASK) {
+                com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor().reset("cacheBackupOnCompileCommandChange")
+            } else {
+                com.sickworm.intellij.jugg.ide.bean.JuggSettingsEditor().set("cacheBackupOnCompileCommandChange", oldPolicy)
+            }
+        }
+    }
 }

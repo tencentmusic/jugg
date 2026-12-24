@@ -1,9 +1,9 @@
 package com.sickworm.intellij.jugg.ide.ui
 
 import com.intellij.execution.RunManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.sickworm.intellij.jugg.JuggManager
 import com.sickworm.intellij.jugg.compiler.CompileFile
@@ -26,6 +26,7 @@ import com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent
 import com.sickworm.intellij.jugg.project.change.ChangedFile
 import com.sickworm.intellij.jugg.project.runtime.CacheOperationResult
 import com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshotInventory
+import com.sickworm.intellij.jugg.project.runtime.ManualSaveAssessment
 import com.sickworm.intellij.jugg.server.protocols.NotificationData
 import com.sickworm.intellij.jugg.logger.getInstance
 import kotlinx.coroutines.CancellationException
@@ -108,9 +109,21 @@ open class JuggControlPanelController(
     }
 
     open fun manageCacheSnapshots() {
-        recordUserAction("Manage cache snapshots")
-        CacheSnapshotManagerDialog(project, this).show()
+        openCacheSnapshotManager(allowSaveCurrent = true)
     }
+
+    open fun openCacheSnapshotManager(allowSaveCurrent: Boolean = true) {
+        if (allowSaveCurrent) {
+            recordUserAction("Manage cache snapshots")
+        }
+        CacheSnapshotManagerDialog(project, this, allowSaveCurrent = allowSaveCurrent).show()
+    }
+
+    open fun openCacheSettings() {
+        JuggControlPanel.openSettings(project)
+    }
+
+    open fun assessCacheSnapshotSave(name: String?): ManualSaveAssessment = manager.assessCacheSnapshotSave(name)
 
     open fun backupCurrentCacheSnapshot() {
         if (isCleared || project.isDisposed || !manager.isActive) return
@@ -120,22 +133,22 @@ open class JuggControlPanelController(
             )
             return
         }
-        val input = try {
-            Messages.showInputDialog(
-                project,
-                "Optional snapshot name (protected from automatic eviction). Leave blank to save under the current branch slot.",
-                "Back up cache snapshot",
-                null,
+        val normalizedName = try {
+            val saveDialog = SaveCacheSnapshotDialog(
+                dialogProject = project,
+                controller = this,
+                dialogTitle = "Back up cache snapshot",
+                onManageSnapshots = { openCacheSnapshotManager(allowSaveCurrent = false) },
             )
+            if (!saveDialog.showAndGet()) {
+                cacheBackupInProgress.set(false)
+                return
+            }
+            saveDialog.snapshotName
         } catch (e: Exception) {
             cacheBackupInProgress.set(false)
             throw e
         }
-        if (input == null) {
-            cacheBackupInProgress.set(false)
-            return
-        }
-        val normalizedName = input.trim().takeIf { it.isNotEmpty() }
         manager.launch(Dispatchers.IO) {
             val outcome: Pair<CacheOperationResult?, String?> = try {
                 saveCacheSnapshot(normalizedName) to null
@@ -153,8 +166,34 @@ open class JuggControlPanelController(
                 if (result == null) {
                     CommonErrorDialog.show(project, "Back up cache snapshot failed", errorMessage.orEmpty())
                 } else if (result.isSuccess) {
-                    JuggCommonNotification(project).show(
-                        NotificationData("Cache snapshot saved", result.message, null, null, false),
+                    @Suppress("UNCHECKED_CAST")
+                    val evictedLabels = (result.data["evictedSnapshotLabels"] as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        .orEmpty()
+                    if (evictedLabels.isNotEmpty()) {
+                        JuggCommonNotification(project).showWithActions(
+                            title = "Cache snapshot saved",
+                            content = result.message,
+                            type = NotificationType.INFORMATION,
+                            actions = listOf(
+                                "Manage snapshots" to { manageCacheSnapshots() },
+                                "Settings" to { openCacheSettings() },
+                            ),
+                        )
+                    } else {
+                        JuggCommonNotification(project).show(
+                            NotificationData("Cache snapshot saved", result.message, null, null, false),
+                        )
+                    }
+                } else if (result.reason == "quotaExceeded") {
+                    JuggCommonNotification(project).showWithActions(
+                        title = "Cache snapshot backup failed",
+                        content = "Cache snapshot quota is full. Remove an older snapshot or increase the limit in Settings.",
+                        type = NotificationType.WARNING,
+                        actions = listOf(
+                            "Manage snapshots" to { manageCacheSnapshots() },
+                            "Settings" to { openCacheSettings() },
+                        ),
                     )
                 } else {
                     CommonErrorDialog.show(project, "Back up cache snapshot failed", result.message)

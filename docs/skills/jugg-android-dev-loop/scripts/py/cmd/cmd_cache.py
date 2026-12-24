@@ -258,10 +258,17 @@ def cmd_cache(args: list[str]) -> None:
             print(structured.get("message", f"cache {action} succeeded."))
             if action == "save":
                 replaced = data.get("replacedSnapshotId")
+                evicted_items = data.get("evictedSnapshots") or []
                 evicted = data.get("evictedSnapshotIds") or []
                 if replaced:
                     print(f"  replaced: {replaced}")
-                if evicted:
+                if evicted_items:
+                    formatted = [
+                        f"{item.get('id', '')} ({item['label']})" if item.get("label") else str(item.get("id", ""))
+                        for item in evicted_items
+                    ]
+                    print(f"  evicted: {', '.join(formatted)}")
+                elif evicted:
                     print(f"  evicted: {', '.join(evicted)}")
                 rem_slots = data.get("remainingProjectSlots")
                 rem_bytes = data.get("remainingTotalBytes")

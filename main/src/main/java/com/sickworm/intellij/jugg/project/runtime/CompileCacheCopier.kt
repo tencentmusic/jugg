@@ -643,6 +643,133 @@ class CompileCacheCopier(
         )
     }
 
+    /**
+     * Metadata-only read-only inspection of the current active baseline for manual snapshot save preview.
+     * Does not require a branch or compile-command switch and never mutates project files or locks.
+     */
+    internal fun inspectActiveBaselineForManualSave(
+        host: ICompileCacheHostBridge,
+    ): ManualSaveBaselineInspectionOutcome {
+        if (host.isCompiling()) {
+            return ManualSaveBaselineInspectionOutcome.NotExportable("Project is currently compiling.")
+        }
+        val sourcePathManager = host.pathManager
+        val sourceProjectDir = runCatching { sourcePathManager.projectDir.canonicalFile }
+            .getOrElse { sourcePathManager.projectDir.absoluteFile.normalize() }
+        val sourceCompileContextDb = CompileContextDb(
+            juggRootDir = sourcePathManager.juggRootDir,
+            dbDir = sourcePathManager.compileContextDbDir,
+            logger = logger,
+        )
+        if (File(sourcePathManager.juggRootDir, ".dirty").exists()) {
+            return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "Current build cache is dirty; run a full Gradle build first.",
+            )
+        }
+        if (sourceCompileContextDb.isLastFullCompileFailed || !sourceCompileContextDb.hasBeenFullCompiled) {
+            return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "No valid full Gradle build baseline found.",
+            )
+        }
+        val fullBuildInfo = sourceCompileContextDb.getFullBuildInfoFromDb()
+            ?: return ManualSaveBaselineInspectionOutcome.NotExportable("No valid full Gradle build baseline found.")
+        val compileCommand = fullBuildInfo.compileCommand?.takeIf { it.isNotBlank() }
+            ?: return ManualSaveBaselineInspectionOutcome.NotExportable("No valid full Gradle build baseline found.")
+        val sourceHistoryDb = DeployHistoryDb(
+            projectDir = sourceProjectDir,
+            dbDir = sourcePathManager.deployHistoryDbDir,
+            fileChangesHandler = FileChangesHandler(sourceProjectDir, sourcePathManager.juggRootDir, logger),
+            logger = logger,
+        )
+        val deployHistoryData = sourceHistoryDb.readDeployHistoryDataReadOnly()
+            ?: return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "Deployment history is unavailable for the current baseline.",
+            )
+        if (!deployHistoryData.hasValidGitHistory || deployHistoryData.fullCompileGitCommitHash.isNullOrBlank()) {
+            return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "Current baseline does not have valid Git history.",
+            )
+        }
+        val gitManager = GitManager.createGitManagerAndTrySearchParent(sourceProjectDir) as? GitManager
+            ?: return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "Current project is not inside a valid Git repository.",
+            )
+        if (!gitManager.hasInitGit) {
+            return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "Current project is not inside a valid Git repository.",
+            )
+        }
+        val currentHead = gitManager.getLastCommitHash()
+            ?: return ManualSaveBaselineInspectionOutcome.NotExportable("Unable to resolve current Git HEAD.")
+        val currentBranch = gitManager.getCurrentBranchName()
+
+        if (hasSensitiveArguments(compileCommand)) {
+            return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "Compile command contains sensitive arguments that cannot be saved.",
+            )
+        }
+        val compileContextInfo = sourceCompileContextDb.readCompileContextReadOnly()
+            ?: return ManualSaveBaselineInspectionOutcome.NotExportable("Compile context is unavailable.")
+        if (!hasAnyModuleBuildOutput(compileContextInfo)) {
+            return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "Module build outputs are missing; run a full Gradle build first.",
+            )
+        }
+        val currentSettingsRevisions = readCurrentSettingsRevisions()
+        if (!isSettingsRevisionCompatible(readAppliedSettingsRevisions(sourcePathManager), currentSettingsRevisions)) {
+            return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "Settings changed since the last full build; run a full Gradle build first.",
+            )
+        }
+        val primaryProjectInfo = ProjectInfoSerializer(sourcePathManager.gradleProjectInfoFile, logger)
+            .loadPreservingFile(isSkipVersionCheck = false)
+            ?: return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "Project model is unavailable; sync or run a full Gradle build first.",
+            )
+        if (primaryProjectInfo.modules.isEmpty()) {
+            return ManualSaveBaselineInspectionOutcome.NotExportable(
+                "Project model has no modules; sync or run a full Gradle build first.",
+            )
+        }
+        val includedFiles = resolveIncludedBuildSnapshotFiles(sourcePathManager.gradleIncludeBuildsFile)
+        val allSourceModules = linkedMapOf<String, ModuleInfo>().apply { putAll(primaryProjectInfo.modules) }
+        for (snapshotFile in includedFiles) {
+            val info = ProjectInfoSerializer(snapshotFile, logger).loadPreservingFile(isSkipVersionCheck = false)
+                ?: return ManualSaveBaselineInspectionOutcome.NotExportable(
+                    "Included build model is unavailable; run a full Gradle build first.",
+                )
+            info.modules.forEach { (k, v) -> allSourceModules.putIfAbsent(k, v) }
+        }
+        val liveState = LiveCacheSourceState(
+            pathManager = sourcePathManager,
+            ownsPendingCompileLog = host.deployHistoryManager.ownsPendingCompileLog,
+            compiledSinceLastDeployPaths = host.deployFileManager.getCompiledSinceLastDeployPaths(),
+            forcedRecompileRelativePaths = host.deployHistoryManager.getForcedRecompilePaths(),
+            hasPendingStagingOutputs = host.deployFileManager.getStagingFiles().isNotEmpty(),
+        )
+        val forcedPaths = resolveSourceForcedRecompilePaths(sourceProjectDir, sourceHistoryDb, liveState)
+        if (!forcedPaths.isSuccess) {
+            return ManualSaveBaselineInspectionOutcome.NotExportable(
+                forcedPaths.errorMessage ?: "Pending incremental compilation inputs cannot be exported cleanly.",
+            )
+        }
+
+        val appModule = selectPrimaryModule(allSourceModules, fullBuildInfo.buildTarget)
+        val estimatedBytes = estimateSourceBytes(sourcePathManager, compileContextInfo, sourceCompileContextDb)
+        return ManualSaveBaselineInspectionOutcome.Ready(
+            ActiveBaselineManualSaveInspection(
+                compileCommand = compileCommand,
+                buildTarget = fullBuildInfo.buildTarget.name,
+                appModuleName = appModule?.name.orEmpty(),
+                buildVariant = appModule?.buildVariant.orEmpty(),
+                branchName = currentBranch,
+                headCommit = currentHead,
+                gitCommonDir = gitManager.commonGitDir.path,
+                estimatedBytes = estimatedBytes,
+            ),
+        )
+    }
+
     private fun hasAnyModuleBuildOutput(compileContextInfo: CompileContextInfo): Boolean {
         return compileContextInfo.moduleBuildPathInfos.values.any { info ->
             info.allBuildPaths.any { it.isFile || (it.isDirectory && it.list()?.isNotEmpty() == true) }
@@ -2613,6 +2740,22 @@ internal data class ActiveBaselineSwitchInspection(
     val isBranchChanged: Boolean,
     val isCompileCommandChanged: Boolean,
     val snapshotHeadCommitOverride: String?,
+)
+
+internal sealed class ManualSaveBaselineInspectionOutcome {
+    data class NotExportable(val reason: String) : ManualSaveBaselineInspectionOutcome()
+    data class Ready(val inspection: ActiveBaselineManualSaveInspection) : ManualSaveBaselineInspectionOutcome()
+}
+
+internal data class ActiveBaselineManualSaveInspection(
+    val compileCommand: String,
+    val buildTarget: String,
+    val appModuleName: String,
+    val buildVariant: String,
+    val branchName: String?,
+    val headCommit: String,
+    val gitCommonDir: String,
+    val estimatedBytes: Long,
 )
 
 internal class CacheRollbackException(cause: Throwable) : IllegalStateException("Cache rollback incomplete", cause)

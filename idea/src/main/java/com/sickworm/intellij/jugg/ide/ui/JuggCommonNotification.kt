@@ -27,6 +27,32 @@ class JuggCommonNotification(private val project: Project) {
         }
     }
 
+    fun showWithActions(
+        title: String,
+        content: String,
+        type: NotificationType = NotificationType.INFORMATION,
+        isSticky: Boolean = false,
+        actions: List<Pair<String, () -> Unit>> = emptyList(),
+    ) {
+        try {
+            if (project.isDisposed) return
+            val notificationGroup = getGroup(isSticky)
+            val notification = notificationGroup.createNotification(title, content, type)
+            for ((label, handler) in actions) {
+                notification.addAction(object : AnAction(label) {
+                    override fun actionPerformed(e: AnActionEvent) {
+                        if (!project.isDisposed) {
+                            handler()
+                        }
+                    }
+                })
+            }
+            notification.notify(project)
+        } catch (_: Throwable) {
+            // ignore, catch for test
+        }
+    }
+
     private fun doShow(data: NotificationData) {
         val notificationGroup = getGroup(data.isSticky)
         val notification = notificationGroup.createNotification(

@@ -2348,6 +2348,236 @@ class CompileCacheSnapshotStoreTest {
         )
     }
 
+    @Test
+    fun `assessManualSave reports clean, overwrite, eviction, and quotaBlocked states and saveSnapshot reports evicted labels`() {
+        val snapshotsDir = tempFolder.newFolder("snapshots-manual-assess")
+        val repo = initGitRepo("manual-assess-repo")
+        val cmd = "./gradlew :app:assembleDebug"
+        val oldMaxCount = JuggSettings.maxCacheSnapshotsPerProject
+        try {
+            JuggSettings.maxCacheSnapshotsPerProject = 2
+            val store = CompileCacheSnapshotStore(TestHostBridge(repo), logger, snapshotsDir)
+
+            // Before any baseline exists, manual save assessment reports not exportable cleanly.
+            val missingBaseline = store.assessManualSave(null)
+            assertFalse(missingBaseline.isExportable)
+            assertNotNull(missingBaseline.notExportableReason)
+
+            // Invalid name is rejected before export.
+            seedBaseline(repo, "apk-main", compileCommand = cmd)
+            val invalidName = store.assessManualSave("bad/name")
+            assertFalse(invalidName.isExportable)
+            assertTrue(invalidName.notExportableReason?.contains("name", ignoreCase = true) == true)
+
+            // Clean first save (0/2 -> 1/2): exportable, no overwrite, no eviction.
+            val firstAssess = store.assessManualSave(null)
+            assertTrue(firstAssess.isExportable)
+            assertFalse(firstAssess.willOverwriteExistingSlot)
+            assertFalse(firstAssess.willEvictByCount)
+            assertFalse(firstAssess.quotaBlocked)
+            assertEquals(0, firstAssess.currentProjectSnapshotCount)
+            assertEquals(2, firstAssess.maxSnapshotsPerProject)
+
+            assertTrue(store.saveSnapshot(null).isSuccess)
+
+            // Saving same branch default slot again -> overwrite without eviction.
+            val overwriteAssess = store.assessManualSave(null)
+            assertTrue(overwriteAssess.isExportable)
+            assertTrue(overwriteAssess.willOverwriteExistingSlot)
+            assertNotNull(overwriteAssess.existingSlotLabel)
+            assertFalse(overwriteAssess.willEvictByCount)
+            assertFalse(overwriteAssess.quotaBlocked)
+
+            // Add a named protected snapshot on main (now 2/2: default main + protected "keep").
+            Thread.sleep(20)
+            assertTrue(store.saveSnapshot("keep").isSuccess)
+
+            // Switch to feature branch and rebuild -> saving default feature hits 2/2 and will evict default main (not "keep").
+            runGit(repo, "checkout", "-q", "-b", "feature/ui")
+            seedBaseline(repo, "apk-feature", compileCommand = cmd)
+            val evictAssess = store.assessManualSave(null)
+            assertTrue(evictAssess.isExportable)
+            assertFalse(evictAssess.willOverwriteExistingSlot)
+            assertTrue(evictAssess.willEvictByCount)
+            assertFalse(evictAssess.quotaBlocked)
+            assertEquals(2, evictAssess.currentProjectSnapshotCount)
+            assertEquals(listOf(":app:assembleDebug (main)"), evictAssess.evictedSnapshotLabels)
+
+            // Saving with eviction includes readable evicted label in both message and structured data.
+            val saveEvicted = store.saveSnapshot(null)
+            assertTrue("Save with eviction should succeed: $saveEvicted", saveEvicted.isSuccess)
+            assertTrue(
+                "Save message must include evicted snapshot label: ${saveEvicted.message}",
+                saveEvicted.message.contains(":app:assembleDebug (main)"),
+            )
+            @Suppress("UNCHECKED_CAST")
+            val evictedLabels = saveEvicted.data["evictedSnapshotLabels"] as? List<String>
+            assertEquals(listOf(":app:assembleDebug (main)"), evictedLabels)
+            @Suppress("UNCHECKED_CAST")
+            val evictedSnapshots = saveEvicted.data["evictedSnapshots"] as? List<Map<String, Any?>>
+            assertEquals(1, evictedSnapshots?.size)
+            assertEquals(":app:assembleDebug (main)", evictedSnapshots?.first()?.get("label"))
+
+            // Save a second named protected snapshot ("keep2") -> evicts feature/ui; now 2/2 are both protected.
+            Thread.sleep(20)
+            assertTrue(store.saveSnapshot("keep2").isSuccess)
+
+            // Assessing a third distinct slot now reports quotaBlocked without mutating disk.
+            val blockedAssess = store.assessManualSave("keep3")
+            assertTrue(blockedAssess.isExportable)
+            assertTrue(blockedAssess.quotaBlocked)
+            assertNotNull(blockedAssess.quotaBlockedReason)
+            assertEquals(2, store.listSnapshots(false).data["count"])
+        } finally {
+            JuggSettings.maxCacheSnapshotsPerProject = oldMaxCount
+        }
+    }
+
+    @Test
+    fun `switch backup auto mode short-circuits quotaBlocked, notifies on eviction, and ask mode reassesses after manage`() {
+        val cmd = "./gradlew :app:assembleDebug"
+        val fixture = createBranchSwitchFixture("snap-switch-quota-ux", cmd)
+        val repo = fixture.repo
+
+        runGit(repo, "checkout", "-q", "-b", "branch-a")
+        File(repo, "app/build.gradle").writeText("// branch-a\n")
+        runGit(repo, "add", "app/build.gradle")
+        runGit(repo, "commit", "-q", "-m", "branch-a")
+
+        runGit(repo, "checkout", "-q", "-b", "branch-b", "main")
+        File(repo, "app/build.gradle").writeText("// branch-b\n")
+        runGit(repo, "add", "app/build.gradle")
+        runGit(repo, "commit", "-q", "-m", "branch-b")
+
+        runGit(repo, "checkout", "-q", "-b", "branch-c", "main")
+        File(repo, "app/build.gradle").writeText("// branch-c\n")
+        runGit(repo, "add", "app/build.gradle")
+        runGit(repo, "commit", "-q", "-m", "branch-c")
+
+        class GradleFallbackStopped : RuntimeException()
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        val oldMaxCount = JuggSettings.maxCacheSnapshotsPerProject
+        try {
+            JuggSettings.maxCacheSnapshotsPerProject = 2
+
+            // Seed two protected named snapshots so quota=2 is completely blocked.
+            fixture.setHostCompiling(false)
+            runGit(repo, "checkout", "-q", "main")
+            seedBaseline(repo, "apk-main", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            val prot1 = fixture.store.saveSnapshot("prot-1")
+            assertTrue(prot1.isSuccess)
+            val prot1Id = prot1.data["snapshotId"] as String
+
+            Thread.sleep(20)
+            runGit(repo, "checkout", "-q", "branch-a")
+            seedBaseline(repo, "apk-a", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            val prot2 = fixture.store.saveSnapshot("prot-2")
+            assertTrue(prot2.isSuccess)
+            fixture.setHostCompiling(true)
+
+            // Active baseline is unsaved branch-b. Switching to branch-c in AUTO mode must SHORT-CIRCUIT
+            // before runWithCacheProgress and notify quota blocked, then continue to Gradle.
+            runGit(repo, "checkout", "-q", "branch-b")
+            seedBaseline(repo, "apk-b", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            runGit(repo, "checkout", "-q", "branch-c")
+
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_AUTO
+            val progressCalls = mutableListOf<String>()
+            val quotaBlockedEvents = mutableListOf<Triple<String, Int, Int>>()
+            val evictedEvents = mutableListOf<Pair<String, List<String>>>()
+            val autoHandler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override fun <T> runWithCacheProgress(title: String, action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T): T {
+                    progressCalls += title
+                    return action(com.sickworm.intellij.jugg.compiler.CacheProgressReporter.NOOP)
+                }
+                override fun notifyCacheBackupQuotaBlocked(reason: String, currentCount: Int, maxCount: Int) {
+                    quotaBlockedEvents += Triple(reason, currentCount, maxCount)
+                }
+                override fun notifyCacheBackupEvicted(savedLabel: String, evictedLabels: List<String>, currentCount: Int, maxCount: Int) {
+                    evictedEvents += savedLabel to evictedLabels
+                }
+                override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                    if (isGradleCompile) throw GradleFallbackStopped()
+                }
+            }
+
+            var enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), autoHandler)
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue("Auto mode quota-blocked must still continue to Gradle fallback", enteredGradle)
+            assertTrue("Auto mode quota-blocked must short-circuit before running export progress", progressCalls.isEmpty())
+            assertEquals(1, quotaBlockedEvents.size)
+            assertEquals(2, quotaBlockedEvents[0].second)
+            assertEquals(2, quotaBlockedEvents[0].third)
+            assertTrue(evictedEvents.isEmpty())
+
+            // Now switch policy to ASK: first prompt sees quotaBlocked=true -> user opens Manage snapshots,
+            // drops prot-1 -> RETRY_AFTER_MANAGE reassesses with quotaBlocked=false -> user clicks BACKUP!
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
+            val askPrompts = mutableListOf<com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo>()
+            progressCalls.clear()
+            val askManageHandler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override fun confirmBackupOnCompileCommandChange(
+                    info: com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo,
+                ): com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult {
+                    askPrompts += info
+                    return if (askPrompts.size == 1) {
+                        assertTrue("First prompt must report quotaBlocked", info.quotaBlocked)
+                        assertTrue(fixture.store.dropSnapshot(prot1Id).isSuccess)
+                        com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.RETRY_AFTER_MANAGE
+                    } else {
+                        assertFalse("Reassessed prompt after dropping snapshot must clear quotaBlocked", info.quotaBlocked)
+                        assertFalse("Reassessed prompt must clear count eviction", info.willEvictByCount)
+                        com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+                    }
+                }
+                override fun <T> runWithCacheProgress(title: String, action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T): T {
+                    progressCalls += title
+                    return action(com.sickworm.intellij.jugg.compiler.CacheProgressReporter.NOOP)
+                }
+                override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                    if (isGradleCompile) throw GradleFallbackStopped()
+                }
+            }
+
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), askManageHandler)
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue(enteredGradle)
+            assertEquals("Dialog must re-prompt once after manage", 2, askPrompts.size)
+            assertEquals(1, progressCalls.size)
+            assertEquals(2, fixture.store.listSnapshots(false).data["count"])
+
+            // Now snapshots are [prot-2 (protected), branch-b (unprotected)].
+            // Active baseline is branch-c (unsaved). Switching to branch-a in AUTO mode evicts branch-b and calls notifyCacheBackupEvicted!
+            seedBaseline(repo, "apk-c", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            runGit(repo, "checkout", "-q", "branch-a")
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_AUTO
+            progressCalls.clear()
+            quotaBlockedEvents.clear()
+            evictedEvents.clear()
+            val recoverBranchA = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), autoHandler)
+            assertTrue("Should auto-recover prot-2 on branch-a: $recoverBranchA", recoverBranchA.isSuccess)
+            assertTrue(quotaBlockedEvents.isEmpty())
+            assertEquals("Auto mode eviction must trigger post-save notification", 1, evictedEvents.size)
+            assertTrue(evictedEvents[0].first.contains("branch-c"))
+            assertEquals(listOf(":app:assembleDebug (branch-b)"), evictedEvents[0].second)
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+            JuggSettings.maxCacheSnapshotsPerProject = oldMaxCount
+        }
+    }
+
     private inner class TestHostBridge(
         projectDir: File,
         private val compileTarget: Pair<BuildTarget, String>? = null,

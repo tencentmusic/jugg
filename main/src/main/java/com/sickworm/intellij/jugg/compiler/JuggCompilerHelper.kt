@@ -625,61 +625,102 @@ class JuggCompilerHelper(
         return finishAfterEmbeddedCheck()
     }
 
+    /**
+     * Evaluates and optionally saves the active baseline before a branch or compile-command switch.
+     * Returns true when the user opened the snapshot manager during the prompt so callers can refresh
+     * any previously selected incoming recovery candidate.
+     */
     private fun maybeBackupBeforeBaselineSwitch(
         options: JuggGradleCompileOptions,
         uiHandler: CompileUiHandler,
         incomingCandidateId: String?,
-    ) {
+    ): Boolean {
         if (attemptedSwitchBackupThisCompile) {
-            return
+            return false
         }
-        val store = cacheSnapshotStore ?: return
+        val store = cacheSnapshotStore ?: return false
         if (uiHandler.isForceGradleCompile || uiHandler.isGradleCacheRefreshRequested || uiHandler.isCanceled) {
-            return
+            return false
         }
-        val policy = JuggSettings.cacheBackupOnCompileCommandChange
-        if (policy == JuggSettings.CACHE_BACKUP_NEVER) {
-            return
+        if (JuggSettings.cacheBackupOnCompileCommandChange == JuggSettings.CACHE_BACKUP_NEVER) {
+            return false
         }
         attemptedSwitchBackupThisCompile = true
-        val assessment = store.assessSwitchBackup(
-            nextBuildTarget = options.buildTarget,
-            nextCompileCommand = options.compileCommand,
-            protectedFromEvictionSnapshotId = incomingCandidateId,
-            skipOnSameBaseline = (policy == JuggSettings.CACHE_BACKUP_ASK),
-        )
-        val eligible = when (assessment) {
-            is SwitchBackupAssessment.Skip -> {
-                if (assessment.reason != "noSwitchDetected") {
-                    logger.debug("Skipping switch cache backup: ${assessment.reason}")
-                }
-                return
-            }
-            is SwitchBackupAssessment.AlreadyBackedUp -> {
-                if (assessment.isCompileCommandChanged) {
-                    logger.debug("Skipping compile-command switch cache backup; active baseline already matches ${assessment.snapshotId}.")
-                } else {
-                    logger.debug("Skipping branch switch cache backup; active baseline already matches ${assessment.snapshotId}.")
-                }
-                return
-            }
-            is SwitchBackupAssessment.Eligible -> assessment
-        }
 
-        val shouldBackup = when (policy) {
-            JuggSettings.CACHE_BACKUP_AUTO -> true
-            JuggSettings.CACHE_BACKUP_ASK -> when (uiHandler.confirmBackupOnCompileCommandChange(eligible.promptInfo)) {
-                CacheSwitchBackupConfirmResult.BACKUP -> true
-                CacheSwitchBackupConfirmResult.SKIP -> false
-                CacheSwitchBackupConfirmResult.CANCEL -> {
-                    uiHandler.cancel()
-                    return
-                }
+        var currentIncomingId = incomingCandidateId
+        var managedSnapshots = false
+        var activePolicy: String
+        var eligible: SwitchBackupAssessment.Eligible
+
+        while (true) {
+            activePolicy = JuggSettings.cacheBackupOnCompileCommandChange
+            if (activePolicy == JuggSettings.CACHE_BACKUP_NEVER) {
+                return managedSnapshots
             }
-            else -> false
+            val assessment = store.assessSwitchBackup(
+                nextBuildTarget = options.buildTarget,
+                nextCompileCommand = options.compileCommand,
+                protectedFromEvictionSnapshotId = currentIncomingId,
+                skipOnSameBaseline = (activePolicy == JuggSettings.CACHE_BACKUP_ASK),
+            )
+            eligible = when (assessment) {
+                is SwitchBackupAssessment.Skip -> {
+                    if (assessment.reason != "noSwitchDetected") {
+                        logger.debug("Skipping switch cache backup: ${assessment.reason}")
+                    }
+                    return managedSnapshots
+                }
+                is SwitchBackupAssessment.AlreadyBackedUp -> {
+                    if (assessment.isCompileCommandChanged) {
+                        logger.debug("Skipping compile-command switch cache backup; active baseline already matches ${assessment.snapshotId}.")
+                    } else {
+                        logger.debug("Skipping branch switch cache backup; active baseline already matches ${assessment.snapshotId}.")
+                    }
+                    return managedSnapshots
+                }
+                is SwitchBackupAssessment.Eligible -> assessment
+            }
+
+            when (activePolicy) {
+                JuggSettings.CACHE_BACKUP_AUTO -> {
+                    if (eligible.promptInfo.quotaBlocked) {
+                        val reason = eligible.promptInfo.quotaBlockedReason ?: "quota exceeded"
+                        logger.warn("Skipping auto cache backup before baseline switch because snapshot quota is full: $reason")
+                        uiHandler.notifyCacheBackupQuotaBlocked(
+                            reason = reason,
+                            currentCount = eligible.promptInfo.currentProjectSnapshotCount,
+                            maxCount = eligible.promptInfo.maxSnapshotsPerProject,
+                        )
+                        return managedSnapshots
+                    }
+                    break
+                }
+                JuggSettings.CACHE_BACKUP_ASK -> {
+                    when (uiHandler.confirmBackupOnCompileCommandChange(eligible.promptInfo)) {
+                        CacheSwitchBackupConfirmResult.BACKUP -> break
+                        CacheSwitchBackupConfirmResult.SKIP -> return managedSnapshots
+                        CacheSwitchBackupConfirmResult.CANCEL -> {
+                            uiHandler.cancel()
+                            return managedSnapshots
+                        }
+                        CacheSwitchBackupConfirmResult.RETRY_AFTER_MANAGE -> {
+                            managedSnapshots = true
+                            if (uiHandler.isCanceled) {
+                                return managedSnapshots
+                            }
+                            currentIncomingId = store.findAutoRecoveryCandidate(
+                                options.buildTarget,
+                                options.compileCommand,
+                            )?.id
+                            continue
+                        }
+                    }
+                }
+                else -> return managedSnapshots
+            }
         }
-        if (!shouldBackup || uiHandler.isCanceled) {
-            return
+        if (uiHandler.isCanceled) {
+            return managedSnapshots
         }
 
         val backupBranch = eligible.snapshotBranchOverride
@@ -693,7 +734,7 @@ class JuggCompilerHelper(
         val saveResult = try {
             uiHandler.runWithCacheProgress(backupProgressTitle) { progress ->
                 store.saveSnapshotForSwitch(
-                    protectedFromEvictionSnapshotId = incomingCandidateId,
+                    protectedFromEvictionSnapshotId = currentIncomingId,
                     progress = progress,
                     overrideSnapshotBranch = eligible.snapshotBranchOverride,
                     overrideSnapshotHeadCommit = eligible.snapshotHeadCommitOverride,
@@ -702,23 +743,54 @@ class JuggCompilerHelper(
         } catch (_: java.util.concurrent.CancellationException) {
             logger.info("Compilation cache backup was canceled by user.")
             uiHandler.cancel()
-            return
+            return managedSnapshots
         } catch (e: Exception) {
             logger.warn("Compilation cache backup failed before baseline switch; continuing.", e)
             uiHandler.notifyByBalloon("Cache backup failed: ${e.message ?: e.javaClass.simpleName}")
-            return
+            return managedSnapshots
         }
         if (uiHandler.isCanceled) {
-            return
+            return managedSnapshots
         }
         if (saveResult.isSuccess) {
-            logger.info("Backed up compilation cache snapshot ${saveResult.data["snapshotId"]} before baseline switch.")
+            @Suppress("UNCHECKED_CAST")
+            val evictedLabels = (saveResult.data["evictedSnapshotLabels"] as? List<*>)
+                ?.mapNotNull { it as? String }
+                .orEmpty()
+            if (evictedLabels.isNotEmpty()) {
+                logger.info("Backed up compilation cache snapshot ${saveResult.data["snapshotId"]} before baseline switch; " +
+                        "removed oldest: ${evictedLabels.joinToString(", ")}.")
+                if (activePolicy == JuggSettings.CACHE_BACKUP_AUTO) {
+                    val savedLabel = (saveResult.data["snapshotLabel"] as? String)
+                        ?: backupBranch
+                        ?: (saveResult.data["snapshotId"] as? String).orEmpty()
+                    val maxCount = (saveResult.data["maxSnapshotsPerProject"] as? Number)?.toInt()
+                        ?: JuggSettings.maxCacheSnapshotsPerProject.coerceAtLeast(1)
+                    val remainingSlots = (saveResult.data["remainingProjectSlots"] as? Number)?.toInt() ?: 0
+                    val currentCount = (maxCount - remainingSlots).coerceAtLeast(1)
+                    uiHandler.notifyCacheBackupEvicted(savedLabel, evictedLabels, currentCount, maxCount)
+                }
+            } else {
+                logger.info("Backed up compilation cache snapshot ${saveResult.data["snapshotId"]} before baseline switch.")
+            }
         } else if (saveResult.reason == "targetSnapshotOccupiesSlot") {
             logger.debug("Skipping switch cache backup to preserve incoming recovery snapshot: ${saveResult.message}")
+        } else if (saveResult.reason == "quotaExceeded") {
+            val currentCount = (saveResult.data["currentProjectCount"] as? Number)?.toInt()
+                ?: eligible.promptInfo.currentProjectSnapshotCount
+            val maxCount = (saveResult.data["maxSnapshotsPerProject"] as? Number)?.toInt()
+                ?: eligible.promptInfo.maxSnapshotsPerProject
+            logger.warn("Compilation cache backup skipped before baseline switch due to quota: ${saveResult.message}")
+            uiHandler.notifyCacheBackupQuotaBlocked(
+                reason = eligible.promptInfo.quotaBlockedReason ?: "cache snapshot quota exceeded",
+                currentCount = currentCount,
+                maxCount = maxCount,
+            )
         } else {
             logger.warn("Compilation cache backup skipped before baseline switch: ${saveResult.message}")
             uiHandler.notifyByBalloon("Cache backup skipped: ${saveResult.message}")
         }
+        return managedSnapshots
     }
 
     private fun attemptAutoRecoverBeforeFallback(
@@ -730,20 +802,21 @@ class JuggCompilerHelper(
         if (uiHandler.isForceGradleCompile || uiHandler.isGradleCacheRefreshRequested || uiHandler.isCanceled) {
             return false
         }
-        val candidate = store.findAutoRecoveryCandidate(options.buildTarget, options.compileCommand)
+        var candidate = store.findAutoRecoveryCandidate(options.buildTarget, options.compileCommand)
 
         // Evaluate switch backup before returning on a missing candidate so the backup prompt precedes
         // TooManyChanges and Build file changes dialogs (matching compile-command switch order).
         if (!uiHandler.isRpcMode && !deployHistoryManager.isLastFullCompileFailed) {
-            maybeBackupBeforeBaselineSwitch(options, uiHandler, incomingCandidateId = candidate?.id)
+            val managedSnapshots = maybeBackupBeforeBaselineSwitch(options, uiHandler, incomingCandidateId = candidate?.id)
             if (uiHandler.isCanceled) {
                 return false
             }
+            if (managedSnapshots) {
+                candidate = store.findAutoRecoveryCandidate(options.buildTarget, options.compileCommand)
+            }
         }
 
-        if (candidate == null) {
-            return false
-        }
+        val recoveryCandidate = candidate ?: return false
 
         // Isolate the candidate reload from any in-flight Git jobs scheduled for the previous baseline.
         gitChangeChecker.cancelAsyncCheck()
@@ -751,18 +824,18 @@ class JuggCompilerHelper(
 
         val restoreProgressTitle = formatCacheProgressTitle(
             action = "Restoring Jugg cache",
-            branchName = candidate.branchName,
-            buildVariant = candidate.buildVariant,
+            branchName = recoveryCandidate.branchName,
+            buildVariant = recoveryCandidate.buildVariant,
         )
         val result = try {
             if (!uiHandler.isRpcMode) {
                 uiHandler.runWithCacheProgress(restoreProgressTitle) { progress ->
-                    store.tryAutoRecover(candidate, progress) {
+                    store.tryAutoRecover(recoveryCandidate, progress) {
                         isPrecheckSatisfiedAfterAutoRecovery(options, uiHandler)
                     }
                 }
             } else {
-                store.tryAutoRecover(candidate) {
+                store.tryAutoRecover(recoveryCandidate) {
                     isPrecheckSatisfiedAfterAutoRecovery(options, uiHandler)
                 }
             }
@@ -780,7 +853,7 @@ class JuggCompilerHelper(
                     "(originalReason=$originalReason, pendingFiles=$pendingCount, cost=${result.costMs}ms).")
             return true
         }
-        logger.info("Auto-recovery from snapshot ${candidate.id} did not resolve fallback " +
+        logger.info("Auto-recovery from snapshot ${recoveryCandidate.id} did not resolve fallback " +
                 "(originalReason=$originalReason, detail=${result.failureReason}, cost=${result.costMs}ms); keeping original fallback decision.")
         return false
     }

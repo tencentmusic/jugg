@@ -745,6 +745,39 @@ class CacheCommandTest(unittest.TestCase):
             lines,
         )
 
+    def test_cmd_cache_save_prints_human_readable_evicted_labels_in_text_mode(self):
+        self.command.jugglib.json_mode = False
+
+        def fake_raw_call(port, tool, params, timeout=None):
+            return {
+                "result": {
+                    "structuredContent": {
+                        "status": "OK",
+                        "message": "Saved snapshot snap_new (10 files, 2.0 MiB, 50ms). Removed oldest snapshot: :app:assembleProDebug (main).",
+                        "data": {
+                            "outcome": "saved",
+                            "evictedSnapshotIds": ["snap_old"],
+                            "evictedSnapshots": [
+                                {"id": "snap_old", "label": ":app:assembleProDebug (main)"},
+                            ],
+                            "remainingProjectSlots": 0,
+                            "remainingTotalBytes": 5 * 1024 * 1024 * 1024,
+                        },
+                    }
+                }
+            }
+
+        stdout = io.StringIO()
+        with patch.object(self.command.jugglib, "resolve_project_dir", return_value="/proj/b"), \
+             patch.object(self.command.jugglib, "resolve_port", return_value=12320), \
+             patch.object(self.command.jugglib, "raw_call", side_effect=fake_raw_call), \
+             contextlib.redirect_stdout(stdout):
+            self.command.cmd_cache(["save"])
+
+        output = stdout.getvalue()
+        self.assertIn("evicted: snap_old (:app:assembleProDebug (main))", output)
+        self.assertIn("remaining quota: 0 project slot(s), 5.00 GiB global", output)
+
     def test_jugg_py_rejects_serial_and_if_compiling_for_cache(self):
         script_path = Path(__file__).resolve().parent.parent / "scripts" / "jugg.py"
         for extra in (["--serial", "emulator-5554"], ["--if-compiling", "interrupt"]):

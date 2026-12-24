@@ -3,7 +3,6 @@ package com.sickworm.intellij.jugg.ide.ui
 import com.intellij.ide.actions.RevealFileAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
-import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.ActionLink
@@ -14,6 +13,7 @@ import com.intellij.ui.components.panels.HorizontalLayout
 import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import com.sickworm.intellij.jugg.ide.bean.JuggSettingDefinition
 import com.sickworm.intellij.jugg.project.runtime.CacheOperationResult
 import com.sickworm.intellij.jugg.project.runtime.CompileCacheSnapshotStore
 import com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshot
@@ -39,8 +39,10 @@ import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.JSpinner
 import javax.swing.ScrollPaneConstants
 import javax.swing.Scrollable
+import javax.swing.SpinnerNumberModel
 import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
 import javax.swing.event.DocumentEvent
@@ -48,12 +50,13 @@ import javax.swing.event.DocumentListener
 
 /**
  * Displays all saved compilation cache snapshots across repositories, calculates their actual
- * folder sizes asynchronously, and supports saving the current baseline, opening directories,
- * and deleting unused snapshots safely.
+ * folder sizes asynchronously, and supports saving the current baseline, adjusting quota limits,
+ * opening directories, and deleting unused snapshots safely.
  */
 class CacheSnapshotManagerDialog(
     private val dialogProject: Project,
     private val controller: JuggControlPanelController,
+    private val allowSaveCurrent: Boolean = true,
 ) : DialogWrapper(dialogProject, true) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -62,6 +65,7 @@ class CacheSnapshotManagerDialog(
 
     private var snapshotsRootDir: File? = null
     private var snapshots: List<ManagedCacheSnapshot> = emptyList()
+    private var maxSnapshotsPerProject: Int = 3
     private var maxTotalSizeGiB: Int = 10
     private var indexError: String? = null
     private val measuredSizes = linkedMapOf<String, Long?>()
@@ -69,6 +73,7 @@ class CacheSnapshotManagerDialog(
     private var isLoadingInventory = true
     private var isCalculatingSizes = false
     private var isSaving = false
+    private var isSyncingLimitControls = false
     private val deletingIds = mutableSetOf<String>()
 
     private val summaryLabel = JBLabel("Loading cache snapshots…").apply {
@@ -77,6 +82,12 @@ class CacheSnapshotManagerDialog(
     }
     private val openRootLink = ActionLink("Open snapshots folder") { openRootDirectory() }.apply {
         name = "cacheSnapshots.openRoot"
+    }
+    private val maxSnapshotsSpinner = JSpinner(SpinnerNumberModel(3, 1, 100, 1)).apply {
+        name = "cacheSnapshots.maxPerProject"
+    }
+    private val maxSizeGiBSpinner = JSpinner(SpinnerNumberModel(10, 1, 1024, 1)).apply {
+        name = "cacheSnapshots.maxSizeGiB"
     }
     private val indexErrorLabel = JBLabel().apply {
         name = "cacheSnapshots.indexError"
@@ -89,6 +100,10 @@ class CacheSnapshotManagerDialog(
     }
     private val saveButton = JButton("Save current…").apply {
         name = "cacheSnapshots.saveCurrent"
+        isEnabled = allowSaveCurrent
+        if (!allowSaveCurrent) {
+            toolTipText = "Finish or cancel the active switch backup prompt before saving manually."
+        }
     }
     private val refreshButton = JButton("Refresh").apply {
         name = "cacheSnapshots.refresh"
@@ -108,12 +123,27 @@ class CacheSnapshotManagerDialog(
         setCancelButtonText("Close")
         content.preferredSize = JBUI.size(760, 480)
 
+        val limitsPanel = JPanel(HorizontalLayout(JBUI.scale(8))).apply {
+            isOpaque = false
+            add(JBLabel("Max per project:").apply {
+                foreground = UIUtil.getContextHelpForeground()
+                font = JBUI.Fonts.smallFont()
+            })
+            add(maxSnapshotsSpinner)
+            add(JBLabel("Max total (GiB):").apply {
+                foreground = UIUtil.getContextHelpForeground()
+                font = JBUI.Fonts.smallFont()
+            })
+            add(maxSizeGiBSpinner)
+        }
+
         val topPanel = JPanel(VerticalLayout(JBUI.scale(8))).apply {
             add(JPanel(BorderLayout(JBUI.scale(12), 0)).apply {
                 isOpaque = false
                 add(summaryLabel, BorderLayout.CENTER)
                 add(openRootLink, BorderLayout.EAST)
             })
+            add(limitsPanel)
             add(indexErrorLabel)
             add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
                 isOpaque = false
@@ -124,6 +154,26 @@ class CacheSnapshotManagerDialog(
                     add(refreshButton)
                 }, BorderLayout.EAST)
             })
+        }
+
+        maxSnapshotsSpinner.addChangeListener {
+            if (!isSyncingLimitControls) {
+                val value = (maxSnapshotsSpinner.value as? Number)?.toInt() ?: return@addChangeListener
+                val definition = JuggSettingDefinition.find("maxCacheSnapshotsPerProject")
+                maxSnapshotsPerProject = value.coerceAtLeast(1)
+                controller.updateSettingValue(definition.key, definition.label, maxSnapshotsPerProject.toString())
+                updateSummary()
+                renderRows()
+            }
+        }
+        maxSizeGiBSpinner.addChangeListener {
+            if (!isSyncingLimitControls) {
+                val value = (maxSizeGiBSpinner.value as? Number)?.toInt() ?: return@addChangeListener
+                val definition = JuggSettingDefinition.find("maxCacheSnapshotSizeGiB")
+                maxTotalSizeGiB = value.coerceAtLeast(1)
+                controller.updateSettingValue(definition.key, definition.label, maxTotalSizeGiB.toString())
+                updateSummary()
+            }
         }
 
         val scrollPane = JBScrollPane(rowsContainer).apply {
@@ -238,13 +288,18 @@ class CacheSnapshotManagerDialog(
     private fun applyLoadedInventory(loaded: ManagedCacheSnapshotInventory, calculating: Boolean) {
         snapshotsRootDir = loaded.snapshotsRootDir
         snapshots = loaded.snapshots
-        maxTotalSizeGiB = loaded.maxTotalSizeGiB
+        maxSnapshotsPerProject = loaded.maxSnapshotsPerProject.coerceAtLeast(1)
+        maxTotalSizeGiB = loaded.maxTotalSizeGiB.coerceAtLeast(1)
         indexError = loaded.indexError
         measuredSizes.clear()
         pendingCleanupMeasuredBytes = 0L
         isLoadingInventory = false
         isCalculatingSizes = calculating
         refreshButton.isEnabled = true
+        isSyncingLimitControls = true
+        maxSnapshotsSpinner.value = maxSnapshotsPerProject.coerceIn(1, 100)
+        maxSizeGiBSpinner.value = maxTotalSizeGiB.coerceIn(1, 1024)
+        isSyncingLimitControls = false
         indexErrorLabel.isVisible = loaded.indexError != null
         indexErrorLabel.text = loaded.indexError?.let { "Snapshot index error: $it" }.orEmpty()
         updateSummary()
@@ -252,14 +307,15 @@ class CacheSnapshotManagerDialog(
     }
 
     private fun promptAndSaveCurrent() {
-        if (isSaving) return
-        val input = Messages.showInputDialog(
-            dialogProject,
-            "Optional snapshot name (protected from automatic eviction). Leave blank to save under the current branch slot.",
-            "Save cache snapshot",
-            null,
-        ) ?: return
-        val normalizedName = input.trim().takeIf { it.isNotEmpty() }
+        if (!allowSaveCurrent || isSaving) return
+        val saveDialog = SaveCacheSnapshotDialog(
+            dialogProject = dialogProject,
+            controller = controller,
+            dialogTitle = "Save cache snapshot",
+            onManageSnapshots = null,
+        )
+        if (!saveDialog.showAndGet()) return
+        val normalizedName = saveDialog.snapshotName
 
         isSaving = true
         saveButton.isEnabled = false
@@ -277,13 +333,18 @@ class CacheSnapshotManagerDialog(
             SwingUtilities.invokeLater {
                 if (isDisposed) return@invokeLater
                 isSaving = false
-                saveButton.isEnabled = true
+                saveButton.isEnabled = allowSaveCurrent
                 saveButton.text = "Save current…"
                 val (result, errorMessage) = outcome
                 if (result == null) {
                     setStatus("Failed to save cache snapshot: $errorMessage", isError = true)
                 } else {
-                    setStatus(result.message, isError = !result.isSuccess)
+                    val statusMessage = if (!result.isSuccess && result.reason == "quotaExceeded") {
+                        "Cache snapshot quota is full. Delete an older snapshot or increase the limit above, then try again."
+                    } else {
+                        result.message
+                    }
+                    setStatus(statusMessage, isError = !result.isSuccess)
                     if (result.isSuccess) {
                         reload()
                     }
@@ -376,6 +437,16 @@ class CacheSnapshotManagerDialog(
             summaryLabel.text = "Loading cache snapshots…"
             return
         }
+        val currentProjectSnapshots = snapshots.filter { it.isCurrentProject }
+        val currentProjectCount = currentProjectSnapshots.size
+        val nextEvictId = nextEvictableSnapshotId()
+        val projectQuotaSuffix = if (currentProjectCount >= maxSnapshotsPerProject && nextEvictId == null) {
+            " (all protected)"
+        } else {
+            ""
+        }
+        val projectPart = "This project: $currentProjectCount/$maxSnapshotsPerProject$projectQuotaSuffix"
+
         val count = snapshots.size
         val repoCount = snapshots.map { it.projectDir }.toSet().size
         val countPart = if (count == 0) {
@@ -401,7 +472,16 @@ class CacheSnapshotManagerDialog(
                 base
             }
         }
-        summaryLabel.text = "$countPart · $sizePart"
+        summaryLabel.text = "$projectPart · $countPart · $sizePart"
+    }
+
+    private fun nextEvictableSnapshotId(): String? {
+        val currentProjectSnapshots = snapshots.filter { it.isCurrentProject }
+        if (currentProjectSnapshots.size < maxSnapshotsPerProject) return null
+        return currentProjectSnapshots
+            .filter { !it.isProtected }
+            .minWithOrNull(compareBy<ManagedCacheSnapshot>({ it.lastUsedAt }, { it.savedAt }, { it.id }))
+            ?.id
     }
 
     private fun renderRows() {
@@ -424,13 +504,24 @@ class CacheSnapshotManagerDialog(
             return
         }
 
+        val nextEvictId = nextEvictableSnapshotId()
         visible.forEachIndexed { index, snapshot ->
-            rowsContainer.add(createSnapshotRow(snapshot, showBottomDivider = index < visible.lastIndex))
+            rowsContainer.add(
+                createSnapshotRow(
+                    snapshot = snapshot,
+                    isNextToEvict = snapshot.id == nextEvictId,
+                    showBottomDivider = index < visible.lastIndex,
+                ),
+            )
         }
         refreshRowsPanel()
     }
 
-    private fun createSnapshotRow(snapshot: ManagedCacheSnapshot, showBottomDivider: Boolean): JComponent {
+    private fun createSnapshotRow(
+        snapshot: ManagedCacheSnapshot,
+        isNextToEvict: Boolean,
+        showBottomDivider: Boolean,
+    ): JComponent {
         val repoName = File(snapshot.projectDir).name.ifBlank { snapshot.projectDir }
         val titlePanel = JPanel(HorizontalLayout(JBUI.scale(6))).apply {
             isOpaque = false
@@ -442,6 +533,12 @@ class CacheSnapshotManagerDialog(
             }
             if (snapshot.isProtected) {
                 add(badgeLabel("Protected"))
+            }
+            if (isNextToEvict) {
+                add(badgeLabel("Next to evict", WARNING_COLOR).apply {
+                    name = "cacheSnapshots.nextEvict.${snapshot.id}"
+                    toolTipText = "Will be removed first when saving a new snapshot exceeds the project limit."
+                })
             }
             if (!snapshot.projectExists) {
                 add(badgeLabel("Repo missing", WARNING_COLOR))

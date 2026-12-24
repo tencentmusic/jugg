@@ -498,17 +498,12 @@ class JuggControlPanelControllerTest {
                     summary.contains("1 snapshot") && summary.contains("3.0 MiB")
             }
 
-            // Save current baseline triggers controller.saveCacheSnapshot and reloads inventory.
+            // Save current baseline triggers controller.saveCacheSnapshot via SaveCacheSnapshotDialog and reloads inventory.
             SwingUtilities.invokeAndWait {
-                Mockito.mockStatic(com.intellij.openapi.ui.Messages::class.java).use { messages ->
-                    messages.`when`<String?> {
-                        com.intellij.openapi.ui.Messages.showInputDialog(
-                            Mockito.any(Project::class.java),
-                            Mockito.anyString(),
-                            Mockito.anyString(),
-                            Mockito.isNull(),
-                        )
-                    }.thenReturn("manual-base")
+                Mockito.mockConstruction(SaveCacheSnapshotDialog::class.java) { saveDialog, _ ->
+                    Mockito.`when`(saveDialog.showAndGet()).thenReturn(true)
+                    Mockito.`when`(saveDialog.snapshotName).thenReturn("manual-base")
+                }.use {
                     findButtonByName(dialogRoot, "cacheSnapshots.saveCurrent")!!.doClick()
                 }
             }
@@ -518,6 +513,158 @@ class JuggControlPanelControllerTest {
             Mockito.verify(dialogController).saveCacheSnapshot("manual-base")
         } finally {
             releaseSize.countDown()
+            SwingUtilities.invokeAndWait {
+                com.intellij.openapi.util.Disposer.dispose(dialog.disposable)
+            }
+        }
+    }
+
+    @Test
+    fun `cache snapshot manager shows project slot quota, next-to-evict badge, inline limit update, and disabled save in switch mode`() {
+        val rootDir = temporaryFolder.newFolder("cache-snapshots-quota-ui")
+        val dirOld = java.io.File(rootDir, "repoA/s1/snap_20261224000001_aaaaaaaa").apply { mkdirs() }
+        val dirNew = java.io.File(rootDir, "repoA/s2/snap_20261224000002_bbbbbbbb").apply { mkdirs() }
+        val snapOld = com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshot(
+            id = "snap_20261224000001_aaaaaaaa",
+            projectKey = "repoA_1111",
+            projectDir = "/work/repoA",
+            gitCommonDir = "/work/repoA/.git",
+            isCurrentProject = true,
+            projectExists = true,
+            name = null,
+            isProtected = false,
+            branchName = "main",
+            headCommit = "1234567890abcdef",
+            fullBuildCommit = "1234567890abcdef",
+            appModuleName = "app",
+            buildVariant = "freeDebug",
+            buildTarget = "APP",
+            compileCommand = "./gradlew :app:assembleFreeDebug",
+            savedAt = 1_700_000_000_000L,
+            lastUsedAt = 1_700_000_000_000L,
+            indexedSizeBytes = 1024L,
+            snapshotDir = dirOld,
+        )
+        val snapNew = snapOld.copy(
+            id = "snap_20261224000002_bbbbbbbb",
+            branchName = "feature/pay",
+            savedAt = 1_700_000_010_000L,
+            lastUsedAt = 1_700_000_010_000L,
+            snapshotDir = dirNew,
+        )
+        val inventory = com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshotInventory(
+            snapshotsRootDir = rootDir,
+            snapshots = listOf(snapNew, snapOld),
+            pendingCleanupDirs = emptyList(),
+            maxSnapshotsPerProject = 2,
+            maxTotalSizeGiB = 10,
+        )
+        val dialogController = Mockito.mock(JuggControlPanelController::class.java)
+        Mockito.`when`(dialogController.loadCacheSnapshotInventory()).thenReturn(inventory)
+        Mockito.`when`(dialogController.measureCacheSnapshotDirBytes(dirOld)).thenReturn(1024L)
+        Mockito.`when`(dialogController.measureCacheSnapshotDirBytes(dirNew)).thenReturn(1024L)
+
+        lateinit var dialog: CacheSnapshotManagerDialog
+        lateinit var dialogRoot: java.awt.Component
+        SwingUtilities.invokeAndWait {
+            dialog = CacheSnapshotManagerDialog(
+                dialogProject = Mockito.mock(Project::class.java),
+                controller = dialogController,
+                allowSaveCurrent = false,
+            )
+            dialogRoot = topAncestor(dialog.preferredFocusedComponent)
+        }
+        try {
+            waitForUiCondition("Manager should display 2/2 project quota and mark oldest unprotected snapshot as Next to evict") {
+                val summary = findLabelText(dialogRoot, "cacheSnapshots.summary")
+                val nextEvictBadge = findComponentByName(dialogRoot, "cacheSnapshots.nextEvict.${snapOld.id}")
+                val saveBtn = findButtonByName(dialogRoot, "cacheSnapshots.saveCurrent")
+                summary.contains("This project: 2/2") &&
+                    nextEvictBadge != null &&
+                    findComponentByName(dialogRoot, "cacheSnapshots.nextEvict.${snapNew.id}") == null &&
+                    saveBtn?.isEnabled == false
+            }
+
+            // Raising the inline max-per-project spinner persists the setting, updates summary to 2/3, and clears Next to evict.
+            SwingUtilities.invokeAndWait {
+                val spinner = findComponentByName(dialogRoot, "cacheSnapshots.maxPerProject") as javax.swing.JSpinner
+                spinner.value = 3
+            }
+            waitForUiCondition("Raising limit inline should update summary and clear Next to evict badge") {
+                val summary = findLabelText(dialogRoot, "cacheSnapshots.summary")
+                summary.contains("This project: 2/3") &&
+                    findComponentByName(dialogRoot, "cacheSnapshots.nextEvict.${snapOld.id}") == null
+            }
+            Mockito.verify(dialogController).updateSettingValue(
+                "maxCacheSnapshotsPerProject",
+                "Maximum cache snapshots per project",
+                "3",
+            )
+        } finally {
+            SwingUtilities.invokeAndWait {
+                com.intellij.openapi.util.Disposer.dispose(dialog.disposable)
+            }
+        }
+    }
+
+    @Test
+    fun `save cache snapshot dialog previews eviction and blocks saving when quota is full`() {
+        val dialogController = Mockito.mock(JuggControlPanelController::class.java)
+        Mockito.`when`(dialogController.assessCacheSnapshotSave(null)).thenReturn(
+            com.sickworm.intellij.jugg.project.runtime.ManualSaveAssessment(
+                isExportable = true,
+                currentProjectSnapshotCount = 3,
+                maxSnapshotsPerProject = 3,
+                willEvictByCount = true,
+                evictedSnapshotLabels = listOf(":app:assembleDebug (main)"),
+                quotaBlocked = false,
+            ),
+        )
+        Mockito.`when`(dialogController.assessCacheSnapshotSave("pinned")).thenReturn(
+            com.sickworm.intellij.jugg.project.runtime.ManualSaveAssessment(
+                isExportable = true,
+                currentProjectSnapshotCount = 3,
+                maxSnapshotsPerProject = 3,
+                willEvictByCount = true,
+                quotaBlocked = true,
+                quotaBlockedReason = "per-project snapshot limit (3) is full with protected or active snapshots",
+            ),
+        )
+
+        lateinit var dialog: SaveCacheSnapshotDialog
+        lateinit var dialogRoot: java.awt.Component
+        SwingUtilities.invokeAndWait {
+            dialog = SaveCacheSnapshotDialog(
+                dialogProject = Mockito.mock(Project::class.java),
+                controller = dialogController,
+                onManageSnapshots = {},
+            )
+            dialogRoot = topAncestor(dialog.preferredFocusedComponent)
+        }
+        try {
+            waitForUiCondition("Default assessment should warn about eviction and enable Save and replace") {
+                val pane = findComponentByName(dialogRoot, "saveCacheSnapshot.notice") as? javax.swing.JTextPane
+                val notice = pane?.document?.let { it.getText(0, it.length) }.orEmpty()
+                val manageVisible = findComponentByName(dialogRoot, "saveCacheSnapshot.manage")?.isVisible == true
+                val okButton = findButtons(dialogRoot).firstOrNull { it.text == "Save and replace" }
+                notice.contains("Cache snapshot limit reached (3/3)") &&
+                    notice.contains("assembleDebug (main)") &&
+                    manageVisible &&
+                    dialog.isOKActionEnabled &&
+                    okButton != null
+            }
+
+            // Typing a name that triggers quotaBlocked disables OK action and shows quota-full message.
+            SwingUtilities.invokeAndWait {
+                val nameField = findComponentByName(dialogRoot, "saveCacheSnapshot.name") as javax.swing.JTextField
+                nameField.text = "pinned"
+            }
+            waitForUiCondition("Quota-blocked assessment should disable OK button") {
+                val pane = findComponentByName(dialogRoot, "saveCacheSnapshot.notice") as? javax.swing.JTextPane
+                val notice = pane?.document?.let { it.getText(0, it.length) }.orEmpty()
+                notice.contains("quota is full") && !dialog.isOKActionEnabled
+            }
+        } finally {
             SwingUtilities.invokeAndWait {
                 com.intellij.openapi.util.Disposer.dispose(dialog.disposable)
             }
@@ -547,15 +694,10 @@ class JuggControlPanelControllerTest {
             logger = TestGlobal.logger,
         )
         SwingUtilities.invokeAndWait {
-            Mockito.mockStatic(com.intellij.openapi.ui.Messages::class.java).use { messages ->
-                messages.`when`<String?> {
-                    com.intellij.openapi.ui.Messages.showInputDialog(
-                        Mockito.eq(project),
-                        Mockito.anyString(),
-                        Mockito.anyString(),
-                        Mockito.isNull(),
-                    )
-                }.thenReturn("  manual-base  ")
+            Mockito.mockConstruction(SaveCacheSnapshotDialog::class.java) { saveDialog, _ ->
+                Mockito.`when`(saveDialog.showAndGet()).thenReturn(true)
+                Mockito.`when`(saveDialog.snapshotName).thenReturn("manual-base")
+            }.use {
                 backupController.backupCurrentCacheSnapshot()
             }
         }
@@ -736,6 +878,15 @@ class JuggControlPanelControllerTest {
 
     private fun findButtonByName(root: java.awt.Component, targetName: String): javax.swing.AbstractButton? {
         return findComponentByName(root, targetName) as? javax.swing.AbstractButton
+    }
+
+    private fun findButtons(root: java.awt.Component): List<javax.swing.AbstractButton> {
+        val result = mutableListOf<javax.swing.AbstractButton>()
+        if (root is javax.swing.AbstractButton) result += root
+        if (root is java.awt.Container) {
+            for (child in root.components) result += findButtons(child)
+        }
+        return result
     }
 
     private fun waitForUiCondition(message: String, timeoutMs: Long = 5_000L, predicate: () -> Boolean) {

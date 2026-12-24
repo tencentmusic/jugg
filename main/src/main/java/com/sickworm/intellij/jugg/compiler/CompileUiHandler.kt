@@ -44,6 +44,8 @@ interface CompileUiHandler {
         TooManyChangesConfirmResult.FALLBACK
     fun confirmBackupOnCompileCommandChange(info: CacheSwitchBackupPromptInfo): CacheSwitchBackupConfirmResult =
         CacheSwitchBackupConfirmResult.SKIP
+    fun notifyCacheBackupEvicted(savedLabel: String, evictedLabels: List<String>, currentCount: Int, maxCount: Int) = Unit
+    fun notifyCacheBackupQuotaBlocked(reason: String, currentCount: Int, maxCount: Int) = Unit
     fun <T> runWithCacheProgress(title: String, action: (CacheProgressReporter) -> T): T =
         action(CacheProgressReporter.NOOP)
 
@@ -138,6 +140,7 @@ enum class CacheSwitchBackupConfirmResult {
     BACKUP,
     SKIP,
     CANCEL,
+    RETRY_AFTER_MANAGE,
 }
 
 /** Metadata rendered by the IDE confirmation dialog before switching branch or compile command. */

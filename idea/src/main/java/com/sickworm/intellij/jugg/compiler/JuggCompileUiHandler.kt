@@ -4,6 +4,7 @@ import com.intellij.execution.Executor
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.process.ProcessOutputType
 import com.intellij.execution.ui.RunContentManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.progress.DumbProgressIndicator
@@ -12,6 +13,7 @@ import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
@@ -31,6 +33,8 @@ import com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent
 import com.sickworm.intellij.jugg.ide.logic.JuggRunningTask
 import com.sickworm.intellij.jugg.ide.ui.BuildChangesConfirmDialog
 import com.sickworm.intellij.jugg.ide.ui.CommonConfirmDialog
+import com.sickworm.intellij.jugg.ide.ui.JuggCommonNotification
+import com.sickworm.intellij.jugg.ide.ui.JuggControlPanel
 import com.sickworm.intellij.jugg.ide.ui.JuggControlPanelController
 import com.sickworm.intellij.jugg.ide.ui.TooManyChangesConfirmDialog
 import com.sickworm.intellij.jugg.logger.getInstance
@@ -142,7 +146,54 @@ open class JuggCompileUiHandler(
         if (isRpcMode) {
             return CacheSwitchBackupConfirmResult.SKIP
         }
+        val actionTitle = if (info.isBranchChanged && !info.isCompileCommandChanged) {
+            "Back up cache on branch switch"
+        } else {
+            "Back up cache on compile command change"
+        }
+        if (info.quotaBlocked) {
+            if (userActions != null) {
+                val confirm = CommonConfirmDialog.showAndGetOrCancel(
+                    title = "Back up Jugg cache before switching",
+                    content = buildSwitchBackupPromptHtml(info),
+                    okButtonText = "Manage snapshots…",
+                    negativeButtonText = "Skip backup",
+                    leftButtonText = "Cancel",
+                )
+                recordConfirm(actionTitle, confirm)
+                return when (confirm) {
+                    ConfirmResult.POSITIVE -> {
+                        openCacheSnapshotManagerModal()
+                        CacheSwitchBackupConfirmResult.RETRY_AFTER_MANAGE
+                    }
+                    ConfirmResult.NEGATIVE -> CacheSwitchBackupConfirmResult.SKIP
+                    else -> CacheSwitchBackupConfirmResult.CANCEL
+                }
+            }
+            val confirm = CommonConfirmDialog.showAndGetOrCancel(
+                title = "Back up Jugg cache before switching",
+                content = buildSwitchBackupPromptHtml(info),
+                okButtonText = "Skip backup",
+                negativeButtonText = "Cancel",
+            )
+            recordConfirm(actionTitle, confirm)
+            return if (confirm == ConfirmResult.POSITIVE) {
+                CacheSwitchBackupConfirmResult.SKIP
+            } else {
+                CacheSwitchBackupConfirmResult.CANCEL
+            }
+        }
+
         var rememberChoice = false
+        val linkActions = if ((info.willEvictByCount || info.willEvictBySize) && userActions != null) {
+            listOf(
+                CommonConfirmDialog.CustomLinkAction("Manage snapshots…") { dialog ->
+                    dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
+                },
+            )
+        } else {
+            emptyList()
+        }
         val confirm = CommonConfirmDialog.showAndGetOrCancel(
             title = "Back up Jugg cache before switching",
             content = buildSwitchBackupPromptHtml(info),
@@ -150,20 +201,20 @@ open class JuggCompileUiHandler(
             negativeButtonText = "Don't back up",
             leftButtonText = "Cancel",
             doNotAskAction = { rememberChoice = true },
+            linkActions = linkActions,
             checkBoxText = "Remember my choice (can be changed in Settings)",
         )
-        val actionTitle = if (info.isBranchChanged && !info.isCompileCommandChanged) {
-            "Back up cache on branch switch"
-        } else {
-            "Back up cache on compile command change"
-        }
         recordConfirm(actionTitle, confirm)
         val result = when (confirm) {
             ConfirmResult.POSITIVE -> CacheSwitchBackupConfirmResult.BACKUP
             ConfirmResult.NEGATIVE -> CacheSwitchBackupConfirmResult.SKIP
+            ConfirmResult.LINK_ACTION -> {
+                openCacheSnapshotManagerModal()
+                CacheSwitchBackupConfirmResult.RETRY_AFTER_MANAGE
+            }
             else -> CacheSwitchBackupConfirmResult.CANCEL
         }
-        if (rememberChoice && result != CacheSwitchBackupConfirmResult.CANCEL) {
+        if (rememberChoice && (result == CacheSwitchBackupConfirmResult.BACKUP || result == CacheSwitchBackupConfirmResult.SKIP)) {
             val nextPolicy = if (result == CacheSwitchBackupConfirmResult.BACKUP) {
                 JuggSettings.CACHE_BACKUP_AUTO
             } else {
@@ -177,6 +228,78 @@ open class JuggCompileUiHandler(
             }
         }
         return result
+    }
+
+    override fun notifyCacheBackupEvicted(
+        savedLabel: String,
+        evictedLabels: List<String>,
+        currentCount: Int,
+        maxCount: Int,
+    ) {
+        if (isRpcMode || evictedLabels.isEmpty()) return
+        val evictedSummary = formatEvictedLabelsInline(evictedLabels)
+        val content = "Backed up $savedLabel. Removed oldest cache: $evictedSummary (limit $currentCount/$maxCount)."
+        userActions?.recordUserAction(content, "Cache snapshot replaced", JuggEvent.Status.SUCCEEDED)
+        showCacheNotification(
+            title = "Jugg cache backed up",
+            content = content,
+            type = NotificationType.INFORMATION,
+        )
+    }
+
+    override fun notifyCacheBackupQuotaBlocked(
+        reason: String,
+        currentCount: Int,
+        maxCount: Int,
+    ) {
+        if (isRpcMode) return
+        val content = "Cache snapshot quota is full ($currentCount/$maxCount: $reason). " +
+            "Remove an older snapshot or increase the limit in Settings to resume automatic backups."
+        userActions?.recordUserAction(content, "Cache backup skipped", JuggEvent.Status.FAILED)
+        showCacheNotification(
+            title = "Jugg cache backup skipped",
+            content = content,
+            type = NotificationType.WARNING,
+        )
+    }
+
+    private fun openCacheSnapshotManagerModal() {
+        val controller = userActions ?: return
+        ApplicationManager.getApplication().invokeAndWait {
+            controller.openCacheSnapshotManager(allowSaveCurrent = false)
+        }
+    }
+
+    private fun showCacheNotification(
+        title: String,
+        content: String,
+        type: NotificationType,
+    ) {
+        val actions = buildList {
+            if (userActions != null) {
+                add("Manage snapshots" to { userActions.manageCacheSnapshots() })
+            }
+            add("Settings" to {
+                if (userActions != null) {
+                    userActions.openCacheSettings()
+                } else {
+                    JuggControlPanel.openSettings(project)
+                }
+            })
+        }
+        SwingUtilities.invokeLater {
+            JuggCommonNotification(project).showWithActions(
+                title = title,
+                content = content,
+                type = type,
+                actions = actions,
+            )
+        }
+    }
+
+    private fun formatEvictedLabelsInline(labels: List<String>): String {
+        val shown = labels.take(3).joinToString(", ")
+        return if (labels.size > 3) "$shown (+${labels.size - 3} more)" else shown
     }
 
     override fun <T> runWithCacheProgress(title: String, action: (CacheProgressReporter) -> T): T {
@@ -502,17 +625,22 @@ open class JuggCompileUiHandler(
         val maxSizeText = formatGiB(info.maxTotalSizeBytes)
         if (info.quotaBlocked) {
             val detail = escapeHtml(info.quotaBlockedReason ?: "quota exceeded")
-            return "<font color='$warningColor'><b>Note:</b> Cache snapshot quota is full ($detail). " +
-                "Backing up will be skipped unless you remove an older snapshot or increase the limit in Settings.</font>"
+            return "<font color='$warningColor'><b>Cache snapshot quota is full ($detail).</b> " +
+                "Remove an older snapshot or increase the limit in Settings to back up, or skip backup to continue.</font>"
         }
         if (!info.willEvictByCount && !info.willEvictBySize) {
             return null
         }
+        val evictedCount = info.evictedSnapshotLabels.size
         val evictedList = info.evictedSnapshotLabels.take(3).joinToString(", ") { escapeHtml(it) }
-        val replaceClause = if (evictedList.isNotEmpty()) {
-            "Confirming will replace the oldest snapshot (<code>$evictedList</code>). You can change the limit in Settings."
-        } else {
-            "Confirming will replace the oldest snapshot. You can change the limit in Settings."
+        val overflow = if (evictedCount > 3) ", +${evictedCount - 3} more" else ""
+        val replaceClause = when {
+            evictedCount == 1 ->
+                "Confirming will replace the oldest snapshot (<code>$evictedList</code>). Manage snapshots below or change the limit in Settings."
+            evictedCount > 1 ->
+                "Confirming will replace $evictedCount oldest snapshots (<code>$evictedList</code>$overflow). Manage snapshots below or change the limit in Settings."
+            else ->
+                "Confirming will replace the oldest snapshot. Manage snapshots below or change the limit in Settings."
         }
         val body = when {
             info.willEvictByCount && info.willEvictBySize ->
