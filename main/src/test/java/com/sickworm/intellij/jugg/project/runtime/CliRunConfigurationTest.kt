@@ -503,6 +503,67 @@ class CliRunConfigurationTest {
     }
 
     @Test
+    fun `build identity resolves generated commands with hyphenated variants`() {
+        val projectDir = temporaryFolder.newFolder("identity_hyphenated_variants")
+        val appProjectInfo = projectInfo(applicationModule(projectDir, "app", "debug"))
+        val unknownProjectInfo = projectInfo(
+            ModuleInfo.virtualModule.copy(
+                name = "launcher.dev",
+                moduleType = ModuleInfo.Type.Unknown,
+                projectRootDir = projectDir,
+                moduleRootDir = File(projectDir, "launcher/dev"),
+                buildVariant = "api-devDebug",
+            ),
+        )
+
+        assertEquals(
+            "launcher.dev" to "api-devDebug",
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                appProjectInfo,
+                "./gradlew :launcher:dev:assembleApi-devDebug",
+            ),
+        )
+        assertEquals(
+            "launcher.dev" to "api-devDebug",
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew :launcher:dev:assembleApi-devDebug",
+            ),
+        )
+        assertEquals(
+            "app" to "pre-prodRelease",
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew :app:assemblePre-prodRelease",
+            ),
+        )
+        assertNull(
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew :app:assemble-Debug",
+            ),
+        )
+        assertNull(
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew assembleApi-devDebug",
+            ),
+        )
+        assertNull(
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew :launcher:dev:assembleApi-devDebug --offline",
+            ),
+        )
+        assertNull(
+            CliRunConfigurationGenerator.resolveBuildIdentity(
+                unknownProjectInfo,
+                "./gradlew :launcher:dev:assembleApi-devDebug;id",
+            ),
+        )
+    }
+
+    @Test
     fun `safe description never exposes remote password`() {
         val configuration = configuration(id = "014f6d67-28c7-4a25-bd8d-7bd467cb9a84", moduleName = "app", variant = "debug")
         val pathManager = JuggPathManager(temporaryFolder.newFolder("safe_description"))

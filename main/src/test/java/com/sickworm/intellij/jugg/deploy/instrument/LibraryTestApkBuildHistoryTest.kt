@@ -224,6 +224,31 @@ class LibraryTestApkBuildHistoryTest {
         assertEquals(listOf(":library1:assembleDebugAndroidTest"), selected.map { it.gradleTask })
     }
 
+    @Test
+    fun `select recent records supports hyphenated variant androidTest assemble tasks`() {
+        val history = createHistory()
+        val now = 40L * 24 * 60 * 60 * 1000
+        history.record(
+            record(
+                "launcher.dev.androidTest",
+                "api-devDebugAndroidTest",
+                now - 1,
+                ":launcher:dev:assembleApi-devDebugAndroidTest",
+            ),
+        )
+        val modules = mapOf(
+            "launcher.dev.androidTest" to ModuleInfo.virtualModule.copy(name = "launcher.dev.androidTest"),
+        )
+
+        val selected = history.selectRecentForAndroidTest(
+            modules = modules,
+            buildVariant = "api-devDebugAndroidTest",
+            nowMillis = now,
+        )
+
+        assertEquals(listOf(":launcher:dev:assembleApi-devDebugAndroidTest"), selected.map { it.gradleTask })
+    }
+
     private fun createHistory(): LibraryTestApkBuildHistory {
         return LibraryTestApkBuildHistory(
             projectDir = temp.newFolder("project"),

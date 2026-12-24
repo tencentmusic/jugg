@@ -118,7 +118,7 @@ class LibraryTestApkBuildHistory(
     companion object {
         private const val MAX_REPLAY_RECORDS = 3
         private const val THIRTY_DAYS_MS = 30L * 24 * 60 * 60 * 1000
-        private val GRADLE_ANDROID_TEST_ASSEMBLE_TASK = Regex("assemble[A-Za-z0-9_]*AndroidTest")
+        private val GRADLE_ANDROID_TEST_ASSEMBLE_TASK = Regex("assemble[A-Za-z0-9_-]*AndroidTest")
         private val gson = GsonBuilder().setPrettyPrinting().create()
 
         fun resolveGitProjectInfo(projectDir: File): GitProjectInfo {

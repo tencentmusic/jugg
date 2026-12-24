@@ -1034,6 +1034,76 @@ class IdeaCliRunConfigurationFlowTest {
     }
 
     @Test
+    fun `startup creates suggestion configurations for hyphenated build variants`() {
+        val fixture = fixture("hyphenated_suggestion", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+        val createdOptions = ideaOptions("", "")
+        val created = juggSettings("jugg:launcher.dev", createdOptions)
+        whenever(fixture.runManager.createConfiguration(any<String>(), any<ConfigurationFactory>())).thenReturn(created)
+
+        assertTrue(fixture.manager.ensureConfiguration(listOf(suggestion("launcher.dev", "api-devDebug"))))
+
+        verify(fixture.runManager).createConfiguration(eq("jugg:launcher.dev"), any<ConfigurationFactory>())
+        verify(fixture.runManager).addConfiguration(created)
+        verify(fixture.runManager).selectedConfiguration = created
+        val stored = fixture.store.loadCurrent()!!
+        assertEquals("jugg:launcher.dev", stored.name)
+        assertEquals("launcher.dev", stored.moduleName)
+        assertEquals("api-devDebug", stored.variant)
+        assertEquals("./gradlew :launcher:dev:assembleApi-devDebug", stored.compileCommand)
+        assertEquals("launcher/dev/build/outputs/apk/api-dev/debug/*.apk", stored.outputApkName)
+        assertEquals(stored.id, createdOptions.cliRunConfigurationId)
+    }
+
+    @Test
+    fun `active variant reconciliation switches between hyphenated build variants`() {
+        val fixture = fixture("hyphenated_active_variant", appVariant = "api-prodRelease", includePaid = false)
+        val currentOptions = ideaOptions(
+            "./gradlew :app:assembleApi-devDebug",
+            "app/build/outputs/apk/api-dev/debug/*.apk",
+        )
+        val current = juggSettings("jugg:app", currentOptions)
+        val targetOptions = ideaOptions("", "")
+        val target = juggSettings("jugg:app:api-prodRelease", targetOptions)
+        val factory = current.configuration.factory!!
+        whenever(fixture.runManager.getConfigurationSettingsList(com.sickworm.intellij.jugg.ide.JuggConfigurationType::class.java))
+            .thenReturn(listOf(current))
+        whenever(fixture.runManager.selectedConfiguration).thenReturn(current)
+        whenever(fixture.runManager.createConfiguration("jugg:app:api-prodRelease", factory)).thenReturn(target)
+
+        val configurations = fixture.manager.reconcileActiveBuildVariants(listOf(suggestion("app", "api-prodRelease")))
+
+        assertTrue(configurations.any { it.moduleName == "app" && it.variant == "api-prodRelease" })
+        assertEquals("./gradlew :app:assembleApi-prodRelease", targetOptions.compileCommand)
+        assertEquals("app/build/outputs/apk/api-prod/release/*.apk", targetOptions.outputApkName)
+        verify(fixture.runManager).addConfiguration(target)
+        verify(fixture.runManager).selectedConfiguration = target
+        val stored = fixture.store.loadCurrent()!!
+        assertEquals(targetOptions.cliRunConfigurationId, stored.id)
+        assertEquals("api-prodRelease", stored.variant)
+    }
+
+    @Test
+    fun `hyphenated variant matching still rejects leading hyphen missing module path and invalid flags`() {
+        val fixture = fixture("hyphenated_invalid_commands", includePaid = false, moduleType = ModuleInfo.Type.Unknown)
+
+        val created = fixture.manager.ensureConfiguration(
+            listOf(
+                suggestion("launcher.dev", "api-devDebug").copy(compileCommand = "./gradlew assembleApi-devDebug"),
+                suggestion("launcher.dev", "-Debug").copy(compileCommand = "./gradlew :launcher:dev:assemble-Debug"),
+                suggestion("launcher.dev", "api-devDebug").copy(compileCommand = "./gradlew :launcher:dev:assembleApi-devDebug --offline"),
+                suggestion("launcher.dev", "api-devDebug").copy(compileCommand = "./gradlew :launcher:dev:assembleApi-devDebug;id"),
+            ),
+        )
+
+        assertFalse(created)
+        verify(fixture.runManager, org.mockito.kotlin.never()).createConfiguration(
+            any<String>(),
+            any<ConfigurationFactory>(),
+        )
+        assertTrue(fixture.store.loadAll().isEmpty())
+    }
+
+    @Test
     fun `idea run config manager supports list update create select and delete with store sync`() {
         val fixture = fixture("idea_run_config_crud", includePaid = false)
         val existingOptions = ideaOptions("./gradlew :app:assembleDebug", "app/build/outputs/apk/debug/*.apk")
