@@ -319,20 +319,38 @@ open class JuggCompileUiHandler(
         return processHandler.detachProcess()
     }
 
+    private data class CommandDiffResult(
+        val previousHtml: String,
+        val nextHtml: String,
+        val singleSwitchedPreviousTask: String?,
+    )
+
     private fun buildSwitchBackupPromptHtml(info: CacheSwitchBackupPromptInfo): String {
-        val currentCmd = escapeHtml(info.currentCompileCommand)
-        val nextCmd = escapeHtml(info.nextCompileCommand)
         val currentBranch = info.currentBranch?.let { escapeHtml(it) }
         val nextBranch = info.nextBranch?.let { escapeHtml(it) } ?: "detached HEAD"
 
-        val branchColor = ColorUtil.toHtmlColor(JBColor(0x0066CC, 0x589DF6))
+        val accentColor = ColorUtil.toHtmlColor(JBColor(0x0066CC, 0x589DF6))
         val fallbackColor = ColorUtil.toHtmlColor(JBColor(0xB35900, 0xE5C07B))
         val restoreColor = ColorUtil.toHtmlColor(JBColor(0x1E7E34, 0x6AAB73))
         val mutedColor = ColorUtil.toHtmlColor(JBColor(0x6C707E, 0x868A91))
+        val cardBgColor = ColorUtil.toHtmlColor(JBColor(0xEBECF0, 0x2B2D30))
+        val cardBorderColor = ColorUtil.toHtmlColor(JBColor(0xD3D5DB, 0x393B40))
 
-        fun branchHtml(name: String): String = "<b><font color='$branchColor'><code>$name</code></font></b>"
+        fun accentCodeHtml(text: String): String = "<b><font color='$accentColor'><code>$text</code></font></b>"
 
         val isBranchMode = info.isBranchChanged && currentBranch != null
+        val commandDiff = if (info.isCompileCommandChanged || !isBranchMode) {
+            diffCompileCommand(
+                previousCommand = info.currentCompileCommand,
+                nextCommand = info.nextCompileCommand,
+                mutedColor = mutedColor,
+                accentColor = accentColor,
+            )
+        } else {
+            null
+        }
+        val switchedPrevTask = commandDiff?.singleSwitchedPreviousTask?.let { escapeHtml(it) }
+
         val nextActionHtml = if (info.hasIncomingRecoveryCandidate) {
             val restorePhrase = if (isBranchMode) "restore its saved cache" else "restore saved cache"
             "Jugg will <b><font color='$restoreColor'>$restorePhrase</font></b>."
@@ -341,28 +359,47 @@ open class JuggCompileUiHandler(
         }
         val headline = when {
             isBranchMode && info.isCompileCommandChanged ->
-                "Branch (${branchHtml(currentBranch!!)} → ${branchHtml(nextBranch)}) and compile command changed. $nextActionHtml"
+                "Branch (${accentCodeHtml(currentBranch!!)} → ${accentCodeHtml(nextBranch)}) and compile command changed. $nextActionHtml"
             isBranchMode ->
-                "You switched branch (${branchHtml(currentBranch!!)} → ${branchHtml(nextBranch)}). $nextActionHtml"
+                "You switched branch (${accentCodeHtml(currentBranch!!)} → ${accentCodeHtml(nextBranch)}). $nextActionHtml"
             else ->
                 "Compile command changed. $nextActionHtml"
         }
         val firstSuffix = if (info.hasIncomingRecoveryCandidate) " first" else ""
-        val question = if (isBranchMode) {
-            "Back up cache for ${branchHtml(currentBranch!!)}$firstSuffix?"
-        } else {
-            "Back up the previous cache$firstSuffix?"
+        val question = when {
+            isBranchMode ->
+                "Back up cache for ${accentCodeHtml(currentBranch!!)}$firstSuffix?"
+            switchedPrevTask != null ->
+                "Back up cache for ${accentCodeHtml(switchedPrevTask)}$firstSuffix?"
+            else ->
+                "Back up the previous cache$firstSuffix?"
         }
         val quotaWarning = buildQuotaWarningHtml(info, fallbackColor)
 
         return buildString {
             append("<html>")
             append("<p>").append(headline).append("</p>")
-            if (info.isCompileCommandChanged || !isBranchMode) {
-                append("<p>")
-                append("<b>Previous:</b> <code>").append(currentCmd).append("</code><br>")
-                append("<b>New:</b> <code>").append(nextCmd).append("</code>")
-                append("</p>")
+            if (commandDiff != null) {
+                append("<table width='100%' cellspacing='0' cellpadding='0' ")
+                append("style='background-color:").append(cardBgColor)
+                append("; border:1px solid ").append(cardBorderColor).append(";'>")
+                append("<tr>")
+                append("<td valign='top' nowrap style='padding-top:6px; padding-right:12px; padding-bottom:3px; padding-left:10px;'>")
+                append("<b><font color='").append(mutedColor).append("'>Previous</font></b>")
+                append("</td>")
+                append("<td valign='top' style='padding-top:6px; padding-right:10px; padding-bottom:3px; padding-left:0px;'>")
+                append("<code>").append(commandDiff.previousHtml).append("</code>")
+                append("</td>")
+                append("</tr>")
+                append("<tr>")
+                append("<td valign='top' nowrap style='padding-top:2px; padding-right:12px; padding-bottom:6px; padding-left:10px;'>")
+                append("<b><font color='").append(mutedColor).append("'>New</font></b>")
+                append("</td>")
+                append("<td valign='top' style='padding-top:2px; padding-right:10px; padding-bottom:6px; padding-left:0px;'>")
+                append("<code>").append(commandDiff.nextHtml).append("</code>")
+                append("</td>")
+                append("</tr>")
+                append("</table>")
             }
             append("<p>")
             append(question).append("<br>")
@@ -373,6 +410,92 @@ open class JuggCompileUiHandler(
             }
             append("</html>")
         }
+    }
+
+    private fun diffCompileCommand(
+        previousCommand: String,
+        nextCommand: String,
+        mutedColor: String,
+        accentColor: String,
+    ): CommandDiffResult {
+        val prevTokens = previousCommand.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val nextTokens = nextCommand.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (prevTokens.isEmpty() || nextTokens.isEmpty()) {
+            return CommandDiffResult(
+                previousHtml = escapeHtml(previousCommand),
+                nextHtml = escapeHtml(nextCommand),
+                singleSwitchedPreviousTask = null,
+            )
+        }
+
+        val m = prevTokens.size
+        val n = nextTokens.size
+        val lcs = Array(m + 1) { IntArray(n + 1) }
+        for (i in m - 1 downTo 0) {
+            for (j in n - 1 downTo 0) {
+                lcs[i][j] = if (prevTokens[i] == nextTokens[j]) {
+                    lcs[i + 1][j + 1] + 1
+                } else {
+                    maxOf(lcs[i + 1][j], lcs[i][j + 1])
+                }
+            }
+        }
+
+        val commonPrev = BooleanArray(m)
+        val commonNext = BooleanArray(n)
+        var i = 0
+        var j = 0
+        while (i < m && j < n) {
+            when {
+                prevTokens[i] == nextTokens[j] -> {
+                    commonPrev[i] = true
+                    commonNext[j] = true
+                    i++
+                    j++
+                }
+                lcs[i + 1][j] >= lcs[i][j + 1] -> i++
+                else -> j++
+            }
+        }
+
+        fun renderTokens(tokens: List<String>, common: BooleanArray): String {
+            return tokens.mapIndexed { idx, token ->
+                val escaped = escapeHtml(token)
+                if (common[idx]) {
+                    "<font color='$mutedColor'>$escaped</font>"
+                } else {
+                    "<b><font color='$accentColor'>$escaped</font></b>"
+                }
+            }.joinToString(" ")
+        }
+
+        val diffPrev = prevTokens.filterIndexed { idx, _ -> !commonPrev[idx] }
+        val diffNext = nextTokens.filterIndexed { idx, _ -> !commonNext[idx] }
+        val singleSwitchedPreviousTask = if (
+            diffPrev.size == 1 &&
+            diffNext.size == 1 &&
+            prevTokens.size == nextTokens.size &&
+            !diffPrev[0].startsWith("-") &&
+            !diffNext[0].startsWith("-") &&
+            !isGradleWrapperToken(diffPrev[0]) &&
+            !isGradleWrapperToken(diffNext[0]) &&
+            diffPrev[0] != diffNext[0]
+        ) {
+            diffPrev[0]
+        } else {
+            null
+        }
+
+        return CommandDiffResult(
+            previousHtml = renderTokens(prevTokens, commonPrev),
+            nextHtml = renderTokens(nextTokens, commonNext),
+            singleSwitchedPreviousTask = singleSwitchedPreviousTask,
+        )
+    }
+
+    private fun isGradleWrapperToken(token: String): Boolean {
+        val base = token.substringAfterLast('/').substringAfterLast('\\').lowercase(Locale.ROOT)
+        return base == "gradlew" || base == "gradlew.bat" || base == "gradle" || base == "gradle.bat"
     }
 
     private fun buildQuotaWarningHtml(info: CacheSwitchBackupPromptInfo, warningColor: String): String? {
