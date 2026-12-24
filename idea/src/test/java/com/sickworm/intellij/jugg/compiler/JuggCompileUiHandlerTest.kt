@@ -567,4 +567,69 @@ class JuggCompileUiHandlerTest {
             }
         }
     }
+
+    @Test
+    fun `TooManyChangesConfirmDialog renders file count card, top modules, and explicit cancel without file points jargon`() {
+        val mixedInfo = TooManyChangesInfo(
+            javaFileCount = 6,
+            kotlinFileCount = 62,
+            moduleCount = 6,
+            exceededByModules = false,
+            topModules = listOf(
+                ":app" to 42,
+                ":feature:pay" to 12,
+                ":core:ui" to 6,
+                ":core:net" to 4,
+                ":core:base" to 2,
+                ":core:util" to 2,
+            ),
+        )
+        val mixedHtml = com.sickworm.intellij.jugg.ide.ui.TooManyChangesConfirmDialog.buildContent(mixedInfo)
+        Assert.assertTrue("Expected card table layout: $mixedHtml", mixedHtml.contains("<table"))
+        Assert.assertTrue("Expected total file count: $mixedHtml", mixedHtml.contains("68 files"))
+        Assert.assertTrue("Expected Kotlin/Java breakdown: $mixedHtml", mixedHtml.contains("62 Kotlin, 6 Java"))
+        Assert.assertTrue("Expected module count: $mixedHtml", mixedHtml.contains("6 modules"))
+        Assert.assertTrue("Expected top modules preview: $mixedHtml", mixedHtml.contains(":app") && mixedHtml.contains("(42)"))
+        Assert.assertTrue("Expected overflow indicator for >4 modules: $mixedHtml", mixedHtml.contains("+2 more"))
+        Assert.assertFalse("Must not expose File points jargon: $mixedHtml", mixedHtml.contains("point", ignoreCase = true))
+
+        val kotlinOnlyModuleInfo = TooManyChangesInfo(
+            javaFileCount = 0,
+            kotlinFileCount = 26,
+            moduleCount = 26,
+            exceededByModules = true,
+            topModules = listOf(":mod1" to 1, ":mod2" to 1),
+        )
+        val moduleHtml = com.sickworm.intellij.jugg.ide.ui.TooManyChangesConfirmDialog.buildContent(kotlinOnlyModuleInfo)
+        Assert.assertTrue("Expected Kotlin-only file wording: $moduleHtml", moduleHtml.contains("26 Kotlin files"))
+        Assert.assertTrue("Expected module-exceeded headline: $moduleHtml", moduleHtml.contains("across this many modules"))
+
+        // Verify dialog exposes Fallback to Gradle (default), Cancel, and Continue incremental compile (with countdown space) and disposes cleanly.
+        lateinit var dialog: com.sickworm.intellij.jugg.ide.ui.TooManyChangesConfirmDialog
+        var buttonTexts = emptyList<String>()
+        SwingUtilities.invokeAndWait {
+            dialog = com.sickworm.intellij.jugg.ide.ui.TooManyChangesConfirmDialog(
+                titleArg = "Too many changes for incremental compile",
+                content = mixedHtml,
+                fallbackButtonText = "Fallback to Gradle",
+                continueButtonText = "Continue incremental compile",
+            )
+            var root: java.awt.Component = dialog.contentPane
+            while (root.parent != null) root = root.parent
+            fun collectButtons(c: java.awt.Component): List<String> {
+                val out = mutableListOf<String>()
+                if (c is javax.swing.AbstractButton) out += c.text.orEmpty()
+                if (c is java.awt.Container) c.components.forEach { out += collectButtons(it) }
+                return out
+            }
+            buttonTexts = collectButtons(root)
+            com.intellij.openapi.util.Disposer.dispose(dialog.disposable)
+        }
+        Assert.assertTrue("Expected Fallback to Gradle button: $buttonTexts", buttonTexts.contains("Fallback to Gradle"))
+        Assert.assertTrue("Expected explicit Cancel button: $buttonTexts", buttonTexts.contains("Cancel"))
+        Assert.assertTrue(
+            "Expected spaced countdown label: $buttonTexts",
+            buttonTexts.any { it.startsWith("Continue incremental compile (") },
+        )
+    }
 }
