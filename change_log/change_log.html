@@ -1,5 +1,5 @@
 <h1>Change Log</h1>
-<h2>4.0.8 (2026.12.18)</h2>
+<h2>4.0.9 (2026.12.24)</h2>
 <ol>
     <li>[feature] Run Jugg compile and deploy workflows from a standalone cross-platform CLI without Android Studio</li>
     <li>[feature][settings] Support moving the global storage directory with automatic data migration</li>
@@ -15,6 +15,9 @@
     <li>[feature][project] Automatically inherit existing Jugg run configurations (including Android Test, custom commands, scripts, and remote build settings) when initializing a new linked Git worktree</li>
     <li>[feature][cli] Support creating, updating, and switching project and remote compile run configurations from CLI and MCP via jugg run-config</li>
     <li>[feature][mcp] Return targetDevices details in device-targeting MCP and CLI responses</li>
+    <li>[feature][compile] Support prompting and backing up the active incremental compile cache when switching Git branches, skipping already-backed-up baselines and clearly showing branch and compile command differences in the dialog</li>
+    <li>[feature][ide] Add a Cache Snapshots management dialog and manual backup entry in the Control Panel with quota usage previews, quick cleanup, and automatic eviction notifications</li>
+    <li>[feature][project] Support Google repo --reference checkouts for inheriting Jugg run configurations and reusing incremental compile caches across worktrees</li>
     <li>[optimize][deploy] Automatically clean up expired JVMTI agent bundles older than 30 days</li>
     <li>[optimize][project] Improve file change watch sensitivity in Standalone mode to reduce change detection latency</li>
     <li>[optimize][cli] Automatically resolve the unique Android child project when running CLI commands from a parent workspace directory</li>
@@ -23,6 +26,7 @@
     <li>[optimize][ide] Rename the IDE setup action from "Install Jugg skills" to "Install Jugg CLI"</li>
     <li>[optimize][ide] Allow monotonic updates for externally installed standalone CLI runtimes</li>
     <li>[optimize][cli] Group top-level jugg --help subcommands by usage frequency for clearer command discovery</li>
+    <li>[optimize][ide] Improve the Too Many Changes dialog with clearer file counts, module summary, top changed modules, and an explicit Cancel button</li>
     <li>[bugfix][ide] Avoid duplicate running status indicator on the Run tool window in Android Studio Quail 4</li>
     <li>[bugfix][mcp] Fix local MCP server security issue by binding strictly to loopback addresses and validating Host and Origin headers</li>
     <li>[bugfix][project] Fix missing buildType and productFlavor source set collection for flavored variants</li>
@@ -40,6 +44,9 @@
     <li>[bugfix][project] Fix Gradle 5 and 6 init script compilation failures during project info collection</li>
     <li>[bugfix][cli] Fix delayed or stale build progress updates in Standalone CLI during Gradle, rsync, and incremental compilation</li>
     <li>[bugfix][mcp] Fix missing run results in get-compile-status and incomplete CLI polling for clean-reinstall</li>
+    <li>[bugfix][ide] Fix edited files occasionally being missed by incremental compilation in newer Android Studio Rabbit (IntelliJ 2026.2+) when recent file saves have not yet flushed to disk</li>
+    <li>[bugfix][ide] Fix Jugg run configuration sync and build task matching failures when build variant or flavor names contain hyphens (-)</li>
+    <li>[bugfix][compile] Fix incremental compilation missing changes to res and assets directories nested inside source directories</li>
 </ol>
 <h2>3.6.11 (2026.12.04)</h2>
 <ol>

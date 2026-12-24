@@ -1,3 +1,15 @@
+- version: 4.0.9
+  date: 2026.12.24
+  isNeedReinstall: true
+  updates:
+    - "[feature][compile] Support prompting and backing up the active incremental compile cache when switching Git branches, skipping already-backed-up baselines and clearly showing branch and compile command differences in the dialog"
+    - "[feature][ide] Add a Cache Snapshots management dialog and manual backup entry in the Control Panel with quota usage previews, quick cleanup, and automatic eviction notifications"
+    - "[feature][project] Support Google repo --reference checkouts for inheriting Jugg run configurations and reusing incremental compile caches across worktrees"
+    - "[optimize][ide] Improve the Too Many Changes dialog with clearer file counts, module summary, top changed modules, and an explicit Cancel button"
+    - "[bugfix][ide] Fix edited files occasionally being missed by incremental compilation in newer Android Studio Rabbit (IntelliJ 2026.2+) when recent file saves have not yet flushed to disk"
+    - "[bugfix][ide] Fix Jugg run configuration sync and build task matching failures when build variant or flavor names contain hyphens (-)"
+    - "[bugfix][compile] Fix incremental compilation missing changes to res and assets directories nested inside source directories"
+
 - version: 4.0.8
   date: 2026.12.18
   isNeedReinstall: true

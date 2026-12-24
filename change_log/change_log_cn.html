@@ -1,5 +1,5 @@
 <h1>更新日志</h1>
-<h2>4.0.8 (2026.12.18)</h2>
+<h2>4.0.9 (2026.12.24)</h2>
 <ol>
     <li>[feature] 支持 Standalone Jugg CLI，不依赖 Android Studio 执行编译和部署</li>
     <li>[feature][settings] 支持迁移全局存储目录并自动同步历史数据</li>
@@ -15,6 +15,9 @@
     <li>[feature][project] 初始化新建 Git worktree 时自动继承已有 Jugg 运行配置（包含 Android Test、自定义命令、脚本与远端编译配置）</li>
     <li>[feature][cli] 支持通过 CLI 与 MCP 的 jugg run-config 命令创建、修改和切换项目及远端编译运行配置</li>
     <li>[feature][mcp] 设备类 MCP 与 CLI 命令返回结果中补充 targetDevices 目标设备详情</li>
+    <li>[feature][compile] 支持在切换 Git 分支时提示并备份当前增量编译缓存，自动跳过已备份基线，并在弹窗中清晰展示分支与编译命令差异</li>
+    <li>[feature][ide] 控制面板新增编译缓存快照管理弹窗与手动备份入口，支持查看配额占用、快捷清理与超额自动淘汰提醒</li>
+    <li>[feature][project] 支持 Google repo --reference 检出工程自动继承 Jugg 运行配置，并跨工作区复用增量编译缓存</li>
     <li>[optimize][deploy] 自动清理超过 30 天的历史 JVMTI agent 缓存文件</li>
     <li>[optimize][project] 提升 Standalone 模式下的文件变更监听灵敏度，减少变更检测延迟</li>
     <li>[optimize][cli] 从父级工作区目录运行 CLI 时，自动定位唯一的 Android 子工程</li>
@@ -23,6 +26,7 @@
     <li>[optimize][ide] 将 IDE 中的安装入口名称由「Install Jugg skills」统一更名为「Install Jugg CLI」</li>
     <li>[optimize][ide] 支持外部独立安装的 Standalone CLI 运行时按版本单调升级</li>
     <li>[optimize][cli] 按使用频率对 jugg --help 顶层子命令分组，提升命令查找体验</li>
+    <li>[optimize][ide] 优化变更文件过多提示弹窗，更直观展示变更文件数、模块概览与高频变更模块，并补充明确的取消按钮</li>
     <li>[bugfix][ide] 修复 Android Studio Quail 4 下 Run 工具窗口运行状态指示器重复显示的问题</li>
     <li>[bugfix][mcp] 修复本地 MCP 服务监听所有网卡且未校验来源的安全问题，改为仅监听本机回环地址并校验 Host 与 Origin</li>
     <li>[bugfix][project] 修复多变体工程（Flavor / BuildType）未正确收集对应变体源码目录的问题</li>
@@ -40,6 +44,9 @@
     <li>[bugfix][project] 修复 Gradle 5 和 6 收集工程信息时初始化脚本编译失败的问题</li>
     <li>[bugfix][cli] 修复 Standalone CLI 在执行 Gradle、rsync 与增量编译期间构建进度延迟或停滞不刷新的问题</li>
     <li>[bugfix][mcp] 修复 get-compile-status 缺失运行结果及 CLI clean-reinstall 轮询不完整的问题</li>
+    <li>[bugfix][ide] 修复较新版本 Android Studio Rabbit（IntelliJ 2026.2+）中偶发文件修改未及时落盘导致增量编译漏检变更的问题</li>
+    <li>[bugfix][ide] 修复构建变体或 Flavor 名称包含连字符（-）时，Jugg 运行配置同步与构建任务识别异常的问题</li>
+    <li>[bugfix][compile] 修复位于源码目录内部嵌套的 res 与 assets 目录变更未被增量编译检测到的问题</li>
 </ol>
 <h2>3.6.11 (2026.12.04)</h2>
 <ol>

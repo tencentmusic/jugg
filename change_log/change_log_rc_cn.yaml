@@ -1,3 +1,15 @@
+- version: 4.0.9
+  date: 2026.12.24
+  isNeedReinstall: true
+  updates:
+    - "[feature][compile] 支持在切换 Git 分支时提示并备份当前增量编译缓存，自动跳过已备份基线，并在弹窗中清晰展示分支与编译命令差异"
+    - "[feature][ide] 控制面板新增编译缓存快照管理弹窗与手动备份入口，支持查看配额占用、快捷清理与超额自动淘汰提醒"
+    - "[feature][project] 支持 Google repo --reference 检出工程自动继承 Jugg 运行配置，并跨工作区复用增量编译缓存"
+    - "[optimize][ide] 优化变更文件过多提示弹窗，更直观展示变更文件数、模块概览与高频变更模块，并补充明确的取消按钮"
+    - "[bugfix][ide] 修复较新版本 Android Studio Rabbit（IntelliJ 2026.2+）中偶发文件修改未及时落盘导致增量编译漏检变更的问题"
+    - "[bugfix][ide] 修复构建变体或 Flavor 名称包含连字符（-）时，Jugg 运行配置同步与构建任务识别异常的问题"
+    - "[bugfix][compile] 修复位于源码目录内部嵌套的 res 与 assets 目录变更未被增量编译检测到的问题"
+
 - version: 4.0.8
   date: 2026.12.18
   isNeedReinstall: true
