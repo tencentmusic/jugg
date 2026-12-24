@@ -258,6 +258,12 @@ class JuggManager @TestOnly constructor(
             val buildTarget = if (options.enableAndroidTest) BuildTarget.ANDROID_TEST else BuildTarget.APP
             return buildTarget to cmd
         }
+
+        override fun customBuildFileRules(): List<String> =
+            (fileChangesHandler as? FileChangesHandler)?.getCustomBuildFileRules().orEmpty()
+
+        override fun doNotIgnoreModulePaths(): List<String> =
+            (fileChangesHandler as? FileChangesHandler)?.getDoNotIgnoreModulePaths().orEmpty()
     }
     private val cacheSnapshotStore = CompileCacheSnapshotStore(
         host = cacheHostBridge,

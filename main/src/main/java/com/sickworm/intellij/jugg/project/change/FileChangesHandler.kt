@@ -29,23 +29,27 @@ class FileChangesHandler(
 {
 
     companion object {
-        private val defaultMatchRule = """
-            *.gradle
-            *.gradle.kts
-            *.jar
-            *.aar
-            *.aidl
-            local.properties
-            gradle.properties
-            libs.versions.toml
-        """.trimIndent().split("\n").toList()
+        internal val DEFAULT_BUILD_FILE_RULES: List<String> = listOf(
+            "*.gradle",
+            "*.gradle.kts",
+            "*.jar",
+            "*.aar",
+            "*.aidl",
+            "local.properties",
+            "gradle.properties",
+            "libs.versions.toml",
+        )
     }
 
     private var buildFileMatcher: IFileMatcher = FileMatcher().also {
-        it.init(projectDir, defaultMatchRule)
+        it.init(projectDir, DEFAULT_BUILD_FILE_RULES)
     }
 
+    private var customBuildFileRules = emptyList<String>()
     private var doNotIgnoreModulePaths = emptyList<String>()
+
+    fun getCustomBuildFileRules(): List<String> = customBuildFileRules
+    fun getDoNotIgnoreModulePaths(): List<String> = doNotIgnoreModulePaths
 
 
     @Volatile
@@ -73,9 +77,23 @@ class FileChangesHandler(
         updateScope(compileContext)
     }
 
+    internal fun initWithModules(
+        modules: Map<String, ModuleInfo>,
+        applicationModule: ModuleInfo? = null,
+    ) {
+        updateScope(modules, applicationModule)
+    }
+
     private fun updateScope(compileContext: ICompileContext) {
+        updateScope(compileContext.modules, compileContext.applicationModule)
+    }
+
+    private fun updateScope(
+        modules: Map<String, ModuleInfo>,
+        applicationModule: ModuleInfo?,
+    ) {
         logger.debug("init FileChangesHandler")
-        val allModules = compileContext.modules.values.toList()
+        val allModules = modules.values.toList()
         val buildDirs = allModules.flatMap { module ->
             // buildPathInfo roots may point to fetched classpath storage after a remote build.
             val localBuildDir = module.buildPathInfo.copy(
@@ -91,7 +109,7 @@ class FileChangesHandler(
 
         var ignoreModules = emptyList<ModuleInfo>()
         if (JuggSettings.isIgnoreWontCompileModules) {
-            val notCompiledModuleNames = findNotCompiledWithApplicationModules(compileContext)
+            val notCompiledModuleNames = findNotCompiledWithApplicationModules(modules, applicationModule)
             ignoreModules = allModules.filter { module ->
                 if (doNotIgnoreModulePaths.contains(module.moduleStdPath)) {
                     return@filter false
@@ -121,9 +139,11 @@ class FileChangesHandler(
             |""".trimMargin())
     }
 
-    private fun findNotCompiledWithApplicationModules(compileContext: ICompileContext): Set<String> {
-        val notCompiledModuleNames = compileContext.modules.keys.toMutableSet()
-        val applicationModule = compileContext.applicationModule
+    private fun findNotCompiledWithApplicationModules(
+        modules: Map<String, ModuleInfo>,
+        applicationModule: ModuleInfo?,
+    ): Set<String> {
+        val notCompiledModuleNames = modules.keys.toMutableSet()
         if (applicationModule == null) {
             logger.debug("findNotCompiledWithApplicationModules applicationModule is null, exit finding")
             return emptySet()
@@ -141,7 +161,7 @@ class FileChangesHandler(
                         // already checked, continue
                         return@forEach
                     }
-                    val dependModuleInfo = compileContext.modules[moduleDependency.moduleName]
+                    val dependModuleInfo = modules[moduleDependency.moduleName]
                     if (dependModuleInfo != null) {
                         nextParentModules.add(dependModuleInfo)
                     }
@@ -177,7 +197,8 @@ class FileChangesHandler(
 
     override fun updateBuildFileRules(rules: List<String>, doNotIgnoreModulePaths: List<String>) {
         logger.debug("updateBuildFileRules: $rules, doNotIgnoreModulePaths: $doNotIgnoreModulePaths")
-        val newRules = defaultMatchRule + rules
+        this.customBuildFileRules = rules.toList()
+        val newRules = DEFAULT_BUILD_FILE_RULES + rules
         buildFileMatcher.init(projectDir, newRules)
         this.doNotIgnoreModulePaths = doNotIgnoreModulePaths
 

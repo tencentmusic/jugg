@@ -1429,6 +1429,9 @@ class CompileCacheSnapshotStoreTest {
         val repo: File,
         val pathManager: JuggPathManager,
         val snapshotsDir: File,
+        val fileChangesHandler: FileChangesHandler,
+        val stateManager: IDeployStateManager,
+        val deployFileManager: DeployFileManager,
         val historyManager: DeployHistoryManager,
         val compileContextManager: CompileContextManager,
         val depChangeManager: IDependencyChangeManager,
@@ -1547,6 +1550,8 @@ class CompileCacheSnapshotStoreTest {
             override fun clearRuntimeStateAfterCacheRollback() {
                 deployFileManager.init(emptyList(), emptyList(), null)
             }
+            override fun customBuildFileRules(): List<String> = fileChangesHandler.getCustomBuildFileRules()
+            override fun doNotIgnoreModulePaths(): List<String> = fileChangesHandler.getDoNotIgnoreModulePaths()
         }
         val store = CompileCacheSnapshotStore(bridge, logger, snapshotsDir)
         val compilerHelper = JuggCompilerHelper(
@@ -1562,6 +1567,9 @@ class CompileCacheSnapshotStoreTest {
             repo = repo,
             pathManager = pathManager,
             snapshotsDir = snapshotsDir,
+            fileChangesHandler = fileChangesHandler,
+            stateManager = stateManager,
+            deployFileManager = deployFileManager,
             historyManager = historyManager,
             compileContextManager = compileContextManager,
             depChangeManager = depChangeManager,
@@ -2904,6 +2912,400 @@ class CompileCacheSnapshotStoreTest {
             assertFalse(recovered.isGradleCompile)
             assertTrue(progressTitles.any { it.startsWith("Restoring Jugg cache") })
             assertFalse(fixture.historyManager.isLastFullCompileFailed)
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+        }
+    }
+
+    @Test
+    fun `ordered candidate fallback skips incompatible top candidate and auto-recovers next compatible candidate`() {
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        try {
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_NEVER
+            val cmd = "./gradlew :app:assembleDebug"
+            val fixture = createBranchSwitchFixture("repo-ordered-fallback", cmd)
+            val repo = fixture.repo
+            val git = GitManager.createGitManagerAndTrySearchParent(repo) as GitManager
+
+            // C1 on release/order: contains RemovedLater.kt and build.gradle v1.
+            runGit(repo, "checkout", "-q", "-b", "release/order")
+            val removedLater = File(repo, "app/src/main/java/com/demo/RemovedLater.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass RemovedLater\n")
+            }
+            runGit(repo, "add", "app/src/main/java/com/demo/RemovedLater.kt")
+            runGit(repo, "commit", "-q", "-m", "C1 add RemovedLater.kt")
+            val commitC1 = git.getLastCommitHash()!!
+
+            // C2 on release/order: deletes RemovedLater.kt and updates build.gradle to v2.
+            assertTrue(removedLater.delete())
+            runGit(repo, "rm", "-q", "app/src/main/java/com/demo/RemovedLater.kt")
+            File(repo, "app/build.gradle").writeText("// build v2\n")
+            runGit(repo, "add", "app/build.gradle")
+            runGit(repo, "commit", "-q", "-m", "C2 delete RemovedLater and update build.gradle")
+            val commitC2 = git.getLastCommitHash()!!
+
+            // Save compatible snapshot S_compat FIRST at C2 (older savedAt, named slot).
+            fixture.setHostCompiling(false)
+            seedBaseline(repo, "apk-c2-compat", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            val saveCompat = fixture.store.saveSnapshot("compat-c2")
+            assertTrue("Expected S_compat save to succeed: $saveCompat", saveCompat.isSuccess)
+            val compatSnapId = saveCompat.data["snapshotId"] as String
+
+            // Move release/order back to C1 and save incompatible snapshot S_incompat SECOND (newer savedAt -> ranks #1!).
+            Thread.sleep(25)
+            runGit(repo, "reset", "-q", "--hard", commitC1)
+            seedBaseline(repo, "apk-c1-incompat", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            val saveIncompat = fixture.store.saveSnapshot(null)
+            assertTrue("Expected S_incompat save to succeed: $saveIncompat", saveIncompat.isSuccess)
+            val incompatSnapId = saveIncompat.data["snapshotId"] as String
+            fixture.setHostCompiling(true)
+
+            // Advance release/order to C3 based on C2 (adding SmallEdit.kt; RemovedLater.kt absent, build.gradle v2).
+            runGit(repo, "reset", "-q", "--hard", commitC2)
+            File(repo, "app/src/main/java/com/demo/SmallEdit.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass SmallEdit\n")
+            }
+            runGit(repo, "add", "app/src/main/java/com/demo/SmallEdit.kt")
+            runGit(repo, "commit", "-q", "-m", "C3 add SmallEdit.kt")
+
+            // Simulate a failed Gradle build so branch-level recovery evaluates all same-branch candidates.
+            File(fixture.pathManager.compileContextDbDir, "last_full_compile_failed_flag").writeText("failed")
+            fixture.historyManager.invalidateCache()
+
+            // Verify candidate ranking puts S_incompat before S_compat.
+            val ranked = fixture.store.findAutoRecoveryCandidates(BuildTarget.APP, cmd, filterByActiveBaseline = true)
+            assertEquals(listOf(incompatSnapId, compatSnapId), ranked.map { it.id })
+
+            val progressTitles = mutableListOf<String>()
+            val handler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override val isRpcMode: Boolean get() = false
+                override fun <T> runWithCacheProgress(
+                    title: String,
+                    action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T,
+                ): T {
+                    progressTitles += title
+                    return action(com.sickworm.intellij.jugg.compiler.CacheProgressReporter.NOOP)
+                }
+            }
+
+            // Auto-recovery must silently reject S_incompat, fall through to S_compat, show restore UI ONCE, and succeed!
+            val result = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
+            assertTrue("Expected fallback to S_compat to succeed incrementally: $result", result.isSuccess)
+            assertFalse("Must not fall back to Gradle when secondary candidate is compatible", result.isGradleCompile)
+            assertEquals(
+                "Restore progress UI must show exactly once for the compatible candidate",
+                1,
+                progressTitles.size,
+            )
+            assertEquals(
+                "Restored baseline must come from S_compat (C2)",
+                commitC2,
+                DeployHistoryData.load(
+                    File(fixture.pathManager.deployHistoryDbDir, "deploy_history.json"),
+                    isUseCache = false,
+                )?.fullCompileGitCommitHash,
+            )
+            // Lease on rejected candidate S_incompat must have been released immediately so dropSnapshot succeeds.
+            val dropRejected = fixture.store.dropSnapshot(incompatSnapId)
+            assertTrue("Lease on rejected top candidate must be released immediately: $dropRejected", dropRejected.isSuccess)
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+        }
+    }
+
+    @Test
+    fun `planImport rejects TooManyChanges and custom buildFileRules silently before restore UI while ignoring reverted edits`() {
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        val oldMaxPoints = JuggSettings.maxCompileSourceFilePoints
+        try {
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_NEVER
+            JuggSettings.maxCompileSourceFilePoints = 5
+            val cmd = "./gradlew :app:assembleDebug"
+            val fixture = createBranchSwitchFixture("repo-preflight-tmc", cmd)
+            val repo = fixture.repo
+            val git = GitManager.createGitManagerAndTrySearchParent(repo) as GitManager
+
+            runGit(repo, "checkout", "-q", "-b", "feature/tmc")
+            val fileA = File(repo, "app/src/main/java/com/demo/FileA.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass FileA { fun v() = 1 }\n")
+            }
+            val fileB = File(repo, "app/src/main/java/com/demo/FileB.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass FileB { fun v() = 1 }\n")
+            }
+            val fileC = File(repo, "app/src/main/java/com/demo/FileC.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass FileC { fun v() = 1 }\n")
+            }
+            val customBuildFile = File(repo, "app/deps.custombuild").apply {
+                writeText("v1\n")
+            }
+            runGit(repo, "add", "app/src/main/java/com/demo/FileA.kt", "app/src/main/java/com/demo/FileB.kt", "app/src/main/java/com/demo/FileC.kt", "app/deps.custombuild")
+            runGit(repo, "commit", "-q", "-m", "C1 baseline with FileA/B/C and custom build file")
+            val commitC1 = git.getLastCommitHash()!!
+
+            fixture.setHostCompiling(false)
+            seedBaseline(repo, "apk-tmc-c1", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            val saveC1 = fixture.store.saveSnapshot(null)
+            assertTrue("Expected S1 save to succeed: $saveC1", saveC1.isSuccess)
+            fixture.setHostCompiling(true)
+
+            class GradleFallbackStopped : RuntimeException()
+            val progressTitles = mutableListOf<String>()
+            fun makeHandler(): CompileUiHandler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override val isRpcMode: Boolean get() = false
+                override fun <T> runWithCacheProgress(
+                    title: String,
+                    action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T,
+                ): T {
+                    progressTitles += title
+                    return action(com.sickworm.intellij.jugg.compiler.CacheProgressReporter.NOOP)
+                }
+                override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                    if (isGradleCompile) throw GradleFallbackStopped()
+                }
+            }
+
+            // 1. Modify 2 Kotlin files (6 points > 5), NO deleted files, NO build-file changes, failed Gradle flag set.
+            //    TooManyChanges pre-check in planImport must reject S1 silently BEFORE showing restore progress UI!
+            fileA.writeText("package com.demo\nclass FileA { fun v() = 2 }\n")
+            fileB.writeText("package com.demo\nclass FileB { fun v() = 2 }\n")
+            runGit(repo, "add", "app/src/main/java/com/demo/FileA.kt", "app/src/main/java/com/demo/FileB.kt")
+            runGit(repo, "commit", "-q", "-m", "C2 modify 2 kotlin files exceeding TooManyChanges")
+
+            val failedFlag = File(fixture.pathManager.compileContextDbDir, "last_full_compile_failed_flag")
+            failedFlag.writeText("failed")
+            fixture.historyManager.invalidateCache()
+
+            var enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue("Expected direct Gradle fallback when candidate fails TooManyChanges", enteredGradle)
+            assertTrue(
+                "TooManyChanges rejection must happen silently before Restoring Jugg cache UI, got: $progressTitles",
+                progressTitles.isEmpty(),
+            )
+
+            // 2. Counter-case: at C1, modify 3 files in working tree then revert 2 of them back to C1 content
+            //    so only 1 file (3 points <= 5) really changed. filterChangedFiles must ignore reverted edits!
+            runGit(repo, "reset", "-q", "--hard", commitC1)
+            fileA.writeText("package com.demo\nclass FileA { fun v() = 99 }\n")
+            fileB.writeText("package com.demo\nclass FileB { fun v() = 99 }\n")
+            fileA.writeText("package com.demo\nclass FileA { fun v() = 1 }\n")
+            fileB.writeText("package com.demo\nclass FileB { fun v() = 1 }\n")
+            fileC.writeText("package com.demo\nclass FileC { fun v() = 2 }\n")
+            failedFlag.writeText("failed")
+            fixture.historyManager.invalidateCache()
+
+            progressTitles.clear()
+            val recovered = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            assertTrue("Reverted working-tree files must not trigger false TooManyChanges rejection: $recovered", recovered.isSuccess)
+            assertFalse(recovered.isGradleCompile)
+            assertEquals(1, progressTitles.size)
+
+            // 3. Shared FileChangesHandler custom buildFileRules: changing *.custombuild must reject S1 silently!
+            runGit(repo, "reset", "-q", "--hard", commitC1)
+            fixture.fileChangesHandler.updateBuildFileRules(listOf("*.custombuild"), emptyList())
+            customBuildFile.writeText("v2\n")
+            runGit(repo, "add", "app/deps.custombuild")
+            runGit(repo, "commit", "-q", "-m", "Modify custom build file")
+            failedFlag.writeText("failed")
+            fixture.historyManager.invalidateCache()
+
+            progressTitles.clear()
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue("Custom buildFileRule divergence must fall back to Gradle directly", enteredGradle)
+            assertTrue(
+                "Custom buildFileRule rejection must happen silently before restore UI, got: $progressTitles",
+                progressTitles.isEmpty(),
+            )
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+            JuggSettings.maxCompileSourceFilePoints = oldMaxPoints
+        }
+    }
+
+    @Test
+    fun `intact same-branch baseline disables branch-fuzzy matching regardless of sibling savedAt while preserving exact HEAD and broken-baseline recovery`() {
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        try {
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_NEVER
+            val cmd = "./gradlew :app:assembleDebug"
+            val fixture = createBranchSwitchFixture("repo-same-branch-rule", cmd)
+            val repo = fixture.repo
+            val git = GitManager.createGitManagerAndTrySearchParent(repo) as GitManager
+
+            runGit(repo, "checkout", "-q", "-b", "release/strict")
+            seedBaseline(repo, "apk-c1", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            val commitC1 = git.getLastCommitHash()!!
+
+            // Advance branch to C2 (source edit) and C3 (build.gradle edit) to simulate `git pull`.
+            File(repo, "app/src/main/java/com/demo/Pulled.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass Pulled\n")
+            }
+            runGit(repo, "add", "app/src/main/java/com/demo/Pulled.kt")
+            runGit(repo, "commit", "-q", "-m", "C2 source commit")
+            val commitC2 = git.getLastCommitHash()!!
+
+            File(repo, "app/build.gradle").writeText("// C3 build.gradle change\n")
+            runGit(repo, "add", "app/build.gradle")
+            runGit(repo, "commit", "-q", "-m", "C3 build.gradle commit")
+            val commitC3 = git.getLastCommitHash()!!
+            assertNotEquals(commitC1, commitC2)
+            assertNotEquals(commitC2, commitC3)
+
+            // A sibling worktree builds C2 LATER (strictly newer savedAt & createdAt than active C1)
+            // and attributes its snapshot to branch `release/strict` at headCommit = C2 (!= C3).
+            Thread.sleep(25)
+            val siblingWtC2 = File(tempFolder.root, "repo-same-branch-sibling-c2")
+            runGit(repo, "worktree", "add", "--detach", siblingWtC2.absolutePath, commitC2)
+            seedBaseline(siblingWtC2, "apk-sibling-c2", compileCommand = cmd)
+            val siblingStoreC2 = CompileCacheSnapshotStore(
+                TestHostBridge(siblingWtC2, compileTarget = BuildTarget.APP to cmd),
+                logger,
+                fixture.snapshotsDir,
+            )
+            val saveSiblingC2 = siblingStoreC2.saveSnapshotForSwitch(
+                overrideSnapshotBranch = "release/strict",
+                overrideSnapshotHeadCommit = commitC2,
+            )
+            assertTrue("Expected sibling C2 snapshot save to succeed: $saveSiblingC2", saveSiblingC2.isSuccess)
+            val siblingC2Id = saveSiblingC2.data["snapshotId"] as String
+
+            // 1. Active baseline is intact on `release/strict` + same target + same command:
+            //    branch-level fuzzy matching MUST be disabled even though sibling C2 has a newer savedAt!
+            val eligibleDuringPull = fixture.store.findAutoRecoveryCandidates(
+                BuildTarget.APP,
+                cmd,
+                filterByActiveBaseline = true,
+            )
+            assertTrue(
+                "Intact same-branch baseline must disable branch-fuzzy matching regardless of sibling savedAt, got: ${eligibleDuringPull.map { it.id }}",
+                eligibleDuringPull.isEmpty(),
+            )
+
+            // 2. When a sibling worktree builds exact current HEAD=C3, Rule 1 (exact HEAD match) MUST accept it!
+            val siblingWtC3 = File(tempFolder.root, "repo-same-branch-sibling-c3")
+            runGit(repo, "worktree", "add", "--detach", siblingWtC3.absolutePath, commitC3)
+            seedBaseline(siblingWtC3, "apk-sibling-c3", compileCommand = cmd)
+            val siblingStoreC3 = CompileCacheSnapshotStore(
+                TestHostBridge(siblingWtC3, compileTarget = BuildTarget.APP to cmd),
+                logger,
+                fixture.snapshotsDir,
+            )
+            val saveSiblingC3 = siblingStoreC3.saveSnapshot(null)
+            assertTrue("Expected sibling C3 snapshot save to succeed: $saveSiblingC3", saveSiblingC3.isSuccess)
+            val siblingC3Id = saveSiblingC3.data["snapshotId"] as String
+
+            val eligibleWithHead = fixture.store.findAutoRecoveryCandidates(
+                BuildTarget.APP,
+                cmd,
+                filterByActiveBaseline = true,
+            )
+            assertEquals(
+                "Only exact currentHead match should be eligible while active baseline is intact on same branch",
+                listOf(siblingC3Id),
+                eligibleWithHead.map { it.id },
+            )
+
+            // 3. When active baseline is broken (complete_flag deleted), branch-level fuzzy match IS re-enabled
+            //    so both exact HEAD (C3) and same-branch (C2) candidates become eligible in priority order!
+            File(fixture.pathManager.compileContextDbDir, "complete_flag").delete()
+            val eligibleWhenBroken = fixture.store.findAutoRecoveryCandidates(
+                BuildTarget.APP,
+                cmd,
+                filterByActiveBaseline = true,
+            )
+            assertEquals(listOf(siblingC3Id, siblingC2Id), eligibleWhenBroken.map { it.id })
+
+            // 4. Cross-branch switch (active baseline intact on `main`, checkout switched to `release/strict`):
+            //    branch-level fuzzy match IS re-enabled even without an exact HEAD match!
+            assertTrue(fixture.store.dropSnapshot(siblingC3Id).isSuccess)
+            runGit(repo, "checkout", "-q", "main")
+            seedBaseline(repo, "apk-main-intact", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            runGit(repo, "checkout", "-q", "release/strict")
+            val eligibleOnBranchSwitch = fixture.store.findAutoRecoveryCandidates(
+                BuildTarget.APP,
+                cmd,
+                filterByActiveBaseline = true,
+            )
+            assertEquals(
+                "Branch switch must enable same-branch fuzzy matching",
+                listOf(siblingC2Id),
+                eligibleOnBranchSwitch.map { it.id },
+            )
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+        }
+    }
+
+    @Test
+    fun `preprocess clears stale isBuildFileChanged after build file is reverted`() {
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        try {
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_NEVER
+            val cmd = "./gradlew :app:assembleDebug"
+            val fixture = createBranchSwitchFixture("repo-stale-build-flag", cmd)
+
+            // Run 1: modify app/build.gradle and decline build-change incremental compile so isBuildFileChanged = true.
+            val buildGradle = File(fixture.repo, "app/build.gradle")
+            val originalContent = buildGradle.readText()
+            buildGradle.writeText("$originalContent\n// modified\n")
+            val buildChangedFile = fixture.fileChangesHandler.filter(listOf(buildGradle))
+            fixture.deployFileManager.addChangedFile(buildChangedFile)
+
+            class CompileDispatched(val isGradle: Boolean) : RuntimeException()
+            var dispatchedGradle: Boolean? = null
+            val options = createTestCompileOptions(fixture.repo, fixture.pathManager, cmd)
+            val uiHandler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override val isRpcMode: Boolean = true
+                override fun confirmBuildChanges(changedBuildFiles: List<Pair<File, File?>>) =
+                    com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.FALLBACK
+                override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                    dispatchedGradle = isGradleCompile
+                    throw CompileDispatched(isGradleCompile)
+                }
+            }
+            try {
+                fixture.compilerHelper.compile(options, uiHandler)
+            } catch (_: CompileDispatched) {
+                // Stop after preprocess decides Gradle vs incremental compile.
+            }
+            assertEquals("Expected Gradle fallback when app/build.gradle is changed", true, dispatchedGradle)
+            assertTrue("Expected isBuildFileChanged to be set by Run 1", fixture.stateManager.isBuildFileChanged)
+
+            // Revert app/build.gradle and edit a normal Kotlin file before Run 2.
+            buildGradle.writeText(originalContent)
+            fixture.deployFileManager.removeChangedFile(listOf(buildGradle))
+            val mainKt = File(fixture.repo, "app/src/main/java/com/demo/Main.kt")
+            mainKt.writeText("package com.demo\nclass Main { fun edited() = 1 }\n")
+            fixture.deployFileManager.addChangedFile(fixture.fileChangesHandler.filter(listOf(mainKt)))
+
+            dispatchedGradle = null
+            try {
+                fixture.compilerHelper.compile(options, uiHandler)
+            } catch (_: CompileDispatched) {
+                // Stop after preprocess decides Gradle vs incremental compile.
+            }
+            assertEquals("Run 2 must dispatch incremental compile after build.gradle revert", false, dispatchedGradle)
+            assertFalse("Stale isBuildFileChanged flag must be cleared", fixture.stateManager.isBuildFileChanged)
         } finally {
             JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
         }

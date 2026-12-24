@@ -9,7 +9,9 @@ import com.sickworm.intellij.jugg.apk.ApkFileUnit
 import com.sickworm.intellij.jugg.apk.ApkInfo
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.CacheProgressReporter
+import com.sickworm.intellij.jugg.compiler.CompileFile
 import com.sickworm.intellij.jugg.compiler.CompileOutput
+import com.sickworm.intellij.jugg.compiler.TooManyChanges
 import com.sickworm.intellij.jugg.compiler.isMac
 import com.sickworm.intellij.jugg.deploy.CompileContextDb
 import com.sickworm.intellij.jugg.deploy.CompileContextInfo
@@ -19,6 +21,7 @@ import com.sickworm.intellij.jugg.deploy.DeployHistoryDb
 import com.sickworm.intellij.jugg.deploy.FullBuildInfo
 import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
 import com.sickworm.intellij.jugg.git.GitManager
+import com.sickworm.intellij.jugg.gradle.compile.crc32
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.project.change.FileChangesHandler
 import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
@@ -29,7 +32,6 @@ import com.sickworm.intellij.jugg.project.info.ProjectInfoRelocator
 import com.sickworm.intellij.jugg.project.info.ProjectInfoRelocator.isSameOrChild
 import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
 import com.sickworm.intellij.jugg.project.info.hasMissingDependencies
-import com.sickworm.intellij.jugg.project.info.resolveIncludedBuildSnapshotFiles
 import com.sickworm.intellij.jugg.runtime.PluginInfoReader
 import java.io.File
 import java.io.FileInputStream
@@ -83,6 +85,8 @@ interface ICompileCacheHostBridge {
     fun clearRuntimeStateAfterCacheRollback()
     fun findLiveSourceHost(canonicalSourceProjectDir: File): ILiveCacheSourceHost? = null
     fun currentCompileTarget(): Pair<BuildTarget, String>? = null
+    fun customBuildFileRules(): List<String> = emptyList()
+    fun doNotIgnoreModulePaths(): List<String> = emptyList()
 }
 
 /** Read-only handle to another initialized project inside the same JVM. */
@@ -112,6 +116,8 @@ class CompileCacheCopier(
     private val logger: Logger,
 ) {
 
+    private val baselineInspector = ActiveBaselineInspector(logger)
+
     companion object {
         const val BUNDLE_FORMAT_VERSION = 2
         private const val LEGACY_BUNDLE_FORMAT_VERSION = 1
@@ -124,24 +130,6 @@ class CompileCacheCopier(
         private const val LIVE_SOURCE_LOCK_RETRY_MS = 500L
         private const val LOGICAL_PROJECT_ROOT = "/__jugg_logical_project_root__"
         private const val LOGICAL_JUGG_ROOT = "/__jugg_logical_project_root__/build/jugg"
-
-        private val PRIVATE_KEY = Regex(
-            """(?i)password|passwd|secret|token|cookie|api[-_.]?key|private[-_.]?key|access[-_.]?key|auth|credential"""
-        )
-        private val URL_WITH_USER_INFO = Regex("""://[^/\s]+@""")
-        private val PROPERTY_OPTIONS = setOf("-P", "-D", "--project-prop", "--system-prop")
-
-        private fun hasSensitiveArguments(command: String): Boolean {
-            if (URL_WITH_USER_INFO.containsMatchIn(command)) return true
-            var propertyFollows = false
-            for (arg in command.replace("'", "").replace("\"", "").split(Regex("""\s+"""))) {
-                val property = arg.removePrefix("--project-prop=").removePrefix("--system-prop=")
-                if ((propertyFollows || arg.startsWith('-') || '=' in arg) &&
-                    PRIVATE_KEY.containsMatchIn(property.substringBefore('='))) return true
-                propertyFollows = arg in PROPERTY_OPTIONS
-            }
-            return false
-        }
 
         private fun isSafeRelative(path: String): Boolean {
             val normalized = path.replace('\\', '/')
@@ -534,116 +522,62 @@ class CompileCacheCopier(
         nextBuildTarget: BuildTarget,
         nextCompileCommand: String,
     ): SwitchBaselineInspectionOutcome {
-        val sourcePathManager = host.pathManager
-        val sourceProjectDir = runCatching { sourcePathManager.projectDir.canonicalFile }
-            .getOrElse { sourcePathManager.projectDir.absoluteFile.normalize() }
-        val sourceCompileContextDb = CompileContextDb(
-            juggRootDir = sourcePathManager.juggRootDir,
-            dbDir = sourcePathManager.compileContextDbDir,
-            logger = logger,
-        )
-        if (File(sourcePathManager.juggRootDir, ".dirty").exists()) {
-            return SwitchBaselineInspectionOutcome.NotExportable
-        }
-        if (sourceCompileContextDb.isLastFullCompileFailed || !sourceCompileContextDb.hasBeenFullCompiled) {
-            return SwitchBaselineInspectionOutcome.NotExportable
-        }
-        val fullBuildInfo = sourceCompileContextDb.getFullBuildInfoFromDb()
-            ?: return SwitchBaselineInspectionOutcome.NotExportable
-        val compileCommand = fullBuildInfo.compileCommand?.takeIf { it.isNotBlank() }
-            ?: return SwitchBaselineInspectionOutcome.NotExportable
-        val sourceHistoryDb = DeployHistoryDb(
-            projectDir = sourceProjectDir,
-            dbDir = sourcePathManager.deployHistoryDbDir,
-            fileChangesHandler = FileChangesHandler(sourceProjectDir, sourcePathManager.juggRootDir, logger),
-            logger = logger,
-        )
-        val deployHistoryData = sourceHistoryDb.readDeployHistoryDataReadOnly()
-            ?: return SwitchBaselineInspectionOutcome.NotExportable
-        if (!deployHistoryData.hasValidGitHistory || deployHistoryData.fullCompileGitCommitHash.isNullOrBlank()) {
-            return SwitchBaselineInspectionOutcome.NotExportable
-        }
-        val gitManager = GitManager.createGitManagerAndTrySearchParent(sourceProjectDir) as? GitManager
-            ?: return SwitchBaselineInspectionOutcome.NotExportable
-        if (!gitManager.hasInitGit) return SwitchBaselineInspectionOutcome.NotExportable
-        val currentHead = gitManager.getLastCommitHash()
-            ?: return SwitchBaselineInspectionOutcome.NotExportable
-        val currentBranch = gitManager.getCurrentBranchName()
+        val lightweight = baselineInspector.inspect(
+            pathManager = host.pathManager,
+            loadProjectModels = false,
+            requireNonBlankCompileCommand = true,
+            rejectSensitiveArguments = false,
+        ) as? ActiveBaselineState.Intact ?: return SwitchBaselineInspectionOutcome.NotExportable
 
-        val baselineBranch = deployHistoryData.gitBranch?.takeIf { it.isNotBlank() }
-        val isBuildTargetChanged = fullBuildInfo.buildTarget != nextBuildTarget
-        val isCompileCommandChanged = !isBuildTargetChanged && compileCommand != nextCompileCommand
-        val isBranchChanged = baselineBranch != null && baselineBranch != currentBranch
+        val isBuildTargetChanged = lightweight.buildTarget != nextBuildTarget
+        val isCompileCommandChanged = !isBuildTargetChanged && lightweight.compileCommand != nextCompileCommand
+        val isBranchChanged = lightweight.activeBranch != null && lightweight.activeBranch != lightweight.currentBranch
         if (!isCompileCommandChanged && !isBranchChanged) {
             return SwitchBaselineInspectionOutcome.NoSwitch
         }
+        if (ActiveBaselineInspector.hasSensitiveArguments(lightweight.compileCommand)) {
+            return SwitchBaselineInspectionOutcome.NotExportable
+        }
 
-        if (hasSensitiveArguments(compileCommand)) return SwitchBaselineInspectionOutcome.NotExportable
-        val compileContextInfo = sourceCompileContextDb.readCompileContextReadOnly()
+        val state = baselineInspector.loadProjectModels(lightweight) as? ActiveBaselineState.Intact
             ?: return SwitchBaselineInspectionOutcome.NotExportable
-        if (!hasAnyModuleBuildOutput(compileContextInfo)) {
-            return SwitchBaselineInspectionOutcome.NotExportable
-        }
-        val currentSettingsRevisions = readCurrentSettingsRevisions()
-        if (!isSettingsRevisionCompatible(readAppliedSettingsRevisions(sourcePathManager), currentSettingsRevisions)) {
-            return SwitchBaselineInspectionOutcome.NotExportable
-        }
-        val primaryProjectInfo = ProjectInfoSerializer(sourcePathManager.gradleProjectInfoFile, logger)
-            .loadPreservingFile(isSkipVersionCheck = false)
-            ?: return SwitchBaselineInspectionOutcome.NotExportable
-        if (primaryProjectInfo.modules.isEmpty()) return SwitchBaselineInspectionOutcome.NotExportable
-        val includedFiles = resolveIncludedBuildSnapshotFiles(sourcePathManager.gradleIncludeBuildsFile)
-        val allSourceModules = linkedMapOf<String, ModuleInfo>().apply { putAll(primaryProjectInfo.modules) }
-        for (snapshotFile in includedFiles) {
-            val info = ProjectInfoSerializer(snapshotFile, logger).loadPreservingFile(isSkipVersionCheck = false)
-                ?: return SwitchBaselineInspectionOutcome.NotExportable
-            info.modules.forEach { (k, v) -> allSourceModules.putIfAbsent(k, v) }
-        }
+
         val liveState = LiveCacheSourceState(
-            pathManager = sourcePathManager,
+            pathManager = host.pathManager,
             ownsPendingCompileLog = host.deployHistoryManager.ownsPendingCompileLog,
             compiledSinceLastDeployPaths = host.deployFileManager.getCompiledSinceLastDeployPaths(),
             forcedRecompileRelativePaths = host.deployHistoryManager.getForcedRecompilePaths(),
             hasPendingStagingOutputs = host.deployFileManager.getStagingFiles().isNotEmpty(),
         )
-        val forcedPaths = resolveSourceForcedRecompilePaths(sourceProjectDir, sourceHistoryDb, liveState)
+        val forcedPaths = resolveSourceForcedRecompilePaths(state.canonicalProjectDir, state.deployHistoryDb, liveState)
         if (!forcedPaths.isSuccess) return SwitchBaselineInspectionOutcome.NotExportable
 
-        val appModule = selectPrimaryModule(allSourceModules, fullBuildInfo.buildTarget)
-        val baselineStateKey = computeBaselineStateKey(
-            compileCommand = fullBuildInfo.compileCommand,
-            buildTarget = fullBuildInfo.buildTarget.name,
-            fullBuildCreatedAt = fullBuildInfo.createdAt,
-            fullCompileGitCommitHash = deployHistoryData.fullCompileGitCommitHash,
-            buildFileChecksums = computeBuildFilesChecksums(File(sourcePathManager.deployHistoryDbDir, "build_files")),
-            settingsRevisions = currentSettingsRevisions,
-        )
         val quickStateKey = computeQuickStateKey(
-            baselineStateKey = baselineStateKey,
-            deployHistoryData = deployHistoryData,
+            baselineStateKey = state.baselineStateKey,
+            deployHistoryData = state.deployHistoryData,
             forcedRecompilePaths = forcedPaths.relativePaths,
         )
         // For cross-branch backup, attribute the snapshot to the baseline's original branch and full-build commit
         // rather than the newly checked-out branch/HEAD so recovery matches the original branch and never false-matches the new branch.
         val snapshotBranchName = if (isBranchChanged) {
-            baselineBranch!!
+            state.activeBranch!!
         } else {
-            currentBranch ?: "detached/$currentHead"
+            state.currentBranch ?: "detached/${state.currentHead}"
         }
-        val snapshotHeadCommitOverride = if (isBranchChanged) deployHistoryData.fullCompileGitCommitHash else null
+        val snapshotHeadCommitOverride = if (isBranchChanged) state.activeFullCommit else null
 
         return SwitchBaselineInspectionOutcome.Ready(
             ActiveBaselineSwitchInspection(
-                compileCommand = compileCommand,
-                buildTarget = fullBuildInfo.buildTarget.name,
-                appModuleName = appModule?.name.orEmpty(),
-                buildVariant = appModule?.buildVariant.orEmpty(),
+                compileCommand = state.compileCommand,
+                buildTarget = state.buildTarget.name,
+                appModuleName = state.primaryModule?.name.orEmpty(),
+                buildVariant = state.primaryModule?.buildVariant.orEmpty(),
                 branchName = snapshotBranchName,
-                gitCommonDir = gitManager.commonGitDir.path,
+                gitCommonDir = state.gitCommonDir.path,
                 quickStateKey = quickStateKey,
-                baselineStateKey = baselineStateKey,
-                currentBranch = baselineBranch,
-                nextBranch = currentBranch,
+                baselineStateKey = state.baselineStateKey,
+                currentBranch = state.activeBranch,
+                nextBranch = state.currentBranch,
                 isBranchChanged = isBranchChanged,
                 isCompileCommandChanged = isCompileCommandChanged,
                 snapshotHeadCommitOverride = snapshotHeadCommitOverride,
@@ -661,124 +595,78 @@ class CompileCacheCopier(
         if (host.isCompiling()) {
             return ManualSaveBaselineInspectionOutcome.NotExportable("Project is currently compiling.")
         }
-        val sourcePathManager = host.pathManager
-        val sourceProjectDir = runCatching { sourcePathManager.projectDir.canonicalFile }
-            .getOrElse { sourcePathManager.projectDir.absoluteFile.normalize() }
-        val sourceCompileContextDb = CompileContextDb(
-            juggRootDir = sourcePathManager.juggRootDir,
-            dbDir = sourcePathManager.compileContextDbDir,
-            logger = logger,
-        )
-        if (File(sourcePathManager.juggRootDir, ".dirty").exists()) {
-            return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "Current build cache is dirty; run a full Gradle build first.",
+        val state = when (
+            val inspected = baselineInspector.inspect(
+                pathManager = host.pathManager,
+                loadProjectModels = true,
+                requireNonBlankCompileCommand = true,
+                rejectSensitiveArguments = true,
             )
+        ) {
+            is ActiveBaselineState.Unusable -> {
+                return ManualSaveBaselineInspectionOutcome.NotExportable(toManualSaveReason(inspected))
+            }
+            is ActiveBaselineState.Intact -> inspected
         }
-        if (sourceCompileContextDb.isLastFullCompileFailed || !sourceCompileContextDb.hasBeenFullCompiled) {
-            return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "No valid full Gradle build baseline found.",
-            )
-        }
-        val fullBuildInfo = sourceCompileContextDb.getFullBuildInfoFromDb()
-            ?: return ManualSaveBaselineInspectionOutcome.NotExportable("No valid full Gradle build baseline found.")
-        val compileCommand = fullBuildInfo.compileCommand?.takeIf { it.isNotBlank() }
-            ?: return ManualSaveBaselineInspectionOutcome.NotExportable("No valid full Gradle build baseline found.")
-        val sourceHistoryDb = DeployHistoryDb(
-            projectDir = sourceProjectDir,
-            dbDir = sourcePathManager.deployHistoryDbDir,
-            fileChangesHandler = FileChangesHandler(sourceProjectDir, sourcePathManager.juggRootDir, logger),
-            logger = logger,
-        )
-        val deployHistoryData = sourceHistoryDb.readDeployHistoryDataReadOnly()
-            ?: return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "Deployment history is unavailable for the current baseline.",
-            )
-        if (!deployHistoryData.hasValidGitHistory || deployHistoryData.fullCompileGitCommitHash.isNullOrBlank()) {
-            return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "Current baseline does not have valid Git history.",
-            )
-        }
-        val gitManager = GitManager.createGitManagerAndTrySearchParent(sourceProjectDir) as? GitManager
-            ?: return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "Current project is not inside a valid Git repository.",
-            )
-        if (!gitManager.hasInitGit) {
-            return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "Current project is not inside a valid Git repository.",
-            )
-        }
-        val currentHead = gitManager.getLastCommitHash()
-            ?: return ManualSaveBaselineInspectionOutcome.NotExportable("Unable to resolve current Git HEAD.")
-        val currentBranch = gitManager.getCurrentBranchName()
 
-        if (hasSensitiveArguments(compileCommand)) {
-            return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "Compile command contains sensitive arguments that cannot be saved.",
-            )
-        }
-        val compileContextInfo = sourceCompileContextDb.readCompileContextReadOnly()
-            ?: return ManualSaveBaselineInspectionOutcome.NotExportable("Compile context is unavailable.")
-        if (!hasAnyModuleBuildOutput(compileContextInfo)) {
-            return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "Module build outputs are missing; run a full Gradle build first.",
-            )
-        }
-        val currentSettingsRevisions = readCurrentSettingsRevisions()
-        if (!isSettingsRevisionCompatible(readAppliedSettingsRevisions(sourcePathManager), currentSettingsRevisions)) {
-            return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "Settings changed since the last full build; run a full Gradle build first.",
-            )
-        }
-        val primaryProjectInfo = ProjectInfoSerializer(sourcePathManager.gradleProjectInfoFile, logger)
-            .loadPreservingFile(isSkipVersionCheck = false)
-            ?: return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "Project model is unavailable; sync or run a full Gradle build first.",
-            )
-        if (primaryProjectInfo.modules.isEmpty()) {
-            return ManualSaveBaselineInspectionOutcome.NotExportable(
-                "Project model has no modules; sync or run a full Gradle build first.",
-            )
-        }
-        val includedFiles = resolveIncludedBuildSnapshotFiles(sourcePathManager.gradleIncludeBuildsFile)
-        val allSourceModules = linkedMapOf<String, ModuleInfo>().apply { putAll(primaryProjectInfo.modules) }
-        for (snapshotFile in includedFiles) {
-            val info = ProjectInfoSerializer(snapshotFile, logger).loadPreservingFile(isSkipVersionCheck = false)
-                ?: return ManualSaveBaselineInspectionOutcome.NotExportable(
-                    "Included build model is unavailable; run a full Gradle build first.",
-                )
-            info.modules.forEach { (k, v) -> allSourceModules.putIfAbsent(k, v) }
-        }
         val liveState = LiveCacheSourceState(
-            pathManager = sourcePathManager,
+            pathManager = host.pathManager,
             ownsPendingCompileLog = host.deployHistoryManager.ownsPendingCompileLog,
             compiledSinceLastDeployPaths = host.deployFileManager.getCompiledSinceLastDeployPaths(),
             forcedRecompileRelativePaths = host.deployHistoryManager.getForcedRecompilePaths(),
             hasPendingStagingOutputs = host.deployFileManager.getStagingFiles().isNotEmpty(),
         )
-        val forcedPaths = resolveSourceForcedRecompilePaths(sourceProjectDir, sourceHistoryDb, liveState)
+        val forcedPaths = resolveSourceForcedRecompilePaths(state.canonicalProjectDir, state.deployHistoryDb, liveState)
         if (!forcedPaths.isSuccess) {
             return ManualSaveBaselineInspectionOutcome.NotExportable(
                 forcedPaths.errorMessage ?: "Pending incremental compilation inputs cannot be exported cleanly.",
             )
         }
 
-        val appModule = selectPrimaryModule(allSourceModules, fullBuildInfo.buildTarget)
         return ManualSaveBaselineInspectionOutcome.Ready(
             ActiveBaselineManualSaveInspection(
-                compileCommand = compileCommand,
-                buildTarget = fullBuildInfo.buildTarget.name,
-                appModuleName = appModule?.name.orEmpty(),
-                buildVariant = appModule?.buildVariant.orEmpty(),
-                branchName = currentBranch,
-                headCommit = currentHead,
-                gitCommonDir = gitManager.commonGitDir.path,
+                compileCommand = state.compileCommand,
+                buildTarget = state.buildTarget.name,
+                appModuleName = state.primaryModule?.name.orEmpty(),
+                buildVariant = state.primaryModule?.buildVariant.orEmpty(),
+                branchName = state.currentBranch,
+                headCommit = state.currentHead,
+                gitCommonDir = state.gitCommonDir.path,
             ),
         )
     }
 
-    private fun hasAnyModuleBuildOutput(compileContextInfo: CompileContextInfo): Boolean {
-        return compileContextInfo.moduleBuildPathInfos.values.any { info ->
-            info.allBuildPaths.any { it.isFile || (it.isDirectory && it.list()?.isNotEmpty() == true) }
+    private fun toManualSaveReason(unusable: ActiveBaselineState.Unusable): String {
+        return when (unusable.code) {
+            ActiveBaselineFailureCode.DIRTY_CI_BASELINE ->
+                "Current build cache is dirty; run a full Gradle build first."
+            ActiveBaselineFailureCode.LAST_FULL_COMPILE_FAILED,
+            ActiveBaselineFailureCode.NO_FULL_BUILD,
+            ActiveBaselineFailureCode.MISSING_FULL_BUILD_INFO,
+            ActiveBaselineFailureCode.MISSING_COMPILE_COMMAND,
+            -> "No valid full Gradle build baseline found."
+            ActiveBaselineFailureCode.SENSITIVE_COMPILE_COMMAND ->
+                "Compile command contains sensitive arguments that cannot be saved."
+            ActiveBaselineFailureCode.MISSING_COMPILE_CONTEXT -> "Compile context is unavailable."
+            ActiveBaselineFailureCode.MISSING_MODULE_OUTPUTS ->
+                "Module build outputs are missing; run a full Gradle build first."
+            ActiveBaselineFailureCode.MISSING_DEPLOY_HISTORY ->
+                "Deployment history is unavailable for the current baseline."
+            ActiveBaselineFailureCode.INVALID_GIT_HISTORY ->
+                "Current baseline does not have valid Git history."
+            ActiveBaselineFailureCode.SETTINGS_INCOMPATIBLE ->
+                "Settings changed since the last full build; run a full Gradle build first."
+            ActiveBaselineFailureCode.MISSING_PROJECT_MODEL ->
+                "Project model is unavailable; sync or run a full Gradle build first."
+            ActiveBaselineFailureCode.EMPTY_PROJECT_MODEL ->
+                "Project model has no modules; sync or run a full Gradle build first."
+            ActiveBaselineFailureCode.MISSING_INCLUDED_BUILD_MODEL ->
+                "Included build model is unavailable; run a full Gradle build first."
+            ActiveBaselineFailureCode.INVALID_GIT_REPO ->
+                "Current project is not inside a valid Git repository."
+            ActiveBaselineFailureCode.UNRESOLVABLE_HEAD ->
+                "Unable to resolve current Git HEAD."
+            ActiveBaselineFailureCode.TARGET_MISMATCH -> unusable.reason
         }
     }
 
@@ -835,14 +723,200 @@ class CompileCacheCopier(
     }
 
     /**
-     * Imports a validated bundle into [targetHost] with staging, atomic commit, host reload, and full rollback on failure.
-     *
-     * When [alreadyHoldsTargetLock] is true (used by pre-fallback auto-recovery), runs inside the caller's project write transaction.
-     * When [postReloadValidator] returns false, rolls back to the exact previous active cache and reloads it.
+     * Read-only, lightweight compatibility & relocation planning phase run before heavy bundle verification,
+     * disk staging, or modal progress UI. Parses and relocates project models and deploy history once so
+     * [executeImport] can reuse the resulting [PreparedImportPlan] directly.
      */
-    internal fun importBundleIntoTarget(
+    internal fun planImport(
         bundleDir: File,
         manifest: CacheBundleManifest,
+        targetHost: ICompileCacheHostBridge,
+        options: ImportPlanOptions = ImportPlanOptions(),
+    ): ImportPlanResult {
+        if (manifest.formatVersion != BUNDLE_FORMAT_VERSION && manifest.formatVersion != LEGACY_BUNDLE_FORMAT_VERSION) {
+            return ImportPlanResult.Incompatible(
+                "sourceInvalid",
+                "Unsupported cache bundle format version: ${manifest.formatVersion}",
+            )
+        }
+        if (manifest.apkMappings.isEmpty()) {
+            return ImportPlanResult.Incompatible("sourceInvalid", "Cache bundle contains no APK entries.")
+        }
+        if (manifest.moduleBuildSpecs.isEmpty()) {
+            return ImportPlanResult.Incompatible("sourceInvalid", "Cache bundle contains no module build paths.")
+        }
+        if (manifest.includedBuildSnapshotNames.any { it != File(it).name || !isSafeRelative(it) } ||
+            manifest.submoduleFullBuildCommits.keys.any { !isSafeRelative(it) } ||
+            manifest.forcedRecompilePaths.any { !isSafeRelative(it) } ||
+            manifest.moduleBuildSpecs.values.any {
+                (it.moduleRelativePath.isNotEmpty() && !isSafeRelative(it.moduleRelativePath)) ||
+                    (it.buildDirRelativePath.isNotEmpty() && !isSafeRelative(it.buildDirRelativePath))
+            }
+        ) {
+            return ImportPlanResult.Incompatible("sourceInvalid", "Unverified cache bundle paths.")
+        }
+        if (manifest.projectInfoModelVersion != CURRENT_PROJECT_INFO_MODEL_VERSION) {
+            return ImportPlanResult.Incompatible(
+                "incompatible",
+                "Cache model version (${manifest.projectInfoModelVersion}) does not match current Jugg model version ($CURRENT_PROJECT_INFO_MODEL_VERSION).",
+            )
+        }
+        val currentSettingsRevisions = readCurrentSettingsRevisions()
+        if (!isSettingsRevisionCompatible(manifest.settingsRevisions, currentSettingsRevisions)) {
+            return ImportPlanResult.Incompatible(
+                "incompatible",
+                "Cache baseline was created before a global Jugg setting change that invalidates incremental caches.",
+            )
+        }
+
+        val targetPathManager = targetHost.pathManager
+        val targetProjectDir = runCatching { targetPathManager.projectDir.canonicalFile }
+            .getOrElse { targetPathManager.projectDir.absoluteFile.normalize() }
+        val targetGitManager = GitManager.createGitManagerAndTrySearchParent(targetProjectDir) as? GitManager
+        if (targetGitManager == null || !targetGitManager.hasInitGit) {
+            return ImportPlanResult.Incompatible("incompatible", "Target project is not inside a valid Git repository.")
+        }
+        val targetBranch = targetGitManager.getCurrentBranchName()
+        val targetHead = targetGitManager.getLastCommitHash()
+            ?: return ImportPlanResult.Incompatible("incompatible", "Target Git repository has no resolvable HEAD commit.")
+        if (!targetGitManager.isCommitResolvable(manifest.fullBuildCommit)) {
+            return ImportPlanResult.Incompatible(
+                "incompatible",
+                "Cache base commit ${manifest.fullBuildCommit.take(8)} is not resolvable in target Git repository.",
+            )
+        }
+
+        val logicalProjectRoot = File(LOGICAL_PROJECT_ROOT)
+        val logicalJuggRoot = File(LOGICAL_JUGG_ROOT)
+        val targetClasspathRoot = targetPathManager.localClasspathStoragePathManager.classpathDir
+
+        val bundlePrimaryInfo = ProjectInfoSerializer(File(bundleDir, "project_infos/gradle_project_infos.json"), logger)
+            .loadPreservingFile(isSkipVersionCheck = false)
+            ?: return ImportPlanResult.Incompatible("sourceInvalid", "Bundle gradle_project_infos.json could not be loaded.")
+
+        fun relocateForTarget(projectInfo: JuggProjectInfo): JuggProjectInfo {
+            return ProjectInfoRelocator.relocate(
+                projectInfo = projectInfo,
+                sourceProjectDir = logicalProjectRoot,
+                targetProjectDir = targetProjectDir,
+                sourceJuggRootDir = logicalJuggRoot,
+                targetJuggRootDir = targetPathManager.juggRootDir,
+                relocateProjectDeps = true,
+                sanitizeCredentials = false,
+                buildPathOverride = { module ->
+                    val spec = manifest.moduleBuildSpecs[module.name]
+                    if (spec != null) {
+                        ModuleBuildPathInfo(
+                            projectRootDir = targetClasspathRoot,
+                            moduleRootDir = if (spec.moduleRelativePath.isEmpty()) targetClasspathRoot else File(targetClasspathRoot, spec.moduleRelativePath),
+                            buildVariant = spec.buildVariant,
+                            customClasspath = module.buildPathInfo.customClasspath,
+                            customSyncFilePath = module.buildPathInfo.customSyncFilePath,
+                            buildDirRelativePath = spec.buildDirRelativePath,
+                        )
+                    } else {
+                        module.buildPathInfo.copy(
+                            projectRootDir = ProjectInfoRelocator.run { module.buildPathInfo.projectRootDir.relocateBaseDir(logicalProjectRoot, targetProjectDir) },
+                            moduleRootDir = ProjectInfoRelocator.run { module.buildPathInfo.moduleRootDir.relocateBaseDir(logicalProjectRoot, targetProjectDir) },
+                        )
+                    }
+                },
+            ).projectInfo
+        }
+
+        val relocatedPrimary = relocateForTarget(bundlePrimaryInfo)
+        val allRelocatedModules = linkedMapOf<String, ModuleInfo>().apply {
+            putAll(relocatedPrimary.modules)
+        }
+        val relocatedIncludedInfos = mutableListOf<Pair<String, JuggProjectInfo>>()
+        for (fileName in manifest.includedBuildSnapshotNames) {
+            val incFile = File(bundleDir, "project_infos/$fileName")
+            val incInfo = ProjectInfoSerializer(incFile, logger).loadPreservingFile(isSkipVersionCheck = false)
+                ?: return ImportPlanResult.Incompatible("sourceInvalid", "Bundle included-build snapshot $fileName is unreadable.")
+            val relocatedInc = relocateForTarget(incInfo)
+            relocatedIncludedInfos += fileName to relocatedInc
+            relocatedInc.modules.forEach { (k, v) -> allRelocatedModules.putIfAbsent(k, v) }
+        }
+
+        // Do not require every modeled moduleRootDir to exist on disk: Gradle synthesizes virtual
+        // intermediate parent projects when settings.gradle remaps nested subproject directories,
+        // so those directories never exist even in the source checkout. Deleted real modules and
+        // compilable inputs are verified via Git diff in checkResidualOrDeletedInputs below.
+
+        // Verify external dependencies exist on this machine (after relocation).
+        val mergedForDepCheck = JuggProjectInfo(allRelocatedModules, relocatedPrimary.agpR8Classpath)
+        if (mergedForDepCheck.hasMissingDependencies("cache-import", logger)) {
+            return ImportPlanResult.Incompatible(
+                "incompatible",
+                "Some required library dependencies referenced by the cache do not exist in the local environment.",
+            )
+        }
+
+        val historyFile = File(bundleDir, "deploy_history.json")
+        if (!historyFile.isFile) {
+            return ImportPlanResult.Incompatible("sourceInvalid", "Bundle deploy_history.json is unreadable.")
+        }
+        val bundleHistory = runCatching {
+            gson.fromJson(historyFile.readText(Charsets.UTF_8), DeployHistoryData::class.java)
+        }.getOrNull() ?: return ImportPlanResult.Incompatible("sourceInvalid", "Bundle deploy_history.json is unreadable.")
+
+        // Reused both as a pre-copy fail-fast check and at the commit boundary under target lock.
+        val verifyInputs: () -> String? = {
+            if (targetGitManager.getLastCommitHash() != targetHead || targetGitManager.getCurrentBranchName() != targetBranch) {
+                "Git HEAD or branch changed during cache preparation."
+            } else {
+                checkResidualOrDeletedInputs(
+                    targetProjectDir, targetGitManager, targetHead, manifest, bundleHistory, allRelocatedModules,
+                )
+            }
+        }
+        verifyInputs()?.let { failure ->
+            return ImportPlanResult.Incompatible("incompatible", failure)
+        }
+
+        if (options.checkAutoRecoveryFeasibility) {
+            checkAutoRecoveryFeasibility(
+                manifest = manifest,
+                targetHost = targetHost,
+                targetProjectDir = targetProjectDir,
+                targetPathManager = targetPathManager,
+                targetGitManager = targetGitManager,
+                targetHead = targetHead,
+                bundleHistory = bundleHistory,
+                allRelocatedModules = allRelocatedModules,
+                allowChangedBuildFiles = options.allowChangedBuildFiles,
+            )?.let { failure ->
+                return ImportPlanResult.Incompatible("incompatible", failure)
+            }
+        }
+
+        return ImportPlanResult.Ready(
+            PreparedImportPlan(
+                bundleDir = bundleDir,
+                manifest = manifest,
+                targetProjectDir = targetProjectDir,
+                targetPathManager = targetPathManager,
+                targetGitManager = targetGitManager,
+                targetHead = targetHead,
+                targetBranch = targetBranch,
+                currentSettingsRevisions = currentSettingsRevisions,
+                relocatedPrimary = relocatedPrimary,
+                relocatedIncludedInfos = relocatedIncludedInfos,
+                allRelocatedModules = allRelocatedModules,
+                bundleHistory = bundleHistory,
+                verifyInputs = verifyInputs,
+                signingCredentialsStripped = manifest.signingCredentialsStripped,
+            ),
+        )
+    }
+
+    /**
+     * Executes a validated [PreparedImportPlan] by verifying bundle integrity, staging artifacts into a
+     * temporary directory on the target volume without re-parsing models, committing atomically under lock,
+     * reloading host state, and rolling back cleanly on any failure or [postReloadValidator] rejection.
+     */
+    internal fun executeImport(
+        plan: PreparedImportPlan,
         targetHost: ICompileCacheHostBridge,
         alreadyHoldsTargetLock: Boolean,
         requireTargetEmpty: Boolean,
@@ -850,15 +924,13 @@ class CompileCacheCopier(
         progress: CacheProgressReporter = CacheProgressReporter.NOOP,
         postReloadValidator: (() -> Boolean)? = null,
     ): ImportBundleResult {
-        val targetPathManager = targetHost.pathManager
-        val targetProjectDir = runCatching { targetPathManager.projectDir.canonicalFile }
-            .getOrElse { targetPathManager.projectDir.absoluteFile.normalize() }
+        val targetPathManager = plan.targetPathManager
+        val manifest = plan.manifest
 
-        // Validate manifest schema, model version, and file integrity before touching target.
         checkNotCanceled(progress)
         progress.update("Verifying cache snapshot...", 0.05)
         val integrityError = try {
-            verifyBundleIntegrity(bundleDir, manifest, progress)
+            verifyBundleIntegrity(plan.bundleDir, manifest, progress)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -866,19 +938,6 @@ class CompileCacheCopier(
         }
         if (integrityError != null) {
             return ImportBundleResult.failure("sourceInvalid", integrityError)
-        }
-        if (manifest.projectInfoModelVersion != CURRENT_PROJECT_INFO_MODEL_VERSION) {
-            return ImportBundleResult.failure(
-                "incompatible",
-                "Cache model version (${manifest.projectInfoModelVersion}) does not match current Jugg model version ($CURRENT_PROJECT_INFO_MODEL_VERSION).",
-            )
-        }
-        val currentSettingsRevisions = readCurrentSettingsRevisions()
-        if (!isSettingsRevisionCompatible(manifest.settingsRevisions, currentSettingsRevisions)) {
-            return ImportBundleResult.failure(
-                "incompatible",
-                "Cache baseline was created before a global Jugg setting change that invalidates incremental caches.",
-            )
         }
 
         // Prepare target-relocated staging directory on target's own volume (outside lock when possible).
@@ -898,16 +957,9 @@ class CompileCacheCopier(
 
             checkNotCanceled(progress)
             progress.update("Preparing cache snapshot...", 0.55)
-            val prepared = prepareTargetReadyDirectory(
-                bundleDir = bundleDir,
-                manifest = manifest,
-                targetPathManager = targetPathManager,
-                targetProjectDir = targetProjectDir,
-                readyDir = readyDir,
-                progress = progress,
-            )
-            if (!prepared.isSuccess) {
-                return prepared
+            val staged = stagePreparedReadyDirectory(plan, readyDir, progress)
+            if (!staged.isSuccess) {
+                return staged
             }
 
             checkNotCanceled(progress)
@@ -921,15 +973,16 @@ class CompileCacheCopier(
                     backupDir = backupDir,
                     requireTargetEmpty = requireTargetEmpty,
                     verifyBeforeCommit = {
-                        verifyBeforeCommit?.invoke() ?: if (currentSettingsRevisions != readCurrentSettingsRevisions()) {
-                            "Global settings changed during cache preparation."
-                        } else {
-                            requireNotNull(prepared.verifyInputs).invoke()
-                        }
+                        verifyBeforeCommit?.invoke()
+                            ?: if (plan.currentSettingsRevisions != readCurrentSettingsRevisions()) {
+                                "Global settings changed during cache preparation."
+                            } else {
+                                plan.verifyInputs.invoke()
+                            }
                     },
                     postReloadValidator = postReloadValidator,
-                    currentSettingsRevisions = currentSettingsRevisions,
-                    signingCredentialsStripped = prepared.signingCredentialsStripped,
+                    currentSettingsRevisions = plan.currentSettingsRevisions,
+                    signingCredentialsStripped = plan.signingCredentialsStripped,
                 )
             }
             return if (alreadyHoldsTargetLock) {
@@ -945,6 +998,37 @@ class CompileCacheCopier(
         } finally {
             discardTemporaryTree(txWorkDir, logger)
         }
+    }
+
+    /**
+     * Imports a validated bundle into [targetHost] with staging, atomic commit, host reload, and full rollback on failure.
+     *
+     * Thin composition of [planImport] + [executeImport] shared by explicit copy and restore callers.
+     */
+    internal fun importBundleIntoTarget(
+        bundleDir: File,
+        manifest: CacheBundleManifest,
+        targetHost: ICompileCacheHostBridge,
+        alreadyHoldsTargetLock: Boolean,
+        requireTargetEmpty: Boolean,
+        verifyBeforeCommit: (() -> String?)?,
+        progress: CacheProgressReporter = CacheProgressReporter.NOOP,
+        postReloadValidator: (() -> Boolean)? = null,
+    ): ImportBundleResult {
+        checkNotCanceled(progress)
+        val plan = when (val planResult = planImport(bundleDir, manifest, targetHost)) {
+            is ImportPlanResult.Ready -> planResult.plan
+            is ImportPlanResult.Incompatible -> return ImportBundleResult.failure(planResult.reason, planResult.message)
+        }
+        return executeImport(
+            plan = plan,
+            targetHost = targetHost,
+            alreadyHoldsTargetLock = alreadyHoldsTargetLock,
+            requireTargetEmpty = requireTargetEmpty,
+            verifyBeforeCommit = verifyBeforeCommit,
+            progress = progress,
+            postReloadValidator = postReloadValidator,
+        )
     }
 
     private fun exportFromSourceProject(
@@ -1024,102 +1108,46 @@ class CompileCacheCopier(
         val exportStartMs = System.currentTimeMillis()
         checkNotCanceled(progress)
         progress.update("Preparing cache backup...", 0.02)
-        val sourceProjectDir = runCatching { sourcePathManager.projectDir.canonicalFile }
-            .getOrElse { sourcePathManager.projectDir.absoluteFile.normalize() }
 
+        val state = when (
+            val inspected = baselineInspector.inspect(
+                pathManager = sourcePathManager,
+                loadProjectModels = true,
+                requireNonBlankCompileCommand = false,
+                rejectSensitiveArguments = true,
+                expectedTarget = expectedTarget,
+            )
+        ) {
+            is ActiveBaselineState.Unusable -> {
+                val failureReason = when (inspected.code) {
+                    ActiveBaselineFailureCode.NO_FULL_BUILD -> "sourceMissing"
+                    ActiveBaselineFailureCode.TARGET_MISMATCH -> "incompatible"
+                    else -> "sourceInvalid"
+                }
+                return ExportBundleResult.failure(failureReason, inspected.reason)
+            }
+            is ActiveBaselineState.Intact -> inspected
+        }
+
+        val sourceProjectDir = state.canonicalProjectDir
         val sourceCompileContextDb = CompileContextDb(
             juggRootDir = sourcePathManager.juggRootDir,
             dbDir = sourcePathManager.compileContextDbDir,
             logger = logger,
         )
-        if (File(sourcePathManager.juggRootDir, ".dirty").exists()) {
-            return ExportBundleResult.failure("sourceInvalid", "Source has a consumed CI baseline.")
-        }
-        if (sourceCompileContextDb.isLastFullCompileFailed) {
-            return ExportBundleResult.failure("sourceInvalid", "Source project's last Gradle full build failed.")
-        }
-        if (!sourceCompileContextDb.hasBeenFullCompiled) {
-            return ExportBundleResult.failure("sourceMissing", "Source project does not have a completed full-build baseline.")
-        }
-
-        val fullBuildInfo = sourceCompileContextDb.getFullBuildInfoFromDb()
-            ?: return ExportBundleResult.failure("sourceInvalid", "Source full_build_info.json is missing or unreadable.")
-        if (expectedTarget != null) {
-            val sourceCmd = fullBuildInfo.compileCommand.orEmpty()
-            if (fullBuildInfo.buildTarget != expectedTarget.first || sourceCmd != expectedTarget.second) {
-                return ExportBundleResult.failure(
-                    "incompatible",
-                    "Source active cache targets ${fullBuildInfo.buildTarget.name} ($sourceCmd), " +
-                        "which does not match target's selected ${expectedTarget.first.name} (${expectedTarget.second}).",
-                )
-            }
-        }
-        if (hasSensitiveArguments(fullBuildInfo.compileCommand.orEmpty())) {
-            return ExportBundleResult.failure("sourceInvalid", "Cannot export a Gradle command with potentially sensitive arguments.")
-        }
-        val compileContextInfo = sourceCompileContextDb.readCompileContextReadOnly()
-            ?: return ExportBundleResult.failure("sourceInvalid", "Source compile context (APKs or module build paths) is incomplete or unreadable.")
-        if (!hasAnyModuleBuildOutput(compileContextInfo)) {
-            return ExportBundleResult.failure("sourceInvalid", "Source module build outputs are missing (likely cleaned externally).")
-        }
-
-        val sourceFileChangesHandler = FileChangesHandler(sourceProjectDir, sourcePathManager.juggRootDir, logger)
-        val sourceHistoryDb = DeployHistoryDb(
-            projectDir = sourceProjectDir,
-            dbDir = sourcePathManager.deployHistoryDbDir,
-            fileChangesHandler = sourceFileChangesHandler,
-            logger = logger,
-        )
-        val deployHistoryData = sourceHistoryDb.readDeployHistoryDataReadOnly()
-            ?: return ExportBundleResult.failure("sourceInvalid", "Source deploy_history.json is missing or unreadable.")
-        if (!deployHistoryData.hasValidGitHistory || deployHistoryData.fullCompileGitCommitHash.isNullOrBlank()) {
-            return ExportBundleResult.failure("sourceInvalid", "Source deploy history has no valid Git base commit.")
-        }
-
-        val currentSettingsRevisions = readCurrentSettingsRevisions()
-        val sourceAppliedRevisions = readAppliedSettingsRevisions(sourcePathManager)
-        if (!isSettingsRevisionCompatible(sourceAppliedRevisions, currentSettingsRevisions)) {
-            return ExportBundleResult.failure(
-                "sourceInvalid",
-                "Source cache was invalidated by a newer global Jugg setting; rebuild the source project first.",
-            )
-        }
-
-        // Load primary and included-build project info strictly read-only (loadPreservingFile).
-        val primaryProjectInfo = ProjectInfoSerializer(sourcePathManager.gradleProjectInfoFile, logger)
-            .loadPreservingFile(isSkipVersionCheck = false)
-            ?: return ExportBundleResult.failure("sourceInvalid", "Source gradle_project_infos.json is missing, incompatible, or unreadable.")
-        if (primaryProjectInfo.modules.isEmpty()) {
-            return ExportBundleResult.failure("sourceInvalid", "Source gradle_project_infos.json contains no modules.")
-        }
-
-        val includedSnapshots = mutableListOf<Pair<String, JuggProjectInfo>>()
-        val includedFiles = resolveIncludedBuildSnapshotFiles(sourcePathManager.gradleIncludeBuildsFile)
-        for (snapshotFile in includedFiles) {
-            val info = ProjectInfoSerializer(snapshotFile, logger).loadPreservingFile(isSkipVersionCheck = false)
-                ?: return ExportBundleResult.failure(
-                    "sourceInvalid",
-                    "Source included-build snapshot is missing or unreadable: ${snapshotFile.name}",
-                )
-            includedSnapshots += snapshotFile.name to info
-        }
-        val allSourceModules = linkedMapOf<String, ModuleInfo>().apply {
-            putAll(primaryProjectInfo.modules)
-            includedSnapshots.forEach { (_, info) ->
-                info.modules.forEach { (k, v) -> putIfAbsent(k, v) }
-            }
-        }
-
-        val gitManager = GitManager.createGitManagerAndTrySearchParent(sourceProjectDir) as? GitManager
-        if (gitManager == null || !gitManager.hasInitGit) {
-            return ExportBundleResult.failure("sourceInvalid", "Source project is not inside a valid Git repository.")
-        }
-        val observedHead = gitManager.getLastCommitHash()
-            ?: return ExportBundleResult.failure("sourceInvalid", "Source Git repository has no resolvable HEAD commit.")
-        val observedBranch = gitManager.getCurrentBranchName()
+        val fullBuildInfo = state.fullBuildInfo
+        val compileContextInfo = state.compileContextInfo
+        val sourceHistoryDb = state.deployHistoryDb
+        val deployHistoryData = state.deployHistoryData
+        val currentSettingsRevisions = state.currentSettingsRevisions
+        val primaryProjectInfo = requireNotNull(state.primaryProjectInfo)
+        val includedSnapshots = state.includedBuildSnapshots
+        val gitManager = state.gitManager
+        val observedHead = state.currentHead
+        val observedBranch = state.currentBranch
         val headCommit = overrideSnapshotHeadCommit ?: observedHead
         val branchName = overrideSnapshotBranch ?: observedBranch
-        val gitCommonDir = gitManager.commonGitDir.path
+        val gitCommonDir = state.gitCommonDir.path
 
         // Resolve compiled-but-undeployed and forced recompile paths.
         val forcedPathsResolution = resolveSourceForcedRecompilePaths(
@@ -1441,7 +1469,7 @@ class CompileCacheCopier(
             )
         }
 
-        val appModule = selectPrimaryModule(allSourceModules, fullBuildInfo.buildTarget)
+        val appModule = state.primaryModule
         val appModuleName = appModule?.name.orEmpty()
         val buildVariant = appModule?.buildVariant.orEmpty()
         val contentFingerprint = computeContentFingerprint(
@@ -1452,12 +1480,12 @@ class CompileCacheCopier(
             copyStats = copyStats,
             settingsRevisions = currentSettingsRevisions,
         )
-        val baselineStateKey = computeBaselineStateKey(
+        val baselineStateKey = ActiveBaselineInspector.computeBaselineStateKey(
             compileCommand = fullBuildInfo.compileCommand,
             buildTarget = fullBuildInfo.buildTarget.name,
             fullBuildCreatedAt = fullBuildInfo.createdAt,
-            fullCompileGitCommitHash = deployHistoryData.fullCompileGitCommitHash,
-            buildFileChecksums = extractBuildFileChecksums(metadataChecksums),
+            fullCompileGitCommitHash = state.activeFullCommit,
+            buildFileChecksums = ActiveBaselineInspector.extractBuildFileChecksums(metadataChecksums),
             settingsRevisions = currentSettingsRevisions,
         )
         val quickStateKey = computeQuickStateKey(
@@ -1472,7 +1500,7 @@ class CompileCacheCopier(
             gitCommonDir = gitCommonDir,
             branchName = branchName,
             headCommit = headCommit,
-            fullBuildCommit = deployHistoryData.fullCompileGitCommitHash,
+            fullBuildCommit = state.activeFullCommit,
             submoduleFullBuildCommits = normalizedSubmoduleCommits,
             appModuleName = appModuleName,
             buildVariant = buildVariant,
@@ -1508,140 +1536,20 @@ class CompileCacheCopier(
         return ExportBundleResult.success(manifest)
     }
 
-    private fun prepareTargetReadyDirectory(
-        bundleDir: File,
-        manifest: CacheBundleManifest,
-        targetPathManager: JuggPathManager,
-        targetProjectDir: File,
+    private fun stagePreparedReadyDirectory(
+        plan: PreparedImportPlan,
         readyDir: File,
         progress: CacheProgressReporter = CacheProgressReporter.NOOP,
     ): ImportBundleResult {
         checkNotCanceled(progress)
         readyDir.mkdirs()
-        val targetGitManager = GitManager.createGitManagerAndTrySearchParent(targetProjectDir) as? GitManager
-        if (targetGitManager == null || !targetGitManager.hasInitGit) {
-            return ImportBundleResult.failure("incompatible", "Target project is not inside a valid Git repository.")
-        }
-        val targetBranch = targetGitManager.getCurrentBranchName()
-        val targetHead = targetGitManager.getLastCommitHash()
-            ?: return ImportBundleResult.failure("incompatible", "Target Git repository has no resolvable HEAD commit.")
-        if (!targetGitManager.isCommitResolvable(manifest.fullBuildCommit)) {
-            return ImportBundleResult.failure(
-                "incompatible",
-                "Cache base commit ${manifest.fullBuildCommit.take(8)} is not resolvable in target Git repository.",
-            )
-        }
-
-        // Load bundle project infos & deploy history.
-        val logicalProjectRoot = File(LOGICAL_PROJECT_ROOT)
-        val logicalJuggRoot = File(LOGICAL_JUGG_ROOT)
+        val bundleDir = plan.bundleDir
+        val manifest = plan.manifest
+        val targetPathManager = plan.targetPathManager
+        val targetProjectDir = plan.targetProjectDir
         val targetClasspathRoot = targetPathManager.localClasspathStoragePathManager.classpathDir
 
-        val bundlePrimaryInfo = ProjectInfoSerializer(File(bundleDir, "project_infos/gradle_project_infos.json"), logger)
-            .loadPreservingFile(isSkipVersionCheck = false)
-            ?: return ImportBundleResult.failure("sourceInvalid", "Bundle gradle_project_infos.json could not be loaded.")
-
-        val relocatedPrimary = ProjectInfoRelocator.relocate(
-            projectInfo = bundlePrimaryInfo,
-            sourceProjectDir = logicalProjectRoot,
-            targetProjectDir = targetProjectDir,
-            sourceJuggRootDir = logicalJuggRoot,
-            targetJuggRootDir = targetPathManager.juggRootDir,
-            relocateProjectDeps = true,
-            sanitizeCredentials = false,
-            buildPathOverride = { module ->
-                val spec = manifest.moduleBuildSpecs[module.name]
-                if (spec != null) {
-                    ModuleBuildPathInfo(
-                        projectRootDir = targetClasspathRoot,
-                        moduleRootDir = if (spec.moduleRelativePath.isEmpty()) targetClasspathRoot else File(targetClasspathRoot, spec.moduleRelativePath),
-                        buildVariant = spec.buildVariant,
-                        customClasspath = module.buildPathInfo.customClasspath,
-                        customSyncFilePath = module.buildPathInfo.customSyncFilePath,
-                        buildDirRelativePath = spec.buildDirRelativePath,
-                    )
-                } else {
-                    module.buildPathInfo.copy(
-                        projectRootDir = ProjectInfoRelocator.run { module.buildPathInfo.projectRootDir.relocateBaseDir(logicalProjectRoot, targetProjectDir) },
-                        moduleRootDir = ProjectInfoRelocator.run { module.buildPathInfo.moduleRootDir.relocateBaseDir(logicalProjectRoot, targetProjectDir) },
-                    )
-                }
-            },
-        )
-        val allRelocatedModules = linkedMapOf<String, ModuleInfo>().apply {
-            putAll(relocatedPrimary.projectInfo.modules)
-        }
-        val relocatedIncludedInfos = mutableListOf<Pair<String, JuggProjectInfo>>()
-        for (fileName in manifest.includedBuildSnapshotNames) {
-            val incFile = File(bundleDir, "project_infos/$fileName")
-            val incInfo = ProjectInfoSerializer(incFile, logger).loadPreservingFile(isSkipVersionCheck = false)
-                ?: return ImportBundleResult.failure("sourceInvalid", "Bundle included-build snapshot $fileName is unreadable.")
-            val relocatedInc = ProjectInfoRelocator.relocate(
-                projectInfo = incInfo,
-                sourceProjectDir = logicalProjectRoot,
-                targetProjectDir = targetProjectDir,
-                sourceJuggRootDir = logicalJuggRoot,
-                targetJuggRootDir = targetPathManager.juggRootDir,
-                relocateProjectDeps = true,
-                sanitizeCredentials = false,
-                buildPathOverride = { module ->
-                    val spec = manifest.moduleBuildSpecs[module.name]
-                    if (spec != null) {
-                        ModuleBuildPathInfo(
-                            projectRootDir = targetClasspathRoot,
-                            moduleRootDir = if (spec.moduleRelativePath.isEmpty()) targetClasspathRoot else File(targetClasspathRoot, spec.moduleRelativePath),
-                            buildVariant = spec.buildVariant,
-                            customClasspath = module.buildPathInfo.customClasspath,
-                            customSyncFilePath = module.buildPathInfo.customSyncFilePath,
-                            buildDirRelativePath = spec.buildDirRelativePath,
-                        )
-                    } else {
-                        module.buildPathInfo.copy(
-                            projectRootDir = ProjectInfoRelocator.run { module.buildPathInfo.projectRootDir.relocateBaseDir(logicalProjectRoot, targetProjectDir) },
-                            moduleRootDir = ProjectInfoRelocator.run { module.buildPathInfo.moduleRootDir.relocateBaseDir(logicalProjectRoot, targetProjectDir) },
-                        )
-                    }
-                },
-            )
-            relocatedIncludedInfos += fileName to relocatedInc.projectInfo
-            relocatedInc.projectInfo.modules.forEach { (k, v) -> allRelocatedModules.putIfAbsent(k, v) }
-        }
-
-        // Verify modeled modules exist in target project.
-        val missingModuleRoots = allRelocatedModules.values
-            .filter { it.moduleRootDir.isSameOrChild(targetProjectDir) && !it.moduleRootDir.isDirectory }
-            .map { it.name }
-        if (missingModuleRoots.isNotEmpty()) {
-            return ImportBundleResult.failure(
-                "incompatible",
-                "Target project is missing modeled module director(ies): ${missingModuleRoots.take(5).joinToString(", ")}",
-            )
-        }
-
-        // Verify external dependencies exist on this machine (after relocation).
-        val mergedForDepCheck = JuggProjectInfo(allRelocatedModules, relocatedPrimary.projectInfo.agpR8Classpath)
-        if (mergedForDepCheck.hasMissingDependencies("cache-import", logger)) {
-            return ImportBundleResult.failure(
-                "incompatible",
-                "Some required library dependencies referenced by the cache do not exist in the local environment.",
-            )
-        }
-
-        val bundleHistory = gson.fromJson(File(bundleDir, "deploy_history.json").readText(Charsets.UTF_8), DeployHistoryData::class.java)
-            ?: return ImportBundleResult.failure("sourceInvalid", "Bundle deploy_history.json is unreadable.")
-
-        // Run this at the commit boundary, after potentially long copies and under the target lock.
-        val verifyInputs = {
-            if (targetGitManager.getLastCommitHash() != targetHead || targetGitManager.getCurrentBranchName() != targetBranch) {
-                "Git HEAD or branch changed during cache preparation."
-            } else {
-                checkResidualOrDeletedInputs(
-                    targetProjectDir, targetGitManager, targetHead, manifest, bundleHistory, allRelocatedModules,
-                )
-            }
-        }
-
-        // Stage files into readyDir.
+        // Stage files into readyDir reusing models and history already parsed & relocated in planImport.
         val readyProjectInfosDir = File(readyDir, "project_infos.db")
         val readyCompileContextDir = File(readyDir, "compile_context.db")
         val readyDeployHistoryDir = File(readyDir, "deploy_history.db")
@@ -1656,10 +1564,10 @@ class CompileCacheCopier(
 
         // 1. Write relocated project infos and included-build manifest.
         ProjectInfoSerializer(File(readyProjectInfosDir, "gradle_project_infos.json"), logger)
-            .save(relocatedPrimary.projectInfo)
-        if (relocatedIncludedInfos.isNotEmpty()) {
+            .save(plan.relocatedPrimary)
+        if (plan.relocatedIncludedInfos.isNotEmpty()) {
             val includeLines = mutableListOf<String>()
-            for ((fileName, incInfo) in relocatedIncludedInfos) {
+            for ((fileName, incInfo) in plan.relocatedIncludedInfos) {
                 ProjectInfoSerializer(File(readyProjectInfosDir, fileName), logger).save(incInfo)
                 includeLines += File(targetPathManager.projectInfosDir, fileName).absolutePath
             }
@@ -1768,9 +1676,9 @@ class CompileCacheCopier(
             val resolvedDir = if (File(key).isAbsolute) File(key) else File(targetProjectDir, key)
             remappedSubmoduleCommits[resolvedDir.absoluteFile.normalize().path] = commit
         }
-        val targetDeployHistory = bundleHistory.copy(
+        val targetDeployHistory = plan.bundleHistory.copy(
             subModulesFullCompileGitCommitHash = remappedSubmoduleCommits,
-            gitBranch = targetBranch,
+            gitBranch = plan.targetBranch,
         )
         writeTextAtomically(File(readyDeployHistoryDir, "deploy_history.json"), gson.toJson(targetDeployHistory))
         val bundleBuildFiles = File(bundleDir, "build_files")
@@ -1789,8 +1697,109 @@ class CompileCacheCopier(
 
         return ImportBundleResult.success(
             outcome = "copied",
-            signingCredentialsStripped = manifest.signingCredentialsStripped,
-        ).copy(verifyInputs = verifyInputs)
+            signingCredentialsStripped = plan.signingCredentialsStripped,
+        )
+    }
+
+    /**
+     * Silent auto-recovery feasibility check run inside [planImport] using the real [FileChangesHandler]
+     * build-file rules and [TooManyChanges.evaluate] before any modal restore progress UI or bundle copying.
+     */
+    private fun checkAutoRecoveryFeasibility(
+        manifest: CacheBundleManifest,
+        targetHost: ICompileCacheHostBridge,
+        targetProjectDir: File,
+        targetPathManager: JuggPathManager,
+        targetGitManager: GitManager,
+        targetHead: String,
+        bundleHistory: DeployHistoryData,
+        allRelocatedModules: Map<String, ModuleInfo>,
+        allowChangedBuildFiles: Boolean,
+    ): String? {
+        val effectiveFiles = linkedMapOf<String, File>()
+        val forcedNormalizedPaths = manifest.forcedRecompilePaths
+            .map { File(targetProjectDir, it).absoluteFile.normalize().path }
+            .toSet()
+
+        fun collectRepoChangedFiles(repoGit: GitManager, baseCommit: String, headCommit: String) {
+            val raw = linkedSetOf<File>()
+            if (baseCommit != headCommit) {
+                raw += repoGit.getChangedFiles(baseCommit, headCommit)
+            }
+            raw += repoGit.getUncommittedFiles()
+            val existing = raw
+                .map { it.absoluteFile.normalize() }
+                .filter { it.isFile }
+                .distinctBy { it.path }
+            if (existing.isEmpty()) return
+            val reallyChanged = repoGit.filterChangedFiles(baseCommit, existing)
+            for (file in reallyChanged) {
+                val normalized = file.absoluteFile.normalize()
+                if (normalized.isFile) {
+                    effectiveFiles[normalized.path] = normalized
+                }
+            }
+        }
+
+        try {
+            collectRepoChangedFiles(targetGitManager, manifest.fullBuildCommit, targetHead)
+            for ((relRoot, baseCommit) in manifest.submoduleFullBuildCommits) {
+                val subRoot = File(targetProjectDir, relRoot)
+                val subGit = GitManager(subRoot)
+                if (!subGit.hasInitGit) continue
+                val subHead = subGit.getLastCommitHash() ?: continue
+                collectRepoChangedFiles(subGit, baseCommit, subHead)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.debug("Cannot evaluate auto-recovery feasibility via Git diff", e)
+            return "Cannot verify changed files relative to snapshot base commit."
+        }
+
+        // Mirror DeployHistoryDb: exclude files already deployed in bundleHistory with matching CRC32,
+        // include files whose disk CRC diverged from bundleHistory, and keep forcedRecompilePaths.
+        for ((relPath, storedCrc) in bundleHistory.changedFiles.orEmpty()) {
+            val file = File(targetProjectDir, relPath).absoluteFile.normalize()
+            if (!file.isFile || file.path in forcedNormalizedPaths) continue
+            val currentCrc = runCatching { file.crc32 }.getOrNull()
+            if (currentCrc != null && currentCrc == storedCrc) {
+                effectiveFiles.remove(file.path)
+            } else {
+                effectiveFiles[file.path] = file
+            }
+        }
+        for (relPath in manifest.forcedRecompilePaths) {
+            val file = File(targetProjectDir, relPath).absoluteFile.normalize()
+            if (file.isFile) {
+                effectiveFiles[file.path] = file
+            }
+        }
+        if (effectiveFiles.isEmpty()) return null
+
+        val primaryAppModule = ActiveBaselineInspector.selectPrimaryModule(allRelocatedModules, BuildTarget.APP)
+            ?: manifest.appModuleName.takeIf { it.isNotBlank() }?.let { allRelocatedModules[it] }
+        val preflightHandler = FileChangesHandler(targetProjectDir, targetPathManager.juggRootDir, logger).apply {
+            updateBuildFileRules(targetHost.customBuildFileRules(), targetHost.doNotIgnoreModulePaths())
+            initWithModules(allRelocatedModules, primaryAppModule)
+        }
+        val changedFiles = preflightHandler.filter(effectiveFiles.values.toList())
+        if (changedFiles.isEmpty()) return null
+
+        if (!allowChangedBuildFiles) {
+            val changedBuildFiles = changedFiles.filter { it.type == CompileFile.Type.BuildFile }
+            if (changedBuildFiles.isNotEmpty()) {
+                val samples = changedBuildFiles.take(3).map { it.file.relativeToOrSelf(targetProjectDir).path }
+                return "Build files changed relative to snapshot base commit: ${samples.joinToString(", ")}"
+            }
+        }
+
+        TooManyChanges.evaluate(changedFiles)?.let { info ->
+            val totalSources = info.javaFileCount + info.kotlinFileCount
+            return "Too many changed source files relative to snapshot base commit " +
+                "($totalSources file(s) across ${info.moduleCount} module(s))."
+        }
+        return null
     }
 
     private fun commitPreparedToTarget(
@@ -2493,41 +2502,8 @@ class CompileCacheCopier(
         return sha256String(sb.toString())
     }
 
-    /**
-     * Lightweight key identifying the full-build baseline plus stashed build_files (dependency incremental state),
-     * intentionally excluding ordinary source/resource incremental deploys so IDE ask prompts do not nag on every edit.
-     */
     internal fun computeBaselineStateKeyFromManifest(manifest: CacheBundleManifest): String {
-        return computeBaselineStateKey(
-            compileCommand = manifest.compileCommand.ifEmpty { null },
-            buildTarget = manifest.buildTarget,
-            fullBuildCreatedAt = manifest.fullBuildCreatedAt,
-            fullCompileGitCommitHash = manifest.fullBuildCommit,
-            buildFileChecksums = extractBuildFileChecksums(manifest.metadataChecksums),
-            settingsRevisions = manifest.settingsRevisions,
-        )
-    }
-
-    private fun computeBaselineStateKey(
-        compileCommand: String?,
-        buildTarget: String,
-        fullBuildCreatedAt: Long,
-        fullCompileGitCommitHash: String?,
-        buildFileChecksums: Map<String, String>,
-        settingsRevisions: SettingsRevisions,
-    ): String {
-        val sb = StringBuilder()
-        sb.append("cmd=").append(compileCommand).append('\n')
-        sb.append("target=").append(buildTarget).append('\n')
-        sb.append("createdAt=").append(fullBuildCreatedAt).append('\n')
-        sb.append("fullCommit=").append(fullCompileGitCommitHash).append('\n')
-        buildFileChecksums.toSortedMap().forEach { (k, v) ->
-            sb.append("buildFile=").append(k).append(':').append(v).append('\n')
-        }
-        sb.append("revisions=").append(settingsRevisions.backupClasspathRevision)
-            .append(':').append(settingsRevisions.deviceCompatRevision)
-            .append(':').append(settingsRevisions.nativeSandboxRevision).append('\n')
-        return sha256String(sb.toString())
+        return ActiveBaselineInspector.computeBaselineStateKeyFromManifest(manifest)
     }
 
     private fun collectBuildFilesChecksums(
@@ -2558,41 +2534,6 @@ class CompileCacheCopier(
                 return FileVisitResult.CONTINUE
             }
         })
-    }
-
-    private fun computeBuildFilesChecksums(buildFilesDir: File): Map<String, String> {
-        if (!buildFilesDir.isDirectory) return emptyMap()
-        val rootPath = buildFilesDir.toPath()
-        if (Files.isSymbolicLink(rootPath)) return emptyMap()
-        val result = sortedMapOf<String, String>()
-        Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
-            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                return if (attrs.isSymbolicLink) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
-            }
-
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                if (!attrs.isSymbolicLink && attrs.isRegularFile) {
-                    val rel = rootPath.relativize(file).toString().replace('\\', '/')
-                    result[rel] = sha256File(file.toFile())
-                }
-                return FileVisitResult.CONTINUE
-            }
-        })
-        return result
-    }
-
-    private fun extractBuildFileChecksums(metadataChecksums: Map<String, String>): Map<String, String> {
-        return metadataChecksums
-            .filterKeys { it.startsWith("build_files/") }
-            .mapKeys { (k, _) -> k.removePrefix("build_files/") }
-    }
-
-    private fun selectPrimaryModule(modules: Map<String, ModuleInfo>, buildTarget: BuildTarget): ModuleInfo? {
-        if (buildTarget == BuildTarget.ANDROID_TEST) {
-            modules.values.firstOrNull { it.isAndroidTestModule }?.let { return it }
-        }
-        return modules.values.firstOrNull { it.moduleType == ModuleInfo.Type.Application && !it.isAndroidTestModule }
-            ?: modules.values.firstOrNull()
     }
 
     private fun collectEquivalentSourceAliases(
@@ -2763,7 +2704,6 @@ class CompileCacheCopier(
         val reason: String? = null,
         val message: String = "",
         val signingCredentialsStripped: Boolean = false,
-        val verifyInputs: (() -> String?)? = null,
         val data: Map<String, Any?> = emptyMap(),
     ) {
         fun toOperationResult(extraData: Map<String, Any?> = emptyMap()): CacheOperationResult {
@@ -2894,5 +2834,32 @@ internal data class ActiveBaselineManualSaveInspection(
     val headCommit: String,
     val gitCommonDir: String,
 )
+
+internal data class ImportPlanOptions(
+    val checkAutoRecoveryFeasibility: Boolean = false,
+    val allowChangedBuildFiles: Boolean = false,
+)
+
+internal class PreparedImportPlan(
+    val bundleDir: File,
+    val manifest: CacheBundleManifest,
+    val targetProjectDir: File,
+    val targetPathManager: JuggPathManager,
+    val targetGitManager: GitManager,
+    val targetHead: String,
+    val targetBranch: String?,
+    val currentSettingsRevisions: SettingsRevisions,
+    val relocatedPrimary: JuggProjectInfo,
+    val relocatedIncludedInfos: List<Pair<String, JuggProjectInfo>>,
+    val allRelocatedModules: Map<String, ModuleInfo>,
+    val bundleHistory: DeployHistoryData,
+    val verifyInputs: () -> String?,
+    val signingCredentialsStripped: Boolean,
+)
+
+internal sealed class ImportPlanResult {
+    data class Ready(val plan: PreparedImportPlan) : ImportPlanResult()
+    data class Incompatible(val reason: String, val message: String) : ImportPlanResult()
+}
 
 internal class CacheRollbackException(cause: Throwable) : IllegalStateException("Cache rollback incomplete", cause)

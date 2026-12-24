@@ -223,6 +223,12 @@ internal class StandaloneProjectServices(
             if (cmd.isEmpty()) return null
             return current.buildTarget to cmd
         }
+
+        override fun customBuildFileRules(): List<String> =
+            (fileChangesHandler as? FileChangesHandler)?.getCustomBuildFileRules().orEmpty()
+
+        override fun doNotIgnoreModulePaths(): List<String> =
+            (fileChangesHandler as? FileChangesHandler)?.getDoNotIgnoreModulePaths().orEmpty()
     }
     val cacheSnapshotStore = CompileCacheSnapshotStore(
         host = cacheHostBridge,

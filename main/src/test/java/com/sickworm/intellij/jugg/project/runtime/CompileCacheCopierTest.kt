@@ -692,6 +692,375 @@ class CompileCacheCopierTest {
         }
     }
 
+    @Test
+    fun `import succeeds when modeled Gradle virtual parent modules have no directory on disk`() {
+        val repo = initGitAndroidProject("repo-virtual-parent")
+        seedFullBuildBaseline(repo)
+        val pathManager = JuggPathManager(repo)
+        val existingInfo = requireNotNull(ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger).loadPreservingFile())
+        val updatedModules = LinkedHashMap(existingInfo.modules)
+        for ((name, relDir) in listOf(
+            "module_micro_service" to "module_micro_service",
+            "P2PLive" to "P2PLive",
+            "common.pay" to "common/pay",
+            "common.router" to "common/router",
+        )) {
+            val missingDir = File(repo, relDir)
+            assertFalse("Virtual parent dir should not exist on disk: $missingDir", missingDir.exists())
+            updatedModules[name] = ModuleInfo.virtualModule.copy(
+                name = name,
+                moduleType = ModuleInfo.Type.Unknown,
+                moduleRootDir = missingDir,
+                projectRootDir = repo,
+                sourceDirs = emptyList(),
+                resourceDirs = emptyList(),
+                assetsDirs = emptyList(),
+                manifestFile = null,
+                buildVariant = "debug",
+                buildPathInfo = ModuleBuildPathInfo(repo, missingDir, "debug", buildDirRelativePath = "$relDir/build"),
+                gradleModuleName = name.substringAfterLast('.'),
+            )
+        }
+        ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger)
+            .save(existingInfo.copy(modules = updatedModules))
+
+        val copier = CompileCacheCopier(logger)
+        val bundle = tempFolder.newFolder("virtual-parent-bundle")
+        val export = copier.exportCurrentProjectToBundle(FakeHostBridge(repo), bundle)
+        assertTrue("Export with virtual parent modules failed: ${export.message}", export.isSuccess)
+
+        val targetHost = FakeHostBridge(repo)
+        val imported = copier.importBundleIntoTarget(
+            bundleDir = bundle,
+            manifest = requireNotNull(export.manifest),
+            targetHost = targetHost,
+            alreadyHoldsTargetLock = false,
+            requireTargetEmpty = false,
+            verifyBeforeCommit = null,
+            postReloadValidator = null,
+        )
+        assertTrue("Expected restore with virtual parent modules to succeed: ${imported.message}", imported.isSuccess)
+        assertEquals("copied", imported.outcome)
+        assertEquals(1, targetHost.reloadCount)
+    }
+
+    @Test
+    fun `import fails fast via Git diff before commit when a real module or tracked input is deleted`() {
+        val repo = initGitAndroidProject("repo-git-diff-failfast")
+        File(repo, "settings.gradle").writeText("include ':app', ':feature'\n")
+        File(repo, "feature/build.gradle").apply { parentFile.mkdirs(); writeText("// feature\n") }
+        File(repo, "feature/src/main/java/com/demo/Feature.kt").apply {
+            parentFile.mkdirs()
+            writeText("package com.demo\nclass Feature\n")
+        }
+        File(repo, "app/src/main/java/com/demo/Extra.kt").apply {
+            parentFile.mkdirs()
+            writeText("package com.demo\nclass Extra\n")
+        }
+        runGit(repo, "add", ".")
+        runGit(repo, "commit", "-q", "-m", "Add feature module and Extra.kt")
+        seedFullBuildBaseline(repo)
+
+        val pathManager = JuggPathManager(repo)
+        val existingInfo = requireNotNull(ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger).loadPreservingFile())
+        val appModule = existingInfo.modules.getValue("app")
+        val featureDir = File(repo, "feature")
+        val featureModule = appModule.copy(
+            name = "feature",
+            moduleType = ModuleInfo.Type.Library,
+            moduleRootDir = featureDir,
+            sourceDirs = listOf(File(featureDir, "src/main/java")),
+            resourceDirs = emptyList(),
+            assetsDirs = emptyList(),
+            manifestFile = null,
+            buildPathInfo = ModuleBuildPathInfo(repo, featureDir, "debug", buildDirRelativePath = ""),
+            applicationId = null,
+        )
+        ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger)
+            .save(existingInfo.copy(modules = existingInfo.modules + ("feature" to featureModule)))
+
+        val copier = CompileCacheCopier(logger)
+        val bundle = tempFolder.newFolder("git-diff-failfast-bundle")
+        val manifest = requireNotNull(copier.exportCurrentProjectToBundle(FakeHostBridge(repo), bundle).manifest)
+
+        // Case 1: Deleting a real module is caught by Git diff before entering commitPreparedToTarget.
+        val wtDeletedModule = addLinkedWorktree(repo, "wt-deleted-module", "feat/delete-module")
+        assertTrue(File(wtDeletedModule, "feature").deleteRecursively())
+        runGit(wtDeletedModule, "add", "-A")
+        runGit(wtDeletedModule, "commit", "-q", "-m", "Delete feature module")
+        var commitBoundaryReached = false
+        val deletedModuleRes = copier.importBundleIntoTarget(
+            bundleDir = bundle,
+            manifest = manifest,
+            targetHost = FakeHostBridge(wtDeletedModule),
+            alreadyHoldsTargetLock = false,
+            requireTargetEmpty = false,
+            verifyBeforeCommit = {
+                commitBoundaryReached = true
+                null
+            },
+            postReloadValidator = null,
+        )
+        assertFalse("Deleted real module must reject cache import", deletedModuleRes.isSuccess)
+        assertEquals("incompatible", deletedModuleRes.reason)
+        assertTrue(
+            "Expected Git diff deletion message, got: ${deletedModuleRes.message}",
+            deletedModuleRes.message.contains("deleted or renamed inputs"),
+        )
+        assertFalse("Expected fail-fast before commit boundary for deleted module", commitBoundaryReached)
+
+        // Case 2: Deleting a single tracked source file inside an existing module also fails fast before commit boundary.
+        val wtDeletedSource = addLinkedWorktree(repo, "wt-deleted-source", "feat/delete-source")
+        assertTrue(File(wtDeletedSource, "app/src/main/java/com/demo/Extra.kt").delete())
+        runGit(wtDeletedSource, "add", "-A")
+        runGit(wtDeletedSource, "commit", "-q", "-m", "Delete Extra.kt")
+        commitBoundaryReached = false
+        val deletedSourceRes = copier.importBundleIntoTarget(
+            bundleDir = bundle,
+            manifest = manifest,
+            targetHost = FakeHostBridge(wtDeletedSource),
+            alreadyHoldsTargetLock = false,
+            requireTargetEmpty = false,
+            verifyBeforeCommit = {
+                commitBoundaryReached = true
+                null
+            },
+            postReloadValidator = null,
+        )
+        assertFalse("Deleted source file must reject cache import", deletedSourceRes.isSuccess)
+        assertEquals("incompatible", deletedSourceRes.reason)
+        assertFalse("Expected fail-fast before commit boundary for deleted source", commitBoundaryReached)
+    }
+
+    @Test
+    fun `ANDROID_TEST baseline prefers Application module over androidTest library modules and falls back when no Application exists`() {
+        val repo = initGitAndroidProject("repo-android-test-primary")
+        seedFullBuildBaseline(repo)
+        val pathManager = JuggPathManager(repo)
+        val existingInfo = requireNotNull(ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger).loadPreservingFile())
+        val appModule = existingInfo.modules.getValue("app")
+
+        val libDir = File(repo, "aaa_lib").apply { mkdirs() }
+        val libTestClassesDir = File(libDir, "build/tmp/kotlin-classes/jooxDebugAndroidTest").apply { mkdirs() }
+        File(libTestClassesDir, "LibTest.class").writeBytes(byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte()))
+        val libMain = appModule.copy(
+            name = "aaa_lib",
+            moduleType = ModuleInfo.Type.Library,
+            moduleRootDir = libDir,
+            sourceDirs = listOf(File(libDir, "src/main/java")),
+            resourceDirs = emptyList(),
+            assetsDirs = emptyList(),
+            manifestFile = null,
+            buildVariant = "jooxDebug",
+            buildPathInfo = ModuleBuildPathInfo(repo, libDir, "jooxDebug", buildDirRelativePath = ""),
+            applicationId = null,
+            instrumentationTargetPackage = null,
+        )
+        val libAndroidTest = libMain.copy(
+            name = "aaa_lib.androidTest",
+            sourceDirs = listOf(File(libDir, "src/androidTest/java")),
+            buildVariant = "jooxDebugAndroidTest",
+            buildPathInfo = ModuleBuildPathInfo(repo, libDir, "jooxDebugAndroidTest", buildDirRelativePath = ""),
+            instrumentationTargetPackage = "com.demo.aaa_lib.test",
+        )
+        val appAndroidTest = appModule.copy(
+            name = "app.androidTest",
+            moduleType = ModuleInfo.Type.Library,
+            sourceDirs = listOf(File(repo, "app/src/androidTest/java")),
+            buildVariant = "debugAndroidTest",
+            buildPathInfo = ModuleBuildPathInfo(repo, File(repo, "app"), "debugAndroidTest", buildDirRelativePath = ""),
+            instrumentationTargetPackage = "com.demo",
+        )
+
+        // Place androidTest library modules BEFORE the Application module (as happens alphabetically in real projects).
+        val mixedModules = linkedMapOf(
+            "aaa_lib" to libMain,
+            "aaa_lib.androidTest" to libAndroidTest,
+            "app" to appModule,
+            "app.androidTest" to appAndroidTest,
+        )
+        ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger).save(JuggProjectInfo(mixedModules, null))
+        val compileContextDb = CompileContextDb(pathManager.juggRootDir, pathManager.compileContextDbDir, logger)
+        val baseApk = File(repo, "app/build/outputs/apk/debug/app-debug.apk")
+        val apkInfos = listOf(ApkInfo(listOf(ApkFileUnit("com.demo", "app", true, baseApk)), "com.demo"))
+        compileContextDb.saveCompileContext(
+            FullBuildInfo("./gradlew :app:assembleDebug", BuildTarget.ANDROID_TEST, System.currentTimeMillis()),
+            apkInfos,
+            mixedModules,
+        )
+
+        val host = FakeHostBridge(repo)
+        val copier = CompileCacheCopier(logger)
+
+        val switchOutcome = copier.inspectActiveBaselineForSwitchBackup(
+            host,
+            BuildTarget.ANDROID_TEST,
+            "./gradlew :app:assembleProDebug",
+        )
+        assertTrue("Expected Ready switch inspection, got $switchOutcome", switchOutcome is SwitchBaselineInspectionOutcome.Ready)
+        val switchReady = (switchOutcome as SwitchBaselineInspectionOutcome.Ready).inspection
+        assertEquals("app", switchReady.appModuleName)
+        assertEquals("debug", switchReady.buildVariant)
+        assertEquals("ANDROID_TEST", switchReady.buildTarget)
+
+        val manualOutcome = copier.inspectActiveBaselineForManualSave(host)
+        assertTrue("Expected Ready manual save inspection, got $manualOutcome", manualOutcome is ManualSaveBaselineInspectionOutcome.Ready)
+        val manualReady = (manualOutcome as ManualSaveBaselineInspectionOutcome.Ready).inspection
+        assertEquals("app", manualReady.appModuleName)
+        assertEquals("debug", manualReady.buildVariant)
+        assertEquals("ANDROID_TEST", manualReady.buildTarget)
+
+        val exportResult = copier.exportCurrentProjectToBundle(host, tempFolder.newFolder("android-test-bundle"))
+        assertTrue("Expected ANDROID_TEST export to succeed: ${exportResult.message}", exportResult.isSuccess)
+        val manifest = requireNotNull(exportResult.manifest)
+        assertEquals("app", manifest.appModuleName)
+        assertEquals("debug", manifest.buildVariant)
+        assertEquals("ANDROID_TEST", manifest.buildTarget)
+
+        // Pure library instrumentation project (no Application module) still falls back to the androidTest module.
+        val libraryOnlyModules = linkedMapOf(
+            "aaa_lib" to libMain,
+            "aaa_lib.androidTest" to libAndroidTest,
+        )
+        ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger).save(JuggProjectInfo(libraryOnlyModules, null))
+        compileContextDb.saveCompileContext(
+            FullBuildInfo("./gradlew :aaa_lib:assembleJooxDebugAndroidTest", BuildTarget.ANDROID_TEST, System.currentTimeMillis()),
+            apkInfos,
+            libraryOnlyModules,
+        )
+        val libOnlyOutcome = copier.inspectActiveBaselineForManualSave(host)
+        assertTrue("Expected Ready inspection for library-only project, got $libOnlyOutcome", libOnlyOutcome is ManualSaveBaselineInspectionOutcome.Ready)
+        val libOnlyReady = (libOnlyOutcome as ManualSaveBaselineInspectionOutcome.Ready).inspection
+        assertEquals("aaa_lib.androidTest", libOnlyReady.appModuleName)
+        assertEquals("jooxDebugAndroidTest", libOnlyReady.buildVariant)
+    }
+
+    @Test
+    fun `planImport and executeImport share single relocation pass and gate feasibility checks to auto-recovery only`() {
+        val oldMaxPoints = JuggSettings.maxCompileSourceFilePoints
+        try {
+            JuggSettings.maxCompileSourceFilePoints = 5
+            val repoA = initGitAndroidProject("repo-plan-exec-a")
+            val repoB = addLinkedWorktree(repoA, "repo-plan-exec-b", "feature/plan-exec")
+            File(repoB, "included_lib").mkdirs()
+            seedFullBuildBaseline(
+                projectDir = repoA,
+                withIncludedBuild = true,
+                withDeployedOutputs = true,
+            )
+
+            // Modify app/build.gradle and 2 Kotlin files in target B so auto-recovery feasibility checks reject,
+            // while explicit copy/restore (checkAutoRecoveryFeasibility = false) still succeeds.
+            File(repoB, "app/build.gradle").writeText("// target build.gradle edit\n")
+            File(repoB, "app/src/main/java/com/demo/Extra1.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass Extra1\n")
+            }
+            File(repoB, "app/src/main/java/com/demo/Extra2.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass Extra2\n")
+            }
+            runGit(repoB, "add", ".")
+            runGit(repoB, "commit", "-q", "-m", "Modify build.gradle and 2 kt files in B")
+
+            val copier = CompileCacheCopier(logger)
+            val bundle = tempFolder.newFolder("plan-exec-bundle")
+            val manifest = requireNotNull(copier.exportCurrentProjectToBundle(FakeHostBridge(repoA), bundle).manifest)
+            val targetHost = FakeHostBridge(repoB)
+
+            // 1. Auto-recovery feasibility mode rejects build.gradle divergence silently.
+            val autoBuildReject = copier.planImport(
+                bundleDir = bundle,
+                manifest = manifest,
+                targetHost = targetHost,
+                options = ImportPlanOptions(checkAutoRecoveryFeasibility = true, allowChangedBuildFiles = false),
+            )
+            assertTrue("Expected auto-recovery planImport to reject changed build.gradle, got $autoBuildReject", autoBuildReject is ImportPlanResult.Incompatible)
+            assertTrue((autoBuildReject as ImportPlanResult.Incompatible).message.contains("Build files changed"))
+
+            // 2. Auto-recovery feasibility mode with allowChangedBuildFiles=true still rejects TooManyChanges.
+            val autoTmcReject = copier.planImport(
+                bundleDir = bundle,
+                manifest = manifest,
+                targetHost = targetHost,
+                options = ImportPlanOptions(checkAutoRecoveryFeasibility = true, allowChangedBuildFiles = true),
+            )
+            assertTrue("Expected auto-recovery planImport to reject TooManyChanges, got $autoTmcReject", autoTmcReject is ImportPlanResult.Incompatible)
+            assertTrue((autoTmcReject as ImportPlanResult.Incompatible).message.contains("Too many changed source files"))
+
+            // 3. Explicit restore/copy mode (default options) builds PreparedImportPlan with relocated models & executes once.
+            val explicitPlanResult = copier.planImport(bundle, manifest, targetHost)
+            assertTrue("Expected explicit planImport to succeed, got $explicitPlanResult", explicitPlanResult is ImportPlanResult.Ready)
+            val plan = (explicitPlanResult as ImportPlanResult.Ready).plan
+            assertEquals(repoB.canonicalFile, plan.targetProjectDir)
+            assertEquals("feature/plan-exec", plan.targetBranch)
+            assertEquals(1, plan.relocatedIncludedInfos.size)
+            assertEquals(repoB.canonicalFile, plan.relocatedPrimary.modules.getValue("app").projectRootDir)
+
+            val execResult = copier.executeImport(
+                plan = plan,
+                targetHost = targetHost,
+                alreadyHoldsTargetLock = false,
+                requireTargetEmpty = false,
+                verifyBeforeCommit = null,
+                postReloadValidator = null,
+            )
+            assertTrue("Expected executeImport to succeed: ${execResult.message}", execResult.isSuccess)
+            assertEquals("copied", execResult.outcome)
+            assertEquals(1, targetHost.reloadCount)
+            assertEquals(
+                "feature/plan-exec",
+                DeployHistoryData.load(
+                    File(targetHost.pathManager.deployHistoryDbDir, "deploy_history.json"),
+                    isUseCache = false,
+                )?.gitBranch,
+            )
+        } finally {
+            JuggSettings.maxCompileSourceFilePoints = oldMaxPoints
+        }
+    }
+
+    @Test
+    fun `planImport rejects diverged build files even when bundle has stashed build_files and rejects path traversal`() {
+        val repoA = initGitAndroidProject("repo-plan-build-files-a")
+        val repoB = addLinkedWorktree(repoA, "repo-plan-build-files-b", "feature/plan-build-files")
+        seedFullBuildBaseline(repoA)
+
+        // Seed a non-empty build_files/ stash (e.g. stashed AndroidManifest.xml) in source before export.
+        val sourceBuildFilesDir = File(JuggPathManager(repoA).deployHistoryDbDir, "build_files").apply { mkdirs() }
+        File(sourceBuildFilesDir, "app_src_main_AndroidManifest.xml").writeText("<manifest package=\"com.demo\"/>\n")
+
+        val copier = CompileCacheCopier(logger)
+        val bundle = tempFolder.newFolder("plan-build-files-bundle")
+        val manifest = requireNotNull(copier.exportCurrentProjectToBundle(FakeHostBridge(repoA), bundle).manifest)
+        assertTrue(File(bundle, "build_files").listFiles()?.isNotEmpty() == true)
+
+        // Modify app/build.gradle in target B.
+        File(repoB, "app/build.gradle").writeText("// changed in target B\n")
+        runGit(repoB, "add", "app/build.gradle")
+        runGit(repoB, "commit", "-q", "-m", "Update app/build.gradle in B")
+
+        val targetHost = FakeHostBridge(repoB)
+        val rejected = copier.planImport(
+            bundleDir = bundle,
+            manifest = manifest,
+            targetHost = targetHost,
+            options = ImportPlanOptions(checkAutoRecoveryFeasibility = true, allowChangedBuildFiles = false),
+        )
+        assertTrue(
+            "Diverged app/build.gradle must be rejected even when bundle build_files/ is non-empty, got $rejected",
+            rejected is ImportPlanResult.Incompatible && rejected.message.contains("Build files changed"),
+        )
+
+        // Path traversal in manifest metadata must fail fast in planImport before reading files.
+        val maliciousManifest = manifest.copy(includedBuildSnapshotNames = listOf("../escape.json"))
+        val traversalRejected = copier.planImport(bundle, maliciousManifest, targetHost)
+        assertTrue(
+            "Unsafe includedBuildSnapshotNames must be rejected in planImport, got $traversalRejected",
+            traversalRejected is ImportPlanResult.Incompatible && traversalRejected.reason == "sourceInvalid",
+        )
+    }
+
     private fun initGitAndroidProject(name: String): File {
         val dir = tempFolder.newFolder(name)
         File(dir, "settings.gradle").writeText("include ':app'\n")
