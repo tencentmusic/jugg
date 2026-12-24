@@ -2690,6 +2690,122 @@ class CompileCacheSnapshotStoreTest {
         }
     }
 
+    @Test
+    fun `same-branch git pull skips redundant or stale auto-recovery while still recovering newer or broken baselines`() {
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        try {
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
+            val cmd = "./gradlew :app:assembleDebug"
+            val fixture = createBranchSwitchFixture("repo-git-pull-no-restore", cmd)
+            val repo = fixture.repo
+            val git = GitManager.createGitManagerAndTrySearchParent(repo) as GitManager
+            runGit(repo, "checkout", "-q", "-b", "release/10.1.5")
+            seedBaseline(repo, "apk-c1", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            val commitC1 = git.getLastCommitHash()!!
+
+            // Save snapshot S1 of the active baseline C1 on release/10.1.5.
+            fixture.setHostCompiling(false)
+            val save1 = fixture.store.saveSnapshot(null)
+            assertTrue("Expected S1 save to succeed: $save1", save1.isSuccess)
+            fixture.setHostCompiling(true)
+
+            // 1. Simulate `git pull` on the SAME branch modifying build.gradle (C1 -> C2).
+            //    Active baseline is already the intact C1 baseline matching S1: Jugg must NOT pop "Restoring Jugg cache".
+            File(repo, "app/build.gradle").writeText("// pulled build.gradle change C2\n")
+            runGit(repo, "add", "app/build.gradle")
+            runGit(repo, "commit", "-q", "-m", "Pull build.gradle change C2")
+            val commitC2 = git.getLastCommitHash()!!
+            assertNotEquals(commitC1, commitC2)
+
+            val progressTitles = mutableListOf<String>()
+            val dialogOrder = mutableListOf<String>()
+            var canceled: Boolean
+            fun makeHandler(): CompileUiHandler {
+                canceled = false
+                return object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                    override val isRpcMode: Boolean get() = false
+                    override val isCanceled: Boolean get() = canceled
+                    override fun cancel() { canceled = true }
+                    override fun confirmBuildChanges(changedBuildFiles: List<Pair<File, File?>>): com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult {
+                        dialogOrder += "buildChanges"
+                        return com.sickworm.intellij.jugg.compiler.ui.BuildChangesConfirmResult.CANCEL
+                    }
+                    override fun <T> runWithCacheProgress(title: String, action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T): T {
+                        progressTitles += title
+                        return action(com.sickworm.intellij.jugg.compiler.CacheProgressReporter.NOOP)
+                    }
+                }
+            }
+
+            val res1 = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            assertFalse(res1.isSuccess)
+            assertTrue(
+                "Same-branch git pull must not show Restoring Jugg cache for the already-active baseline, got: $progressTitles",
+                progressTitles.isEmpty(),
+            )
+            assertEquals(listOf("buildChanges"), dialogOrder)
+
+            // 2. Active baseline advances via a fresh full build at C2 (newer than older snapshot S1 from C1),
+            //    then another `git pull` advances to C3 modifying build.gradle.
+            //    Jugg must NOT roll back the healthy C2 baseline to stale snapshot S1 (C1).
+            fixture.resetBuildState()
+            Thread.sleep(20)
+            seedBaseline(repo, "apk-c2", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            File(repo, "app/build.gradle").writeText("// pulled build.gradle change C3\n")
+            runGit(repo, "add", "app/build.gradle")
+            runGit(repo, "commit", "-q", "-m", "Pull build.gradle change C3")
+            val commitC3 = git.getLastCommitHash()!!
+            assertNotEquals(commitC2, commitC3)
+
+            progressTitles.clear()
+            dialogOrder.clear()
+            val res2 = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            assertFalse(res2.isSuccess)
+            assertTrue(
+                "Same-branch git pull must not show Restoring Jugg cache for an older stale snapshot, got: $progressTitles",
+                progressTitles.isEmpty(),
+            )
+            assertEquals(listOf("buildChanges"), dialogOrder)
+
+            // 3. Counter-case A: When a sibling worktree already built C3 and saved S3 (matching HEAD=C3),
+            //    auto-recovery MUST trigger and restore S3 without falling back.
+            fixture.resetBuildState()
+            val siblingWt = File(tempFolder.root, "repo-git-pull-sibling-wt")
+            runGit(repo, "worktree", "add", "--detach", siblingWt.absolutePath, commitC3)
+            seedBaseline(siblingWt, "apk-c3", compileCommand = cmd)
+            val siblingStore = CompileCacheSnapshotStore(
+                TestHostBridge(siblingWt, compileTarget = BuildTarget.APP to cmd),
+                logger,
+                fixture.snapshotsDir,
+            )
+            val save3 = siblingStore.saveSnapshot(null)
+            assertTrue("Sibling snapshot at C3 should save: $save3", save3.isSuccess)
+
+            progressTitles.clear()
+            dialogOrder.clear()
+            val res3 = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            assertTrue("Newer sibling snapshot matching HEAD=C3 must auto-recover: $res3", res3.isSuccess)
+            assertFalse(res3.isGradleCompile)
+            assertTrue("Auto-recovery from newer C3 snapshot should show restore progress", progressTitles.any { it.startsWith("Restoring Jugg cache") })
+            assertTrue("Build file dialog must be skipped after auto-recovering C3", dialogOrder.isEmpty())
+
+            // 4. Counter-case B: When active baseline is broken (complete_flag missing),
+            //    auto-recovery MUST still restore the matching snapshot S3 even though same commit/branch.
+            fixture.resetBuildState()
+            File(fixture.pathManager.compileContextDbDir, "complete_flag").delete()
+            assertFalse(fixture.reload())
+            progressTitles.clear()
+            dialogOrder.clear()
+            val res4 = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            assertTrue("Broken active baseline must still auto-recover from matching snapshot: $res4", res4.isSuccess)
+            assertTrue(progressTitles.any { it.startsWith("Restoring Jugg cache") })
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+        }
+    }
+
     private inner class TestHostBridge(
         projectDir: File,
         private val compileTarget: Pair<BuildTarget, String>? = null,

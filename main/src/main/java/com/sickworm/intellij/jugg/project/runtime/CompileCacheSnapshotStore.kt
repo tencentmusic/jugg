@@ -6,8 +6,11 @@ import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.CacheProgressReporter
 import com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo
+import com.sickworm.intellij.jugg.deploy.CompileContextDb
+import com.sickworm.intellij.jugg.deploy.DeployHistoryDb
 import com.sickworm.intellij.jugg.git.GitManager
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
+import com.sickworm.intellij.jugg.project.change.FileChangesHandler
 import com.sickworm.intellij.jugg.project.info.ProjectInfoRelocator.isSameOrChild
 import java.io.File
 import java.io.IOException
@@ -1484,6 +1487,96 @@ class CompileCacheSnapshotStore(
     }
 
     /**
+     * Returns true when [candidate] cannot improve on the project's already-intact active baseline
+     * (either it represents the exact same baseline, or it is a same-branch snapshot that does not match
+     * the current HEAD and is not newer than the active baseline, e.g. after `git pull`).
+     */
+    internal fun isRedundantAutoRecoveryCandidate(candidate: SnapshotIndexEntry): Boolean {
+        return try {
+            val pathManager = host.pathManager
+            if (File(pathManager.juggRootDir, ".dirty").exists()) return false
+            val compileContextDb = CompileContextDb(pathManager.juggRootDir, pathManager.compileContextDbDir, logger)
+            if (compileContextDb.isLastFullCompileFailed || !compileContextDb.hasBeenFullCompiled) return false
+            val fullBuildInfo = compileContextDb.getFullBuildInfoFromDb() ?: return false
+            if (fullBuildInfo.buildTarget.name != candidate.buildTarget ||
+                fullBuildInfo.compileCommand != candidate.compileCommand
+            ) {
+                return false
+            }
+            val currentSettingsRevisions = CompileCacheCopier.readCurrentSettingsRevisions()
+            if (!CompileCacheCopier.isSettingsRevisionCompatible(
+                    CompileCacheCopier.readAppliedSettingsRevisions(pathManager),
+                    currentSettingsRevisions,
+                )
+            ) {
+                return false
+            }
+            if (!pathManager.gradleProjectInfoFile.isFile) return false
+            val compileContextInfo = compileContextDb.readCompileContextReadOnly() ?: return false
+            val hasModuleOutput = compileContextInfo.moduleBuildPathInfos.values.any { info ->
+                info.allBuildPaths.any { it.isFile || (it.isDirectory && it.list()?.isNotEmpty() == true) }
+            }
+            if (!hasModuleOutput) return false
+
+            val canonicalProject = canonicalProjectDir()
+            val historyDb = DeployHistoryDb(
+                projectDir = canonicalProject,
+                dbDir = pathManager.deployHistoryDbDir,
+                fileChangesHandler = FileChangesHandler(canonicalProject, pathManager.juggRootDir, logger),
+                logger = logger,
+            )
+            val deployHistoryData = historyDb.readDeployHistoryDataReadOnly() ?: return false
+            val activeFullCommit = deployHistoryData.fullCompileGitCommitHash?.takeIf { it.isNotBlank() } ?: return false
+            if (!deployHistoryData.hasValidGitHistory) return false
+
+            // 1. Exact same baseline (identical full build + build_files + settings): restoring it is a no-op.
+            val activeBaselineKey = computeActiveBaselineStateKey(
+                compileCommand = fullBuildInfo.compileCommand,
+                buildTarget = fullBuildInfo.buildTarget.name,
+                fullBuildCreatedAt = fullBuildInfo.createdAt,
+                fullCompileGitCommitHash = activeFullCommit,
+                buildFilesDir = File(pathManager.deployHistoryDbDir, "build_files"),
+                settingsRevisions = currentSettingsRevisions,
+            )
+            val candidateBaselineKey = candidate.baselineStateKey ?: resolveSafeSnapshotDir(candidate.relativeDir)
+                ?.let { File(it, "manifest.json") }
+                ?.takeIf { it.isFile }
+                ?.let { readBaselineStateKeyFromManifest(it) }
+            if (candidateBaselineKey != null && candidateBaselineKey == activeBaselineKey) {
+                return true
+            }
+
+            // 2. Same branch as active baseline (e.g. `git pull` moving HEAD forward): skip snapshots that do not
+            //    match the current HEAD when they share the same full-build commit or are older than the active build.
+            val gitManager = GitManager.createGitManagerAndTrySearchParent(canonicalProject) as? GitManager
+                ?: return false
+            if (!gitManager.hasInitGit) return false
+            val currentBranch = gitManager.getCurrentBranchName()
+            val currentHead = gitManager.getLastCommitHash()
+            val activeBranch = deployHistoryData.gitBranch?.takeIf { it.isNotBlank() }
+            val isSameBranch = activeBranch != null &&
+                currentBranch != null &&
+                activeBranch == currentBranch &&
+                candidate.branchName == currentBranch
+            if (isSameBranch &&
+                currentHead != null &&
+                candidate.headCommit != currentHead &&
+                candidate.fullBuildCommit != currentHead &&
+                (candidate.fullBuildCommit == activeFullCommit || candidate.savedAt <= fullBuildInfo.createdAt)
+            ) {
+                return true
+            }
+
+            false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.debug("Unable to determine whether auto-recovery candidate ${candidate.id} is redundant", e)
+            false
+        }
+    }
+
+    /**
      * Attempts a single transactional auto-recovery from [candidate] inside the caller's project write transaction.
      *
      * Treats corrupt metadata or damaged candidate bundles as a miss without blocking normal compilation.
@@ -2601,6 +2694,47 @@ class CompileCacheSnapshotStore(
                 it.buildTarget == buildTarget &&
                 it.compileCommand == compileCommand
         }
+    }
+
+    private fun computeActiveBaselineStateKey(
+        compileCommand: String?,
+        buildTarget: String,
+        fullBuildCreatedAt: Long,
+        fullCompileGitCommitHash: String,
+        buildFilesDir: File,
+        settingsRevisions: SettingsRevisions,
+    ): String {
+        val buildFileChecksums = sortedMapOf<String, String>()
+        if (buildFilesDir.isDirectory) {
+            val rootPath = buildFilesDir.toPath()
+            if (!Files.isSymbolicLink(rootPath)) {
+                Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        return if (attrs.isSymbolicLink) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (!attrs.isSymbolicLink && attrs.isRegularFile) {
+                            val rel = rootPath.relativize(file).toString().replace('\\', '/')
+                            buildFileChecksums[rel] = CompileCacheCopier.sha256File(file.toFile())
+                        }
+                        return FileVisitResult.CONTINUE
+                    }
+                })
+            }
+        }
+        val sb = StringBuilder()
+        sb.append("cmd=").append(compileCommand).append('\n')
+        sb.append("target=").append(buildTarget).append('\n')
+        sb.append("createdAt=").append(fullBuildCreatedAt).append('\n')
+        sb.append("fullCommit=").append(fullCompileGitCommitHash).append('\n')
+        buildFileChecksums.forEach { (k, v) ->
+            sb.append("buildFile=").append(k).append(':').append(v).append('\n')
+        }
+        sb.append("revisions=").append(settingsRevisions.backupClasspathRevision)
+            .append(':').append(settingsRevisions.deviceCompatRevision)
+            .append(':').append(settingsRevisions.nativeSandboxRevision).append('\n')
+        return CompileCacheCopier.sha256String(sb.toString())
     }
 
     private fun readBaselineStateKeyFromManifest(manifestFile: File): String? {

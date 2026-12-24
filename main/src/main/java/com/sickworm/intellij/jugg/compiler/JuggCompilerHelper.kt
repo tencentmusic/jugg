@@ -819,6 +819,11 @@ class JuggCompilerHelper(
         }
 
         val recoveryCandidate = candidate ?: return false
+        if (store.isRedundantAutoRecoveryCandidate(recoveryCandidate)) {
+            logger.debug("Skipping auto-recovery from snapshot ${recoveryCandidate.id} " +
+                    "(originalReason=$originalReason): active baseline already matches or supersedes it.")
+            return false
+        }
 
         // Isolate the candidate reload from any in-flight Git jobs scheduled for the previous baseline.
         gitChangeChecker.cancelAsyncCheck()
