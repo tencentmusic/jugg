@@ -52,6 +52,7 @@ class FileChangesHandler(
     private var scope = Scope(
         allModules = emptyList(),
         compiledModules = emptyList(),
+        compiledModuleRoots = emptyList(),
         buildDirs = emptyList(),
         scanRoots = listOf(projectDir.normalizedPath),
         excludedExternalBuildDirs = emptyList(),
@@ -224,7 +225,15 @@ class FileChangesHandler(
         val excludedExternalBuildDirs = compiledModules.flatMap { module ->
             module.externalBuildInfos.flatMap { it.excludedDirs }
         }.map { it.normalizedPath }.distinct()
-        return Scope(allModules, compiledModules, buildDirs, scanRoots, excludedExternalBuildDirs)
+        val compiledModuleRoots = compiledModules.map { module ->
+            CompiledModuleRoots(
+                module = module,
+                sourceDirs = module.sourceDirs.map { NormalizedRoot(it, it.normalizedPath) },
+                resourceDirs = module.resourceDirs.map { NormalizedRoot(it, it.normalizedPath) },
+                assetsDirs = module.assetsDirs.map { NormalizedRoot(it, it.normalizedPath) },
+            )
+        }
+        return Scope(allModules, compiledModules, compiledModuleRoots, buildDirs, scanRoots, excludedExternalBuildDirs)
     }
 
     private fun shouldExpandDirectory(directory: File): Boolean {
@@ -316,37 +325,85 @@ class FileChangesHandler(
     }
 
     private fun checkSource(file: File): ChangedFile? {
+        val moduleRoots = scope.compiledModuleRoots
+        if (moduleRoots.isEmpty()) {
+            logger.warn("getModules compiledModules not set to FileChangesManager, this should not happened")
+            return null
+        }
+
         val sourcePath = file.normalizedPath
-        getModules().forEach { module ->
-            val baseSourceDir = module.sourceDirs.find { sourcePath.startsWith(it.normalizedPath) }
-            if (baseSourceDir != null) {
-                val type = when (file.extension) {
-                    "java" -> CompileFile.Type.Java
-                    "kt" -> CompileFile.Type.Kotlin
-                    else -> {
-                        logger.debug("source file ${file.name} has invalid extension, ignore")
-                        return null
+        var bestMatch: SourceRootMatch? = null
+        var matchedSourceDirWithUnsupportedExtension = false
+
+        // Prefer the deepest declared root so nested res/assets directories inside sourceDirs are
+        // classified properly; on equal-depth shared roots, keep .java/.kt as source files.
+        moduleRoots.forEach { roots ->
+            val module = roots.module
+            roots.sourceDirs.forEach { root ->
+                if (sourcePath.startsWith(root.path)) {
+                    val type = when (file.extension) {
+                        "java" -> CompileFile.Type.Java
+                        "kt" -> CompileFile.Type.Kotlin
+                        else -> {
+                            matchedSourceDirWithUnsupportedExtension = true
+                            null
+                        }
+                    }
+                    if (type != null) {
+                        bestMatch = selectMoreSpecificMatch(
+                            bestMatch,
+                            SourceRootMatch(type, root.dir, module, depth = root.path.nameCount, priority = 3),
+                        )
                     }
                 }
-                return ChangedFile(type, file, baseSourceDir, module)
             }
 
-            val baseResourceDir = module.resourceDirs.find { file.path.startsWith(it.path) }
-            if (baseResourceDir != null) {
-                if (file.name == ".DS_Store") {
-                    logger.debug("resource file ${file.name} has invalid extension, ignore")
-                    return null
+            roots.resourceDirs.forEach { root ->
+                if (sourcePath.startsWith(root.path)) {
+                    bestMatch = selectMoreSpecificMatch(
+                        bestMatch,
+                        SourceRootMatch(CompileFile.Type.Resource, root.dir, module, depth = root.path.nameCount, priority = 2),
+                    )
                 }
-                return ChangedFile(CompileFile.Type.Resource, file, baseResourceDir, module)
             }
 
-            val baseAssetDir = module.assetsDirs.find { file.path.startsWith(it.path) }
-            if (baseAssetDir != null) {
-                return ChangedFile(CompileFile.Type.Asset, file, baseAssetDir, module)
+            roots.assetsDirs.forEach { root ->
+                if (sourcePath.startsWith(root.path)) {
+                    bestMatch = selectMoreSpecificMatch(
+                        bestMatch,
+                        SourceRootMatch(CompileFile.Type.Asset, root.dir, module, depth = root.path.nameCount, priority = 1),
+                    )
+                }
             }
         }
 
-        return null
+        val match = bestMatch
+        if (match == null) {
+            if (matchedSourceDirWithUnsupportedExtension) {
+                logger.debug("source file ${file.name} has invalid extension, ignore")
+            }
+            return null
+        }
+        if (match.type == CompileFile.Type.Resource && file.name == ".DS_Store") {
+            logger.debug("resource file ${file.name} has invalid extension, ignore")
+            return null
+        }
+        return ChangedFile(match.type, file, match.baseDir, match.module)
+    }
+
+    private fun selectMoreSpecificMatch(
+        current: SourceRootMatch?,
+        candidate: SourceRootMatch,
+    ): SourceRootMatch {
+        if (current == null) {
+            return candidate
+        }
+        return when {
+            candidate.depth > current.depth -> candidate
+            candidate.depth < current.depth -> current
+            candidate.priority > current.priority -> candidate
+            else -> current
+        }
     }
 
     private fun checkBuildFiles(file: File): ChangedFile? {
@@ -479,9 +536,30 @@ class FileChangesHandler(
     private val File.normalizedPath: Path
         get() = toPath().toAbsolutePath().normalize()
 
+    private data class NormalizedRoot(
+        val dir: File,
+        val path: Path,
+    )
+
+    private data class CompiledModuleRoots(
+        val module: ModuleInfo,
+        val sourceDirs: List<NormalizedRoot>,
+        val resourceDirs: List<NormalizedRoot>,
+        val assetsDirs: List<NormalizedRoot>,
+    )
+
+    private data class SourceRootMatch(
+        val type: CompileFile.Type,
+        val baseDir: File,
+        val module: ModuleInfo,
+        val depth: Int,
+        val priority: Int,
+    )
+
     private data class Scope(
         val allModules: List<ModuleInfo>,
         val compiledModules: List<ModuleInfo>,
+        val compiledModuleRoots: List<CompiledModuleRoots>,
         val buildDirs: List<File>,
         val scanRoots: List<Path>,
         val excludedExternalBuildDirs: List<Path>,
