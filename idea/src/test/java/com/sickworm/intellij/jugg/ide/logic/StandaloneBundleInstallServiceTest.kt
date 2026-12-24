@@ -10,11 +10,14 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.mock
 import java.io.File
+import java.net.URL
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.Enumeration
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import javax.tools.ToolProvider
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -364,6 +367,37 @@ class StandaloneBundleInstallServiceTest {
         }
     }
 
+    @Test
+    fun `install propagates ide java home when custom system class loader hides ToolProvider compiler`() {
+        val workDir = Files.createTempDirectory("jugg-install-custom-syscl").toFile()
+        try {
+            val expectedJavaHome = System.getProperty("java.home")
+            val expectedJavaBin = File(expectedJavaHome, if (isWindows()) "bin/java.exe" else "bin/java").path
+            val recordFile = workDir.resolve("recorded-env.txt")
+            val result = runInstallInIsolatedProcess(
+                workDir = workDir,
+                recordFile = recordFile,
+                extraJvmArgs = listOf(
+                    "-Djava.system.class.loader=${PlatformParentSystemClassLoader::class.java.name}",
+                ),
+                configureEnvironment = { env ->
+                    env.remove("JAVA_HOME")
+                    if (!isWindows()) {
+                        env["PATH"] = createMinimalPosixPath(workDir.resolve("minimal-bin")).absolutePath
+                    }
+                },
+            )
+
+            assertEquals(0, result.exitCode, result.output)
+            val recorded = parseRecordedValues(recordFile)
+            assertEquals(expectedJavaHome, recorded["JAVA_HOME"])
+            assertEquals(expectedJavaBin, recorded["JAVA_CMD"])
+            assertEquals("--managed-by=idea", recorded["ARGS"])
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
     private fun runInstallInIsolatedProcess(
         workDir: File,
         recordFile: File,
@@ -583,11 +617,30 @@ class StandaloneBundleInstallServiceTest {
             jarSha256 = mapOf("main.jar" to "sha256"),
         )
 
+    /**
+     * Simulates IntelliJ / Android Studio's PathClassLoader whose parent is PlatformClassLoader rather than
+     * AppClassLoader, causing ToolProvider.getSystemJavaCompiler() to return null even on a complete JDK.
+     */
+    class PlatformParentSystemClassLoader(
+        private val appDelegate: ClassLoader,
+    ) : ClassLoader(getPlatformClassLoader()) {
+        override fun findClass(name: String): Class<*> = appDelegate.loadClass(name)
+
+        override fun findResource(name: String): URL? = appDelegate.getResource(name)
+
+        override fun findResources(name: String): Enumeration<URL> = appDelegate.getResources(name)
+    }
+
     companion object {
         private const val RECORD_FILE_ENV = "JUGG_TEST_RECORD_FILE"
 
         @JvmStatic
         fun main(args: Array<String>) {
+            if (ClassLoader.getSystemClassLoader().javaClass == PlatformParentSystemClassLoader::class.java) {
+                check(ToolProvider.getSystemJavaCompiler() == null) {
+                    "Expected custom system class loader to hide ToolProvider.getSystemJavaCompiler()"
+                }
+            }
             args.getOrNull(2)?.let {
                 // Warm up JDK system module image / Gson before pointing java.home at a synthetic JRE directory.
                 Gson()

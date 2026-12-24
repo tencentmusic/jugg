@@ -1,6 +1,6 @@
 # Engineering: Compatibility and Standalone Runtime
 
-> Last verified: 2026-12-19
+> Last verified: 2026-12-24
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Scope and Entry Points
@@ -48,6 +48,7 @@ Entry points:
 - `[standalone_deployer]` Pins Quail 1 protocol (`schema 1`, hash `c52d6b25`) compiled for Java 11 over ddmlib directly (not adblib). Host-neutral `DexClass` preserves D8 field-reinitialization state. Class-only optimistic swap avoids Activity restart; resource full swap refreshes `AssetManager/Resources` live with one Activity restart.
 - `[JuggResourceManager]` Stages four-ABI installers + metadata atomically under `~/.jugg/resources/deployer/quail` under Global Resource Lock without runtime hash checks (Java/installer mismatches surface at daemon startup; breaking protocol changes need a new migration boundary). AAPT2 uses its own versioned path under `resources/`.
 - `[StandaloneBundleInstallService]` `:cmd_line:standaloneBundle` is SHA-256 content-addressed (Java 11); IDEA's delta bundle omits JARs matching `jugg/lib`. `resolveBundle()` locates it via `(JuggHotUpdateBootstrap::class.java.classLoader as? PluginAwareClassLoader)?.pluginDescriptor` (never `PluginManagerCore.getPlugin` or old plugin IDs). Installer validates JDK 11+/Python 3.7+/hashes, publishes immutable files before atomic manifest switch, then stops old daemons.
+- `[IDE JAVA_HOME propagation]` Probe `ModuleLayer.boot()` for `jdk.compiler` (not `ToolProvider.getSystemJavaCompiler()` alone): AS `PathClassLoader` bypasses `AppClassLoader` and hides `jdk.compiler` from `ToolProvider`.
 - `[StandaloneBootstrap & managedBy]` `StandaloneBootstrap` compiles shared `JuggGlobalPathManager` for `.juggdir` before JAR load and retains active manifest on startup failure. IDEA refreshes installed standalone runtimes regardless of `managedBy` on startup/hot updates only when declared tooling is missing or the embedded bundle is strictly newer by version + `releaseBuildId` (never downgrades).
 - `[Standalone env & ddmlib]` CLI resolves `JAVA_HOME/bin/java` → PATH `java`; SDK resolves `ANDROID_HOME`/`ANDROID_SDK_ROOT`/`sdk.dir`. `StandaloneDeviceManager` uses `initIfNeeded(false)` (so `deployArch` falls back to `dumpsys package` `primaryCpuAbi`) and closes via `AndroidDebugBridge.terminate()`—**never** `disconnectBridge()` (runs global `adb kill-server`).
 - `[POSIX FD & WatchService]` Launcher raises POSIX soft FD limit toward `65536`; `WatchServiceFileChangeMonitor.registerNativeRecursive` retries bare `FILE_TREE` if sensitivity modifier throws `UnsupportedOperationException`, and `refreshChangedFiles()` calls `flushPendingChanges()` past 200 ms debounce.

@@ -9,8 +9,10 @@ import java.io.File
 import com.sickworm.intellij.jugg.project.runtime.JuggGlobalPathManager
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.util.ServiceLoader
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
+import javax.tools.JavaCompiler
 import javax.tools.ToolProvider
 
 /** Installs the embedded standalone Bundle without adding its JARs to the IDEA classpath. */
@@ -120,7 +122,7 @@ object StandaloneBundleInstallService {
     }
 
     private fun resolveIdeJavaHome(isWindows: Boolean): String? {
-        if (Runtime.version().feature() < 11 || ToolProvider.getSystemJavaCompiler() == null) {
+        if (Runtime.version().feature() < 11 || !hasSystemJavaCompiler()) {
             return null
         }
         val javaHome = System.getProperty("java.home")?.takeIf { it.isNotBlank() } ?: return null
@@ -130,6 +132,17 @@ object StandaloneBundleInstallService {
             return null
         }
         return javaHome
+    }
+
+    private fun hasSystemJavaCompiler(): Boolean {
+        if (ToolProvider.getSystemJavaCompiler() != null) {
+            return true
+        }
+        // Android Studio sets java.system.class.loader=PathClassLoader (parented to PlatformClassLoader),
+        // so ToolProvider.getSystemJavaCompiler() misses AppClassLoader's jdk.compiler even on a complete JBRSDK.
+        return ServiceLoader.load(ModuleLayer.boot(), JavaCompiler::class.java)
+            .stream()
+            .anyMatch { it.type().module.name == "jdk.compiler" }
     }
 
     private fun isExecutable(file: File, isWindows: Boolean): Boolean {
