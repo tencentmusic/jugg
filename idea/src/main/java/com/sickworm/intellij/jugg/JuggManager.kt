@@ -87,9 +87,11 @@ import com.sickworm.intellij.jugg.project.dependency.IDependencyChangeManager
 import com.sickworm.intellij.jugg.project.dependency.create
 import com.sickworm.intellij.jugg.project.info.ProjectInfoReader
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.CacheOperationResult
 import com.sickworm.intellij.jugg.project.runtime.CliRunConfigurationStore
 import com.sickworm.intellij.jugg.project.runtime.CompileCacheCopier
 import com.sickworm.intellij.jugg.project.runtime.CompileCacheSnapshotStore
+import com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshotInventory
 import com.sickworm.intellij.jugg.project.runtime.ICompileCacheHostBridge
 import com.sickworm.intellij.jugg.project.runtime.ILiveCacheSourceHost
 import com.sickworm.intellij.jugg.project.runtime.IdeaCliRunConfigurationManager
@@ -946,6 +948,22 @@ class JuggManager @TestOnly constructor(
         dependencyChangeManager.onUpdateChangedBuildFiles(deployFileManager.getUndeployedFiles()
             .filter { it.type == CompileFile.Type.BuildFile }.map { it.file })
         success
+    }
+
+    fun loadCacheSnapshotInventory(): ManagedCacheSnapshotInventory {
+        return cacheSnapshotStore.loadManagedInventory()
+    }
+
+    fun measureCacheSnapshotDirBytes(dir: File): Long? {
+        return cacheSnapshotStore.measureDirectorySizeBytes(dir)
+    }
+
+    fun saveCacheSnapshot(name: String?): CacheOperationResult {
+        return cacheSnapshotStore.saveSnapshot(name)
+    }
+
+    fun dropCacheSnapshot(id: String): CacheOperationResult {
+        return cacheSnapshotStore.dropSnapshot(id)
     }
 
     override fun getJuggControlPanel(page: String): JComponent {

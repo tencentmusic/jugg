@@ -95,6 +95,15 @@ class CompileCacheSnapshotStore(
             val hash = CompileCacheCopier.sha256String(name).take(16)
             return "named_$hash"
         }
+
+        fun formatBytes(bytes: Long): String {
+            return when {
+                bytes >= BYTES_PER_GIB -> String.format(Locale.ROOT, "%.2f GiB", bytes.toDouble() / BYTES_PER_GIB)
+                bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MiB", bytes.toDouble() / (1024L * 1024L))
+                bytes >= 1024L -> String.format(Locale.ROOT, "%.1f KiB", bytes.toDouble() / 1024L)
+                else -> "$bytes B"
+            }
+        }
     }
 
     private class ActiveJvmLease(
@@ -1081,6 +1090,101 @@ class CompileCacheSnapshotStore(
         )
     }
 
+    /**
+     * Metadata-only snapshot inventory across all projects for IDE management UI.
+     * Does not walk snapshot directories so callers can render the list first and compute folder sizes asynchronously.
+     */
+    fun loadManagedInventory(): ManagedCacheSnapshotInventory {
+        val canonicalProject = canonicalProjectDir()
+        val gitManager = GitManager.createGitManagerAndTrySearchParent(canonicalProject) as? GitManager
+        val currentProjectKey = if (gitManager?.hasInitGit == true) {
+            computeProjectKey(canonicalProject, gitManager.commonGitDir)
+        } else {
+            computeProjectKey(canonicalProject, null)
+        }
+        val maxPerProject = JuggSettings.maxCacheSnapshotsPerProject.coerceAtLeast(1)
+        val maxTotalGiB = JuggSettings.maxCacheSnapshotSizeGiB.coerceAtLeast(1)
+
+        val index = try {
+            readIndexStrict()
+        } catch (e: CorruptSnapshotIndexException) {
+            logger.warn("Cannot load managed snapshot inventory because index is corrupted: ${e.message}", e)
+            return ManagedCacheSnapshotInventory(
+                snapshotsRootDir = snapshotsRootDir,
+                snapshots = emptyList(),
+                pendingCleanupDirs = emptyList(),
+                maxSnapshotsPerProject = maxPerProject,
+                maxTotalSizeGiB = maxTotalGiB,
+                indexError = e.message ?: "Cache snapshot index is corrupted.",
+            )
+        }
+
+        val managedSnapshots = index.snapshots.map { entry ->
+            ManagedCacheSnapshot(
+                id = entry.id,
+                projectKey = entry.projectKey,
+                projectDir = entry.projectDir,
+                gitCommonDir = entry.gitCommonDir,
+                isCurrentProject = entry.projectKey == currentProjectKey,
+                projectExists = File(entry.projectDir).isDirectory,
+                name = entry.name,
+                isProtected = entry.isProtected,
+                branchName = entry.branchName,
+                headCommit = entry.headCommit,
+                fullBuildCommit = entry.fullBuildCommit,
+                appModuleName = entry.appModuleName,
+                buildVariant = entry.buildVariant,
+                buildTarget = entry.buildTarget,
+                compileCommand = entry.compileCommand,
+                savedAt = entry.savedAt,
+                lastUsedAt = entry.lastUsedAt,
+                indexedSizeBytes = entry.logicalSizeBytes,
+                snapshotDir = resolveSafeSnapshotDir(entry.relativeDir),
+            )
+        }.sortedWith(
+            compareByDescending<ManagedCacheSnapshot> { it.isCurrentProject }
+                .thenBy { it.projectDir }
+                .thenByDescending { it.lastUsedAt }
+                .thenByDescending { it.savedAt },
+        )
+
+        val pendingDirs = index.pendingCleanup.mapNotNull(::resolveSafeSnapshotDir)
+        return ManagedCacheSnapshotInventory(
+            snapshotsRootDir = snapshotsRootDir,
+            snapshots = managedSnapshots,
+            pendingCleanupDirs = pendingDirs,
+            maxSnapshotsPerProject = maxPerProject,
+            maxTotalSizeGiB = maxTotalGiB,
+        )
+    }
+
+    /**
+     * Measures the logical byte size of regular non-symlink files inside a managed directory under [snapshotsRootDir].
+     * Returns `null` if the directory does not exist, is a symlink, or lies outside [snapshotsRootDir].
+     */
+    fun measureDirectorySizeBytes(dir: File): Long? {
+        return try {
+            val rootPath = snapshotsRootDir.toPath().toAbsolutePath().normalize()
+            if (!Files.isDirectory(rootPath, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(rootPath)) {
+                return null
+            }
+            val targetPath = dir.toPath().toAbsolutePath().normalize()
+            if (!Files.isDirectory(targetPath, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(targetPath)) {
+                return null
+            }
+            val realRoot = rootPath.toRealPath()
+            val realTarget = targetPath.toRealPath()
+            if (!realTarget.startsWith(realRoot) || realTarget == realRoot) {
+                return null
+            }
+            measureSafeTreeBytes(realTarget)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override fun dropSnapshot(id: String): CacheOperationResult {
         val trimmedId = id.trim()
         if (!VALID_SNAPSHOT_ID.matches(trimmedId)) {
@@ -1904,16 +2008,22 @@ class CompileCacheSnapshotStore(
 
     private fun measureSafeTreeBytes(root: Path): Long {
         var total = 0L
-        runCatching {
+        try {
             Files.walkFileTree(
                 root,
                 object : SimpleFileVisitor<Path>() {
                     override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (Thread.currentThread().isInterrupted) {
+                            throw CancellationException("Directory size measurement canceled")
+                        }
                         if (attrs.isSymbolicLink) return FileVisitResult.SKIP_SUBTREE
                         return FileVisitResult.CONTINUE
                     }
 
                     override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (Thread.currentThread().isInterrupted) {
+                            throw CancellationException("Directory size measurement canceled")
+                        }
                         if (attrs.isRegularFile && !attrs.isSymbolicLink) {
                             total += attrs.size()
                         }
@@ -1925,6 +2035,10 @@ class CompileCacheSnapshotStore(
                     }
                 },
             )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort directory scan; partial unreadable entries do not fail the whole scan.
         }
         return total
     }
@@ -2305,14 +2419,6 @@ class CompileCacheSnapshotStore(
         return if (!entry.branchName.isNullOrBlank()) "$base (${entry.branchName})" else base
     }
 
-    private fun formatBytes(bytes: Long): String {
-        return when {
-            bytes >= BYTES_PER_GIB -> String.format(Locale.ROOT, "%.2f GiB", bytes.toDouble() / BYTES_PER_GIB)
-            bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MiB", bytes.toDouble() / (1024L * 1024L))
-            bytes >= 1024L -> String.format(Locale.ROOT, "%.1f KiB", bytes.toDouble() / 1024L)
-            else -> "$bytes B"
-        }
-    }
 
     private data class AcquiredSnapshotLease(
         val entry: SnapshotIndexEntry,
@@ -2432,4 +2538,35 @@ data class SnapshotIndexEntry(
     val lastUsedAt: Long,
     val relativeDir: String,
     val quickStateKey: String? = null,
+)
+
+data class ManagedCacheSnapshot(
+    val id: String,
+    val projectKey: String,
+    val projectDir: String,
+    val gitCommonDir: String,
+    val isCurrentProject: Boolean,
+    val projectExists: Boolean,
+    val name: String?,
+    val isProtected: Boolean,
+    val branchName: String?,
+    val headCommit: String,
+    val fullBuildCommit: String,
+    val appModuleName: String,
+    val buildVariant: String,
+    val buildTarget: String,
+    val compileCommand: String,
+    val savedAt: Long,
+    val lastUsedAt: Long,
+    val indexedSizeBytes: Long,
+    val snapshotDir: File?,
+)
+
+data class ManagedCacheSnapshotInventory(
+    val snapshotsRootDir: File,
+    val snapshots: List<ManagedCacheSnapshot>,
+    val pendingCleanupDirs: List<File>,
+    val maxSnapshotsPerProject: Int,
+    val maxTotalSizeGiB: Int,
+    val indexError: String? = null,
 )

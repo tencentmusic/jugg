@@ -87,6 +87,8 @@ The Settings page lets you adjust common runtime behavior:
 
 Settings share their descriptions and confirmations with `jugg settings`. They apply globally across projects. Backup classpath changes invalidate each project’s old baseline before its next operation; device compatibility changes schedule reinstall. See [CLI commands](../reference/cli-commands.md#global-settings).
 
+Under `Cache snapshots`, you can configure branch/command-switch backup behavior and snapshot quotas, click `Back up now…` to manually save the current baseline (optionally as a protected named snapshot), or click `Manage…` to open the Cache snapshots manager. The manager lists all saved snapshots across repositories (with repository path, branch or detached commit, variant, and protection status), calculates actual snapshot folder sizes asynchronously, and lets you save the current baseline (`Save current…`), open snapshot directories in the system file manager, or delete unused snapshots safely.
+
 You can also install the CLI and Agent Skills, check for updates, or run `Clear Jugg build` to reinitialize the project.
 
 > [!WARNING]

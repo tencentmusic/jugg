@@ -386,7 +386,8 @@ class JuggControlPanel(
             settingGroup("Cache snapshots", "cacheSnapshots",
                 createCacheBackupPolicyRow(),
                 createCacheMaxSnapshotsRow(),
-                createCacheMaxSizeGiBRow()),
+                createCacheMaxSizeGiBRow(),
+                createCacheSnapshotActionsRow()),
             settingGroup("Integrations", "integrations",
                 settingAction("Install CLI and agent skills", "Install the Jugg CLI, agent skills, hooks, and required permissions.", "Install…", controller::installSkills),
                 settingAction("Check Jugg updates", "Check whether a newer Jugg plugin is available.", "Check now", controller::checkUpdates),
@@ -507,6 +508,21 @@ class JuggControlPanel(
         }
         maxCacheSizeGiBSpinner = spinner
         return settingRow(definition.label, definition.description, spinner)
+    }
+
+    private fun createCacheSnapshotActionsRow(): JComponent {
+        val backUpLink = ActionLink("Back up now…") { controller.backupCurrentCacheSnapshot() }.apply {
+            name = "settings.cacheSnapshots.backUp"
+        }
+        val manageLink = ActionLink("Manage…") { controller.manageCacheSnapshots() }.apply {
+            name = "settings.cacheSnapshots.manage"
+        }
+        return JPanel(HorizontalLayout(JBUI.scale(16))).transparent().apply {
+            name = "Back up now Manage cache snapshots"
+            border = JBUI.Borders.empty(6, 4)
+            add(backUpLink)
+            add(manageLink)
+        }
     }
 
     private fun settingAction(label: String, help: String, text: String, action: () -> Unit): JComponent {

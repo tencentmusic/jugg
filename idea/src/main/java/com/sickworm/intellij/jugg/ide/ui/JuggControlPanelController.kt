@@ -3,6 +3,7 @@ package com.sickworm.intellij.jugg.ide.ui
 import com.intellij.execution.RunManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.sickworm.intellij.jugg.JuggManager
 import com.sickworm.intellij.jugg.compiler.CompileFile
@@ -23,11 +24,15 @@ import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.ide.controlpanel.JuggControlPanelModel
 import com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent
 import com.sickworm.intellij.jugg.project.change.ChangedFile
+import com.sickworm.intellij.jugg.project.runtime.CacheOperationResult
+import com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshotInventory
+import com.sickworm.intellij.jugg.server.protocols.NotificationData
 import com.sickworm.intellij.jugg.logger.getInstance
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JComponent
@@ -49,6 +54,7 @@ open class JuggControlPanelController(
     private var panel: JuggControlPanel? = null
     private var syncEventTaskId: String? = null
     private val deviceRefreshPending = AtomicBoolean()
+    private val cacheBackupInProgress = AtomicBoolean()
     @Volatile private var isCleared = false
 
     open fun getPanel(page: String): JComponent {
@@ -99,6 +105,87 @@ open class JuggControlPanelController(
 
     fun manageFileChanges() {
         FileChangeManagerDialog(project, this).show()
+    }
+
+    open fun manageCacheSnapshots() {
+        recordUserAction("Manage cache snapshots")
+        CacheSnapshotManagerDialog(project, this).show()
+    }
+
+    open fun backupCurrentCacheSnapshot() {
+        if (isCleared || project.isDisposed || !manager.isActive) return
+        if (!cacheBackupInProgress.compareAndSet(false, true)) {
+            JuggCommonNotification(project).show(
+                NotificationData("Cache snapshot backup in progress", "Please wait for the current snapshot backup to finish.", null, null, false),
+            )
+            return
+        }
+        val input = try {
+            Messages.showInputDialog(
+                project,
+                "Optional snapshot name (protected from automatic eviction). Leave blank to save under the current branch slot.",
+                "Back up cache snapshot",
+                null,
+            )
+        } catch (e: Exception) {
+            cacheBackupInProgress.set(false)
+            throw e
+        }
+        if (input == null) {
+            cacheBackupInProgress.set(false)
+            return
+        }
+        val normalizedName = input.trim().takeIf { it.isNotEmpty() }
+        manager.launch(Dispatchers.IO) {
+            val outcome: Pair<CacheOperationResult?, String?> = try {
+                saveCacheSnapshot(normalizedName) to null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn("Back up cache snapshot failed", e)
+                null to (e.message ?: e.javaClass.simpleName)
+            } finally {
+                cacheBackupInProgress.set(false)
+            }
+            SwingUtilities.invokeLater {
+                if (isCleared || project.isDisposed) return@invokeLater
+                val (result, errorMessage) = outcome
+                if (result == null) {
+                    CommonErrorDialog.show(project, "Back up cache snapshot failed", errorMessage.orEmpty())
+                } else if (result.isSuccess) {
+                    JuggCommonNotification(project).show(
+                        NotificationData("Cache snapshot saved", result.message, null, null, false),
+                    )
+                } else {
+                    CommonErrorDialog.show(project, "Back up cache snapshot failed", result.message)
+                }
+            }
+        }
+    }
+
+    open fun loadCacheSnapshotInventory(): ManagedCacheSnapshotInventory = manager.loadCacheSnapshotInventory()
+
+    open fun measureCacheSnapshotDirBytes(dir: File): Long? = manager.measureCacheSnapshotDirBytes(dir)
+
+    open fun saveCacheSnapshot(name: String?): CacheOperationResult {
+        val result = manager.saveCacheSnapshot(name)
+        val detail = name?.takeIf { it.isNotBlank() }?.let { "$it (${result.outcome})" } ?: result.outcome
+        emitUserAction(
+            title = "Save cache snapshot",
+            detail = detail,
+            status = if (result.isSuccess) JuggEvent.Status.SUCCEEDED else JuggEvent.Status.FAILED,
+        )
+        return result
+    }
+
+    open fun dropCacheSnapshot(id: String): CacheOperationResult {
+        val result = manager.dropCacheSnapshot(id)
+        emitUserAction(
+            title = "Delete cache snapshot",
+            detail = "$id (${result.outcome})",
+            status = if (result.isSuccess) JuggEvent.Status.SUCCEEDED else JuggEvent.Status.FAILED,
+        )
+        return result
     }
 
     fun fileChangeCandidates(): List<ChangedFile> = deployFileManager.getFileChangeCandidates()

@@ -2078,6 +2078,91 @@ class CompileCacheSnapshotStoreTest {
         }
     }
 
+    @Test
+    fun `loadManagedInventory returns cross-repo snapshots with safe dirs and degrades cleanly on corrupt index`() {
+        val snapshotsDir = tempFolder.newFolder("snapshots-managed-inventory")
+        val repo1 = initGitRepo("managed-repo-1")
+        seedBaseline(repo1, "apk-repo1")
+        val store1 = CompileCacheSnapshotStore(TestHostBridge(repo1), logger, snapshotsDir)
+        val save1 = store1.saveSnapshot(null)
+        assertTrue(save1.isSuccess)
+        val snap1Id = save1.data["snapshotId"] as String
+
+        val repo2 = initGitRepo("managed-repo-2")
+        seedBaseline(repo2, "apk-repo2")
+        val store2 = CompileCacheSnapshotStore(TestHostBridge(repo2), logger, snapshotsDir)
+        val save2 = store2.saveSnapshot("release-base")
+        assertTrue(save2.isSuccess)
+        val snap2Id = save2.data["snapshotId"] as String
+        repo2.deleteRecursively()
+
+        val inventory = store1.loadManagedInventory()
+        assertNull(inventory.indexError)
+        assertEquals(snapshotsDir, inventory.snapshotsRootDir)
+        assertEquals(2, inventory.snapshots.size)
+        // Current project snapshots are ordered before other projects.
+        assertEquals(snap1Id, inventory.snapshots[0].id)
+        assertTrue(inventory.snapshots[0].isCurrentProject)
+        assertTrue(inventory.snapshots[0].projectExists)
+        assertTrue(inventory.snapshots[0].snapshotDir?.isDirectory == true)
+        assertEquals("main", inventory.snapshots[0].branchName)
+
+        assertEquals(snap2Id, inventory.snapshots[1].id)
+        assertFalse(inventory.snapshots[1].isCurrentProject)
+        assertFalse(inventory.snapshots[1].projectExists)
+        assertEquals("release-base", inventory.snapshots[1].name)
+        assertTrue(inventory.snapshots[1].isProtected)
+        assertTrue(inventory.snapshots[1].snapshotDir?.isDirectory == true)
+
+        // Corrupt index degrades cleanly to indexError without throwing.
+        File(snapshotsDir, "index.json").writeText("{not-valid-json")
+        val corrupted = store1.loadManagedInventory()
+        assertNotNull(corrupted.indexError)
+        assertTrue(corrupted.snapshots.isEmpty())
+    }
+
+    @Test
+    fun `measureDirectorySizeBytes counts regular files skips symlinks and rejects escaping paths`() {
+        val snapshotsDir = tempFolder.newFolder("snapshots-measure-dir")
+        val repo = initGitRepo("managed-repo-size")
+        seedBaseline(repo, "apk-size")
+        val store = CompileCacheSnapshotStore(TestHostBridge(repo), logger, snapshotsDir)
+        val saved = store.saveSnapshot(null)
+        assertTrue(saved.isSuccess)
+
+        val inventory = store.loadManagedInventory()
+        val snapDir = inventory.snapshots.single().snapshotDir!!
+        val baselineSize = store.measureDirectorySizeBytes(snapDir)
+        assertNotNull(baselineSize)
+
+        val extraFile = File(snapDir, "nested/extra.bin").apply {
+            parentFile.mkdirs()
+            writeBytes(ByteArray(4096) { 1 })
+        }
+        val withExtraFile = store.measureDirectorySizeBytes(snapDir)
+        assertEquals(baselineSize!! + 4096L, withExtraFile)
+
+        // Adding file and directory symlinks pointing to outside files must not change measured size.
+        val outsideFile = tempFolder.newFile("outside-large.bin").apply {
+            writeBytes(ByteArray(16384) { 2 })
+        }
+        val outsideDir = tempFolder.newFolder("outside-large-dir")
+        File(outsideDir, "nested-outside.bin").writeBytes(ByteArray(32768) { 3 })
+        Files.createSymbolicLink(File(snapDir, "escape-file-link").toPath(), outsideFile.toPath())
+        Files.createSymbolicLink(File(snapDir, "escape-dir-link").toPath(), outsideDir.toPath())
+
+        val afterSymlinks = store.measureDirectorySizeBytes(snapDir)
+        assertEquals("Symlinked files and directories must be excluded from size calculation", withExtraFile, afterSymlinks)
+
+        extraFile.delete()
+        assertEquals(baselineSize, store.measureDirectorySizeBytes(snapDir))
+
+        // Missing directory inside root returns null; root itself or outside directories are rejected (null).
+        assertNull(store.measureDirectorySizeBytes(File(snapshotsDir, "does-not-exist")))
+        assertNull(store.measureDirectorySizeBytes(snapshotsDir))
+        assertNull(store.measureDirectorySizeBytes(tempFolder.root))
+    }
+
     private inner class TestHostBridge(
         projectDir: File,
         private val compileTarget: Pair<BuildTarget, String>? = null,

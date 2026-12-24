@@ -337,6 +337,420 @@ class JuggControlPanelControllerTest {
         }
     }
 
+    @Test
+    fun `cache snapshots settings group exposes Back up now and Manage links wired to controller`() {
+        val mockController = Mockito.mock(JuggControlPanelController::class.java)
+        val model = com.sickworm.intellij.jugg.ide.controlpanel.JuggControlPanelModel()
+        SwingUtilities.invokeAndWait {
+            val panel = JuggControlPanel(Mockito.mock(Project::class.java), model, mockController)
+            try {
+                val group = findComponentByName(panel, "settings.group.cacheSnapshots")
+                assertTrue("Cache snapshots settings group must exist", group != null)
+                val links = findActionLinks(group!!)
+                val backUpLink = links.firstOrNull { it.text == "Back up now…" }
+                val manageLink = links.firstOrNull { it.text == "Manage…" }
+                assertTrue("Back up now… ActionLink must exist in Cache snapshots group", backUpLink != null)
+                assertTrue("Manage… ActionLink must exist in Cache snapshots group", manageLink != null)
+                backUpLink!!.doClick()
+                manageLink!!.doClick()
+                Mockito.verify(mockController).backupCurrentCacheSnapshot()
+                Mockito.verify(mockController).manageCacheSnapshots()
+            } finally {
+                com.intellij.openapi.util.Disposer.dispose(panel)
+            }
+        }
+    }
+
+    @Test
+    fun `cache snapshot manager dialog loads list then calculates folder sizes asynchronously and supports save and delete`() {
+        val rootDir = temporaryFolder.newFolder("cache-snapshots")
+        val snapDir1 = java.io.File(rootDir, "repoA/slot1/snap_20261224000001_aaaaaaaa").apply { mkdirs() }
+        val snapDir2 = java.io.File(rootDir, "repoB/slot2/snap_20261224000002_bbbbbbbb").apply { mkdirs() }
+        val snap1 = com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshot(
+            id = "snap_20261224000001_aaaaaaaa",
+            projectKey = "repoA_1111",
+            projectDir = "/work/repoA",
+            gitCommonDir = "/work/repoA/.git",
+            isCurrentProject = true,
+            projectExists = true,
+            name = null,
+            isProtected = false,
+            branchName = "main",
+            headCommit = "1234567890abcdef",
+            fullBuildCommit = "1234567890abcdef",
+            appModuleName = "app",
+            buildVariant = "freeDebug",
+            buildTarget = "APP",
+            compileCommand = "./gradlew :app:assembleFreeDebug",
+            savedAt = 1_700_000_000_000L,
+            lastUsedAt = 1_700_000_000_000L,
+            indexedSizeBytes = 2048L,
+            snapshotDir = snapDir1,
+        )
+        val snap2 = com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshot(
+            id = "snap_20261224000002_bbbbbbbb",
+            projectKey = "repoB_2222",
+            projectDir = "/work/repoB",
+            gitCommonDir = "/work/repoB/.git",
+            isCurrentProject = false,
+            projectExists = false,
+            name = "release-cut",
+            isProtected = true,
+            branchName = "release/1.0",
+            headCommit = "abcdef1234567890",
+            fullBuildCommit = "abcdef1234567890",
+            appModuleName = "app",
+            buildVariant = "proDebug",
+            buildTarget = "APP",
+            compileCommand = "./gradlew :app:assembleProDebug",
+            savedAt = 1_700_000_000_000L,
+            lastUsedAt = 1_700_000_000_000L,
+            indexedSizeBytes = 4096L,
+            snapshotDir = snapDir2,
+        )
+        val initialInventory = com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshotInventory(
+            snapshotsRootDir = rootDir,
+            snapshots = listOf(snap1, snap2),
+            pendingCleanupDirs = emptyList(),
+            maxSnapshotsPerProject = 3,
+            maxTotalSizeGiB = 10,
+        )
+
+        val sizeStarted = CountDownLatch(1)
+        val releaseSize = CountDownLatch(1)
+        val dialogController = Mockito.mock(JuggControlPanelController::class.java)
+        Mockito.`when`(dialogController.loadCacheSnapshotInventory()).thenReturn(initialInventory)
+        Mockito.`when`(dialogController.measureCacheSnapshotDirBytes(snapDir1)).thenAnswer {
+            sizeStarted.countDown()
+            releaseSize.await(5, TimeUnit.SECONDS)
+            2L * 1024L * 1024L
+        }
+        Mockito.`when`(dialogController.measureCacheSnapshotDirBytes(snapDir2)).thenReturn(3L * 1024L * 1024L)
+        Mockito.`when`(dialogController.dropCacheSnapshot(snap2.id)).thenReturn(
+            com.sickworm.intellij.jugg.project.runtime.CacheOperationResult(
+                isSuccess = false,
+                outcome = "failed",
+                reason = "snapshotBusy",
+                message = "Snapshot ${snap2.id} is currently being saved or restored.",
+            ),
+        )
+        Mockito.`when`(dialogController.dropCacheSnapshot(snap1.id)).thenReturn(
+            com.sickworm.intellij.jugg.project.runtime.CacheOperationResult(
+                isSuccess = true,
+                outcome = "dropped",
+                message = "Dropped snapshot ${snap1.id}.",
+            ),
+        )
+        Mockito.`when`(dialogController.saveCacheSnapshot("manual-base")).thenReturn(
+            com.sickworm.intellij.jugg.project.runtime.CacheOperationResult(
+                isSuccess = true,
+                outcome = "saved",
+                message = "Saved snapshot snap_new.",
+            ),
+        )
+
+        lateinit var dialog: CacheSnapshotManagerDialog
+        lateinit var dialogRoot: java.awt.Component
+        SwingUtilities.invokeAndWait {
+            dialog = CacheSnapshotManagerDialog(Mockito.mock(Project::class.java), dialogController)
+            dialogRoot = topAncestor(dialog.preferredFocusedComponent)
+        }
+        try {
+            assertTrue("Async directory size measurement must start in background", sizeStarted.await(5, TimeUnit.SECONDS))
+            waitForUiCondition("Initial list should render before size calculation finishes") {
+                val summary = findLabelText(dialogRoot, "cacheSnapshots.summary")
+                val sizeText = findLabelText(dialogRoot, "cacheSnapshots.size.${snap1.id}")
+                summary.contains("2 snapshots") && summary.contains("2 repositories") && sizeText == "Calculating…"
+            }
+
+            releaseSize.countDown()
+            waitForUiCondition("Measured sizes and total should update asynchronously") {
+                val summary = findLabelText(dialogRoot, "cacheSnapshots.summary")
+                val size1 = findLabelText(dialogRoot, "cacheSnapshots.size.${snap1.id}")
+                val size2 = findLabelText(dialogRoot, "cacheSnapshots.size.${snap2.id}")
+                size1 == "2.0 MiB" && size2 == "3.0 MiB" && summary.contains("5.0 MiB")
+            }
+
+            // Failed delete (snapshotBusy) keeps the row and reports the error cleanly.
+            SwingUtilities.invokeAndWait {
+                Mockito.mockConstruction(CommonConfirmDialog::class.java) { confirmDialog, _ ->
+                    Mockito.`when`(confirmDialog.showAndGet()).thenReturn(true)
+                }.use {
+                    findButtonByName(dialogRoot, "cacheSnapshots.delete.${snap2.id}")!!.doClick()
+                }
+            }
+            waitForUiCondition("Busy delete must report error and keep row") {
+                findLabelText(dialogRoot, "cacheSnapshots.status").contains("currently being saved or restored") &&
+                    findButtonByName(dialogRoot, "cacheSnapshots.delete.${snap2.id}") != null
+            }
+
+            // Successful delete removes the row and updates summary count and total size.
+            SwingUtilities.invokeAndWait {
+                Mockito.mockConstruction(CommonConfirmDialog::class.java) { confirmDialog, _ ->
+                    Mockito.`when`(confirmDialog.showAndGet()).thenReturn(true)
+                }.use {
+                    findButtonByName(dialogRoot, "cacheSnapshots.delete.${snap1.id}")!!.doClick()
+                }
+            }
+            waitForUiCondition("Successful delete must remove row and reduce summary") {
+                val summary = findLabelText(dialogRoot, "cacheSnapshots.summary")
+                findButtonByName(dialogRoot, "cacheSnapshots.delete.${snap1.id}") == null &&
+                    summary.contains("1 snapshot") && summary.contains("3.0 MiB")
+            }
+
+            // Save current baseline triggers controller.saveCacheSnapshot and reloads inventory.
+            SwingUtilities.invokeAndWait {
+                Mockito.mockStatic(com.intellij.openapi.ui.Messages::class.java).use { messages ->
+                    messages.`when`<String?> {
+                        com.intellij.openapi.ui.Messages.showInputDialog(
+                            Mockito.any(Project::class.java),
+                            Mockito.anyString(),
+                            Mockito.anyString(),
+                            Mockito.isNull(),
+                        )
+                    }.thenReturn("manual-base")
+                    findButtonByName(dialogRoot, "cacheSnapshots.saveCurrent")!!.doClick()
+                }
+            }
+            waitForUiCondition("Save current must display saved message") {
+                findLabelText(dialogRoot, "cacheSnapshots.status").contains("Saved snapshot snap_new")
+            }
+            Mockito.verify(dialogController).saveCacheSnapshot("manual-base")
+        } finally {
+            releaseSize.countDown()
+            SwingUtilities.invokeAndWait {
+                com.intellij.openapi.util.Disposer.dispose(dialog.disposable)
+            }
+        }
+    }
+
+    @Test
+    fun `backupCurrentCacheSnapshot saves named baseline asynchronously and records user action`() {
+        val project = Mockito.mock(Project::class.java)
+        val manager = Mockito.mock(JuggManager::class.java)
+        Mockito.`when`(manager.coroutineContext).thenReturn(scope.coroutineContext)
+        val saveCalled = CountDownLatch(1)
+        Mockito.`when`(manager.saveCacheSnapshot("manual-base")).thenAnswer {
+            saveCalled.countDown()
+            com.sickworm.intellij.jugg.project.runtime.CacheOperationResult(
+                isSuccess = true,
+                outcome = "saved",
+                message = "Saved snapshot snap_new.",
+            )
+        }
+        val backupController = JuggControlPanelController(
+            project = project,
+            manager = manager,
+            deployTargetManager = targetManager,
+            deployHistoryManager = Mockito.mock(IDeployHistoryManager::class.java),
+            deployFileManager = Mockito.mock(DeployFileManager::class.java),
+            logger = TestGlobal.logger,
+        )
+        SwingUtilities.invokeAndWait {
+            Mockito.mockStatic(com.intellij.openapi.ui.Messages::class.java).use { messages ->
+                messages.`when`<String?> {
+                    com.intellij.openapi.ui.Messages.showInputDialog(
+                        Mockito.eq(project),
+                        Mockito.anyString(),
+                        Mockito.anyString(),
+                        Mockito.isNull(),
+                    )
+                }.thenReturn("  manual-base  ")
+                backupController.backupCurrentCacheSnapshot()
+            }
+        }
+        assertTrue("saveCacheSnapshot must run asynchronously", saveCalled.await(5, TimeUnit.SECONDS))
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline &&
+            backupController.model.snapshot().recentEvents.none { it.title == "Save cache snapshot" }
+        ) {
+            Thread.sleep(25)
+        }
+        val event = backupController.model.snapshot().recentEvents.firstOrNull { it.title == "Save cache snapshot" }
+        assertTrue("Save user action should be recorded", event != null && event.detail == "manual-base (saved)")
+        Mockito.verify(manager).saveCacheSnapshot("manual-base")
+    }
+
+    @Test
+    fun `cache snapshot manager dialog cancels in-flight size scan on dispose`() {
+        val rootDir = temporaryFolder.newFolder("cache-snapshots-cancel")
+        val snapDir = java.io.File(rootDir, "repoA/slot1/snap_20261224000003_cccccccc").apply { mkdirs() }
+        val snap = com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshot(
+            id = "snap_20261224000003_cccccccc",
+            projectKey = "repoA_3333",
+            projectDir = "/work/repoA",
+            gitCommonDir = "/work/repoA/.git",
+            isCurrentProject = true,
+            projectExists = true,
+            name = null,
+            isProtected = false,
+            branchName = "main",
+            headCommit = "1234567890abcdef",
+            fullBuildCommit = "1234567890abcdef",
+            appModuleName = "app",
+            buildVariant = "debug",
+            buildTarget = "APP",
+            compileCommand = "./gradlew :app:assembleDebug",
+            savedAt = 1_700_000_000_000L,
+            lastUsedAt = 1_700_000_000_000L,
+            indexedSizeBytes = 1024L,
+            snapshotDir = snapDir,
+        )
+        val scanStarted = CountDownLatch(1)
+        val scanInterrupted = CountDownLatch(1)
+        val dialogController = Mockito.mock(JuggControlPanelController::class.java)
+        Mockito.`when`(dialogController.loadCacheSnapshotInventory()).thenReturn(
+            com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshotInventory(
+                snapshotsRootDir = rootDir,
+                snapshots = listOf(snap),
+                pendingCleanupDirs = emptyList(),
+                maxSnapshotsPerProject = 3,
+                maxTotalSizeGiB = 10,
+            ),
+        )
+        Mockito.`when`(dialogController.measureCacheSnapshotDirBytes(snapDir)).thenAnswer {
+            scanStarted.countDown()
+            try {
+                Thread.sleep(5_000)
+                1024L
+            } catch (_: InterruptedException) {
+                scanInterrupted.countDown()
+                throw kotlinx.coroutines.CancellationException("canceled")
+            }
+        }
+
+        lateinit var dialog: CacheSnapshotManagerDialog
+        SwingUtilities.invokeAndWait {
+            dialog = CacheSnapshotManagerDialog(Mockito.mock(Project::class.java), dialogController)
+        }
+        try {
+            assertTrue("Size scan should start asynchronously", scanStarted.await(5, TimeUnit.SECONDS))
+            SwingUtilities.invokeAndWait {
+                com.intellij.openapi.util.Disposer.dispose(dialog.disposable)
+            }
+            assertTrue("Disposing the dialog must interrupt in-flight directory size measurement", scanInterrupted.await(5, TimeUnit.SECONDS))
+        } finally {
+            SwingUtilities.invokeAndWait {
+                if (!dialog.isDisposed) {
+                    com.intellij.openapi.util.Disposer.dispose(dialog.disposable)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `cache snapshot manager dialog finishes size scan when one directory measurement throws`() {
+        val rootDir = temporaryFolder.newFolder("cache-snapshots-error")
+        val badDir = java.io.File(rootDir, "repoA/slot1/snap_20261224000004_dddddddd").apply { mkdirs() }
+        val goodDir = java.io.File(rootDir, "repoB/slot2/snap_20261224000005_eeeeeeee").apply { mkdirs() }
+        val badSnap = com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshot(
+            id = "snap_20261224000004_dddddddd",
+            projectKey = "repoA_4444",
+            projectDir = "/work/repoA",
+            gitCommonDir = "/work/repoA/.git",
+            isCurrentProject = true,
+            projectExists = true,
+            name = null,
+            isProtected = false,
+            branchName = "main",
+            headCommit = "1234567890abcdef",
+            fullBuildCommit = "1234567890abcdef",
+            appModuleName = "app",
+            buildVariant = "debug",
+            buildTarget = "APP",
+            compileCommand = "./gradlew :app:assembleDebug",
+            savedAt = 1_700_000_000_000L,
+            lastUsedAt = 1_700_000_000_000L,
+            indexedSizeBytes = 1024L,
+            snapshotDir = badDir,
+        )
+        val goodSnap = badSnap.copy(
+            id = "snap_20261224000005_eeeeeeee",
+            projectKey = "repoB_5555",
+            projectDir = "/work/repoB",
+            isCurrentProject = false,
+            snapshotDir = goodDir,
+        )
+        val dialogController = Mockito.mock(JuggControlPanelController::class.java)
+        Mockito.`when`(dialogController.loadCacheSnapshotInventory()).thenReturn(
+            com.sickworm.intellij.jugg.project.runtime.ManagedCacheSnapshotInventory(
+                snapshotsRootDir = rootDir,
+                snapshots = listOf(badSnap, goodSnap),
+                pendingCleanupDirs = emptyList(),
+                maxSnapshotsPerProject = 3,
+                maxTotalSizeGiB = 10,
+            ),
+        )
+        Mockito.`when`(dialogController.measureCacheSnapshotDirBytes(badDir)).thenThrow(RuntimeException("permission denied"))
+        Mockito.`when`(dialogController.measureCacheSnapshotDirBytes(goodDir)).thenReturn(1024L * 1024L)
+
+        lateinit var dialog: CacheSnapshotManagerDialog
+        lateinit var dialogRoot: java.awt.Component
+        SwingUtilities.invokeAndWait {
+            dialog = CacheSnapshotManagerDialog(Mockito.mock(Project::class.java), dialogController)
+            dialogRoot = topAncestor(dialog.preferredFocusedComponent)
+        }
+        try {
+            waitForUiCondition("Size scan should complete even after a single directory error") {
+                val summary = findLabelText(dialogRoot, "cacheSnapshots.summary")
+                val badSize = findLabelText(dialogRoot, "cacheSnapshots.size.${badSnap.id}")
+                val goodSize = findLabelText(dialogRoot, "cacheSnapshots.size.${goodSnap.id}")
+                !summary.contains("Calculating") && summary.contains("1.0 MiB") &&
+                    badSize == "Unavailable" && goodSize == "1.0 MiB"
+            }
+        } finally {
+            SwingUtilities.invokeAndWait {
+                com.intellij.openapi.util.Disposer.dispose(dialog.disposable)
+            }
+        }
+    }
+
+    private fun topAncestor(component: java.awt.Component): java.awt.Component {
+        var current = component
+        while (current.parent != null) current = current.parent
+        return current
+    }
+
+    private fun findComponentByName(root: java.awt.Component, targetName: String): java.awt.Component? {
+        if (root.name == targetName) return root
+        if (root is java.awt.Container) {
+            for (child in root.components) {
+                findComponentByName(child, targetName)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun findActionLinks(root: java.awt.Component): List<com.intellij.ui.components.ActionLink> {
+        val result = mutableListOf<com.intellij.ui.components.ActionLink>()
+        if (root is com.intellij.ui.components.ActionLink) result += root
+        if (root is java.awt.Container) {
+            for (child in root.components) result += findActionLinks(child)
+        }
+        return result
+    }
+
+    private fun findLabelText(root: java.awt.Component, targetName: String): String {
+        return (findComponentByName(root, targetName) as? javax.swing.JLabel)?.text.orEmpty()
+    }
+
+    private fun findButtonByName(root: java.awt.Component, targetName: String): javax.swing.AbstractButton? {
+        return findComponentByName(root, targetName) as? javax.swing.AbstractButton
+    }
+
+    private fun waitForUiCondition(message: String, timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            var matched = false
+            SwingUtilities.invokeAndWait { matched = predicate() }
+            if (matched) return
+            Thread.sleep(25)
+        }
+        var finalMatched = false
+        SwingUtilities.invokeAndWait { finalMatched = predicate() }
+        assertTrue(message, finalMatched)
+    }
+
     private fun assertResponsiveRefresh(refresh: () -> Unit) {
         val uiReturned = CountDownLatch(1)
         SwingUtilities.invokeLater {
