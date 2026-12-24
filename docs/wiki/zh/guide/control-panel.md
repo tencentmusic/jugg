@@ -37,8 +37,6 @@ Overview 聚合以下信息：
 |---|---|
 | Run status | 当前任务阶段、阶段进度和耗时 |
 | Changed files | 待处理文件、所属模块和文件类型；双击可打开文件 |
-Settings 与 `jugg settings` 共用描述和确认提示，并在各项目间全局生效。修改 Backup classpath 会在各项目下一次操作前使旧基线失效；修改设备兼容设置会安排重新安装。见 [CLI 命令](../reference/cli-commands.md#全局设置)。
-
 | Quick actions | Gradle 构建、清理 Jugg、重启 App、清数据重装、报告问题、检查更新、安装 CLI/Skill |
 | This session | 当前会话成功编译、Hot Reload、Hot Fix、Install 次数 |
 | Recent runs | 最近运行的编译方式、部署方式、耗时、失败原因和相关文件 |
@@ -87,7 +85,9 @@ Settings 页可以直接调整常用运行行为：
 - 是否使用项目 Kotlin compiler。
 - 是否备份 classpath。
 
-在 `Cache snapshots` 分组下，可以配置切换分支或编译命令时的备份策略与快照配额，点击 `Back up now…` 立即手动备份当前基线（可留空存默认分支槽位或填自定义槽位名，并在导出前预览槽位覆写、LRU 淘汰或配额受阻状态），也可以点击 `Manage…` 打开缓存快照管理弹窗。弹窗会展示当前工程的槽位占用与所有仓库的已保存快照（包含仓库路径、分支或游离 commit、构建变体，以及满额时的 `Next to evict` 标记），支持直接在顶部调整单工程数量与总大小上限、在后台异步计算各快照目录的实际占用空间，并支持手动保存当前基线（`Save current…`）、在系统文件管理器中打开对应目录，以及安全删除不再需要的快照。
+Settings 与 `jugg settings` 共用描述和确认提示，并在各项目间全局生效。修改 Backup classpath 会在各项目下一次操作前使旧基线失效；修改设备兼容设置会安排重新安装。见 [CLI 命令](../reference/cli-commands.md#全局设置)。
+
+在 `Cache snapshots` 分组下，可以配置切换分支或编译命令时的备份策略与快照配额，点击 `Back up now…` 立即手动备份当前基线（可留空存默认分支槽位或填自定义槽位名，并在导出前预览槽位覆写、LRU 淘汰或配额受阻状态），也可以点击 `Manage…` 打开缓存快照管理弹窗。弹窗会展示当前工程的槽位占用与所有仓库的已保存快照（包含仓库路径、分支或游离 commit、构建变体，以及满额时的 `Next to evict` 标记），支持直接在顶部调整单工程数量与总大小上限、在后台异步计算各快照目录的实际占用空间，并支持手动保存当前基线（`Save current…`）、在系统文件管理器中打开对应目录，以及安全删除不再需要的快照。Android Studio 中的切分支备份弹窗、自动快照恢复与 Git worktree 用法见 [分支与 worktree 缓存快照](./cache-snapshots.md)。
 
 还可以安装 CLI 和 Agent Skills、检查更新，或执行 \`Clear Jugg build\` 重新初始化工程。
 
@@ -102,6 +102,6 @@ Settings 页可以直接调整常用运行行为：
 
 - [运行 App](./run.md)
 - [运行配置与构建变体](./run-configuration.md)
+- [分支与 worktree 缓存快照](./cache-snapshots.md)
 - [报告问题](./report-issue.md)
 - [日志文件参考](../reference/log-files.md)
-- [报告问题](./report-issue.md)

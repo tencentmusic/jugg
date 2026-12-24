@@ -42,6 +42,8 @@ Jugg 以 Android Studio 报告的普通 Android Run Configuration 作为配置�
 
 只有能精确解析为单个 \`./gradlew :modulePath:assembleVariant\`、且命令中的 variant 与 Android Studio 报告一致的目标才会被创建；解析不出的目标会被跳过，不会伪造身份。Gradle 工程信息缺少 App 模块不会让已有配置失效，也不会阻止标准目标创建。
 
+首次打开新建的 linked Git worktree 或 Google `repo --reference` 工作区时，Jugg 还会检查同仓库兄弟工作区并一次性迁移已有的 Jugg Run Configuration（包含 Android Test、自定义 Gradle 命令、APK 路径、自定义脚本和远端编译设置），并弹出 `Imported Jugg run configurations` 通知。后续编辑在各 worktree 间保持独立。见 [分支与 worktree 缓存快照](./cache-snapshots.md#在新建的-git-worktree-中复用配置与缓存)。
+
 ## 跟随 Active Build Variant
 
 当 Android Studio 的 Active Build Variant 改变时，Jugg 会查找同一模块对应的新构建目标。
@@ -96,5 +98,6 @@ CLI/MCP 没有单独保存一套构建参数。调用时按以下顺序选择：
 
 - [运行 App](./run.md)
 - [Jugg 运行面板](./control-panel.md)
+- [分支与 worktree 缓存快照](./cache-snapshots.md)
 - [工程信息刷新与恢复](../concepts/project-info-refresh.md)
 - [运行上下文与无变化结果](../capabilities/tools/run-context-and-no-change.md)

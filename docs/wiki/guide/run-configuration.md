@@ -42,6 +42,8 @@ Creation is deduplicated by Gradle task:
 
 Jugg only creates a target that parses exactly as a single \`./gradlew :modulePath:assembleVariant\` whose variant matches what Android Studio reports; unparsable targets are skipped instead of receiving a fabricated identity. Missing App modules in the Gradle project information neither invalidate existing configurations nor block creation of standard targets.
 
+When you open a newly created linked Git worktree or Google `repo --reference` checkout for the first time, Jugg also checks sibling checkouts of the same repository and migrates existing Jugg Run Configurations once (including Android Test, custom Gradle commands, APK paths, custom scripts, and remote settings), showing an `Imported Jugg run configurations` notification. Subsequent edits remain independent per worktree. See [Branch and worktree cache snapshots](./cache-snapshots.md#reuse-configuration-and-cache-in-a-new-git-worktree).
+
 ## Follow the Active Build Variant
 
 When the Active Build Variant changes in Android Studio, Jugg looks for the corresponding new build target in the same module.
@@ -96,5 +98,6 @@ Custom Gradle build directories are also supported. APK, Kotlin/Java output, Man
 
 - [Run an app](./run.md)
 - [Jugg Control Panel](./control-panel.md)
+- [Branch and worktree cache snapshots](./cache-snapshots.md)
 - [Project information refresh and recovery](../concepts/project-info-refresh.md)
 - [Run context and no-change results](../capabilities/tools/run-context-and-no-change.md)

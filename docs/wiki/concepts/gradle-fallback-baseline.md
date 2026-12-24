@@ -40,6 +40,8 @@ These decisions happen before local artifacts are generated. After entering Grad
 
 Before prompting or falling back to a full Gradle build, Jugg checks whether a matching snapshot saved via `jugg cache save` or an IDE switch backup exists in this checkout or a trusted sibling Git worktree / Google `repo --reference` checkout for the current HEAD commit (including detached `HEAD`) or branch, build target, and compile command. If one matches, Jugg attempts once to restore it and re-verify incremental readiness—rolling back cleanly to the original fallback decision if the restored baseline still cannot continue incrementally. In Android Studio, when a Git branch switch (not a same-branch `git pull` or commit) or a compile-command switch (such as multi-variant or multi-environment configurations) triggers a fallback or auto-recovery, Jugg can prompt to back up the active baseline before fallback confirmation dialogs, auto-recovery, or Gradle overwrite—attributing cross-branch backups to the baseline's original branch, skipping re-prompts in `ask` mode when the same full-build baseline is already backed up (even after ordinary source/resource incremental deploys), showing a modal progress dialog, warning when snapshot count or size limits will replace the oldest snapshot with a direct `Manage snapshots…` action to free slots or raise limits without canceling the run (and replacing `Back up` with `Manage snapshots…` when active snapshots fill the quota), and in `auto` mode posting an actionable notification after automatic eviction or short-circuiting with a warning notification when quota is full (configurable under Control Panel → Settings as `ask`, `auto`, or `never`; CLI and MCP runs never back up implicitly). Explicit Force Gradle runs, `jugg status`, and device-only failures skip automatic snapshot recovery. For newly created Git worktrees or `repo --reference` checkouts, you can also seed the initial baseline from an existing checkout with `jugg cache copy --from <source-dir>` (which automatically falls back to a compatible saved snapshot from that source checkout if its active cache is busy or has incompatible uncommitted additions).
 
+For step-by-step Android Studio prompts, Control Panel snapshot management, and worktree setup, see [Branch and worktree cache snapshots](../guide/cache-snapshots.md).
+
 ## Build file changes: distinguish dependencies from the project model
 
 After `build.gradle`, `settings.gradle`, or a version catalog changes, Jugg must determine whether the change affects dependency content or the entire project model.
@@ -95,6 +97,7 @@ After switching branches, upgrading build tools, or needing to confirm that old 
 ## Related pages
 
 - [Fall back to Gradle compilation](../guide/downgrade-gradle.md)
+- [Branch and worktree cache snapshots](../guide/cache-snapshots.md)
 - [Gradle fallback capability](../capabilities/compile/gradle-fallback.md)
 - [Incremental compilation](./incremental-compile/)
 - [Compilation orchestration](./compile-pipeline.md)

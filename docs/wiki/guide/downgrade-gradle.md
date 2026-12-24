@@ -35,7 +35,7 @@ jugg gradle-build
 
 Use an explicit fallback when:
 
-- You just switched branches or pulled many changes.
+- You just switched branches or pulled many changes (if you saved a cache snapshot for the target branch or sibling worktree, normal Jugg Run can restore it automatically; see [Branch and worktree cache snapshots](./cache-snapshots.md)).
 - You changed the Gradle plugin, dependencies, source sets, or Manifest placeholders.
 - You suspect the incremental result is incorrect and need a Gradle comparison.
 - You deleted a class, resource, or Manifest node and need to confirm that the old content is gone.
@@ -80,6 +80,7 @@ MCP, CLI, and status queries do not show this dialog and fall back to Gradle dir
 ## Related pages
 
 - [Run an app](./run.md)
+- [Branch and worktree cache snapshots](./cache-snapshots.md)
 - [Export an incremental APK](./export-incremental-apk.md)
 - [Clear app data](./clean-data.md)
 - [Gradle fallback and baseline rebuilding](../concepts/gradle-fallback-baseline.md)

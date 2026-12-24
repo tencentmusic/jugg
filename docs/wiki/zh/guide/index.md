@@ -16,6 +16,7 @@ tags:
 |---|---|---|
 | 修改代码或资源后运行 App | [运行 App](/zh/guide/run) | 点击 Jugg Run 后，一次完成编译、部署、启动和结果判断 |
 | 没有文件变化但想重新构建 | [降级 Gradle 编译](/zh/guide/downgrade-gradle) | 处理无文件变化运行降级、主动点击降级按钮、依赖变化弹窗、源码过多确认 |
+| 跨分支或 worktree 复用缓存 | [分支与 worktree 缓存快照](/zh/guide/cache-snapshots) | 在 Android Studio 切分支、切构建变体或使用 Git worktree 时备份、自动恢复与管理编译缓存快照 |
 | 把本轮增量结果导成 APK | [导出增量 APK](/zh/guide/export-incremental-apk) | 从降级确认弹窗导出已编译的增量 APK |
 | 不重新编译，只重启当前 App | [重启 App](/zh/guide/restart-app) | 验证启动逻辑、缓存、单例、static / companion 变化 |
 | 清理 App 数据并重装 | [清理数据](/zh/guide/clean-data) | 需要干净安装现场，或设备部署状态需要重建 |
@@ -48,7 +49,7 @@ tags:
 
 ## 推荐使用习惯
 
-- 首次接入、切分支、拉取大量代码或修改 Gradle 配置后，先接受一次 Gradle 构建，建立可信基线。
+- 首次接入、拉取大量代码或修改 Gradle 配置后，先接受一次 Gradle 构建，建立可信基线。频繁切换分支、构建变体或 Git worktree 时，可使用 [分支与 worktree 缓存快照](./cache-snapshots.md) 保存并复用基线，避免每次从头构建。
 - 小范围 Java/Kotlin、资源、layout、assets 修改，优先直接 Jugg Run。
 - 明确需要完整构建时，使用 [降级 Gradle 编译](./downgrade-gradle.md)。
 - 明确需要清数据时，使用 [清理数据](./clean-data.md)，不要先去系统设置里手动清。
@@ -61,6 +62,7 @@ tags:
 
 - [运行 App](/zh/guide/run)
 - [降级 Gradle 编译](/zh/guide/downgrade-gradle)
+- [分支与 worktree 缓存快照](/zh/guide/cache-snapshots)
 - [导出增量 APK](/zh/guide/export-incremental-apk)
 - [重启 App](/zh/guide/restart-app)
 - [清理数据](/zh/guide/clean-data)

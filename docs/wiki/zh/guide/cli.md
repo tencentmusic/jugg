@@ -134,7 +134,7 @@ jugg cache list
 jugg cache drop <snapshot-id>
 ```
 
-当你切回已保存快照的分支并执行 `jugg compile` 或 `jugg deploy` 时，Jugg 会在降级 Gradle 前自动尝试一次恢复匹配的快照。所有已保存快照（含命名快照）在超出配额时统一按 LRU 自动淘汰；可通过 `jugg settings set maxCacheSnapshotsPerProject <N>` 和 `jugg settings set maxCacheSnapshotSizeGiB <GiB>` 调整上限。见[编译缓存复用与快照](../reference/cli-commands.md#编译缓存复用与快照)。
+当你切回已保存快照的分支并执行 `jugg compile` 或 `jugg deploy` 时，Jugg 会在降级 Gradle 前自动尝试一次恢复匹配的快照。所有已保存快照（含命名快照）在超出配额时统一按 LRU 自动淘汰；可通过 `jugg settings set maxCacheSnapshotsPerProject <N>` 和 `jugg settings set maxCacheSnapshotSizeGiB <GiB>` 调整上限。Android Studio 中的切分支备份提示、运行面板快照管理与 worktree 使用流程见 [分支与 worktree 缓存快照](./cache-snapshots.md)，CLI 详细说明见 [编译缓存复用与快照](../reference/cli-commands.md#编译缓存复用与快照)。
 
 ## 4. 多工程与跨目录调用 (--project-dir)
 

@@ -16,6 +16,7 @@ These pages are for everyday Jugg users who have already installed the plugin an
 |---|---|---|
 | Run the app after changing code or resources | [Run an app](/guide/run) | Compile, deploy, launch, and assess the result in one Jugg Run |
 | Rebuild when no files have changed | [Fall back to Gradle compilation](/guide/downgrade-gradle) | Handle no-change fallback, use the fallback button, respond to a dependency-change dialog, or confirm a large incremental compile |
+| Reuse cache across branches or worktrees | [Branch and worktree cache snapshots](/guide/cache-snapshots) | Back up, auto-restore, and manage compilation cache snapshots in Android Studio when switching branches, build variants, or Git worktrees |
 | Export the current incremental result as an APK | [Export an incremental APK](/guide/export-incremental-apk) | Export the compiled incremental APK from the fallback confirmation dialog |
 | Restart the current app without recompiling | [Restart the app](/guide/restart-app) | Verify startup logic, caches, singletons, or static / companion changes |
 | Clear app data and reinstall | [Clear app data](/guide/clean-data) | Create a clean installation state or rebuild device deployment state |
@@ -48,7 +49,7 @@ Most application code, resource, and layout changes can be handled by clicking R
 
 ## Recommended workflow
 
-- After initial setup, switching branches, pulling many changes, or modifying Gradle configuration, accept one Gradle build to establish a trusted baseline.
+- After initial setup, pulling many changes, or modifying Gradle configuration, accept one Gradle build to establish a trusted baseline. When switching branches, build variants, or Git worktrees frequently, use [Branch and worktree cache snapshots](./cache-snapshots.md) to save and reuse baselines instead of rebuilding from scratch each time.
 - For small Java/Kotlin, resource, layout, or asset changes, use Jugg Run first.
 - When you know a full build is required, use [Fall back to Gradle compilation](./downgrade-gradle.md).
 - When you need to clear app data, use [Clear app data](./clean-data.md) instead of clearing it manually in system settings.
@@ -61,6 +62,7 @@ Most application code, resource, and layout changes can be handled by clicking R
 
 - [Run an app](/guide/run)
 - [Fall back to Gradle compilation](/guide/downgrade-gradle)
+- [Branch and worktree cache snapshots](/guide/cache-snapshots)
 - [Export an incremental APK](/guide/export-incremental-apk)
 - [Restart the app](/guide/restart-app)
 - [Clear app data](/guide/clean-data)

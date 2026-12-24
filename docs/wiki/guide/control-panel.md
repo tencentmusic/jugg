@@ -87,7 +87,7 @@ The Settings page lets you adjust common runtime behavior:
 
 Settings share their descriptions and confirmations with `jugg settings`. They apply globally across projects. Backup classpath changes invalidate each project’s old baseline before its next operation; device compatibility changes schedule reinstall. See [CLI commands](../reference/cli-commands.md#global-settings).
 
-Under `Cache snapshots`, you can configure branch/command-switch backup behavior and snapshot quotas, click `Back up now…` to manually save the current baseline (optionally under a custom slot name, previewing slot replacement, LRU eviction, or quota limits before export), or click `Manage…` to open the Cache snapshots manager. The manager displays current-project slot usage alongside total size across repositories (with repository path, branch or detached commit, variant, and a `Next to evict` indicator when the project limit is reached), lets you adjust per-project and total size limits inline, calculates actual snapshot folder sizes asynchronously, and lets you save the current baseline (`Save current…`), open snapshot directories in the system file manager, or delete unused snapshots safely.
+Under `Cache snapshots`, you can configure branch/command-switch backup behavior and snapshot quotas, click `Back up now…` to manually save the current baseline (optionally under a custom slot name, previewing slot replacement, LRU eviction, or quota limits before export), or click `Manage…` to open the Cache snapshots manager. The manager displays current-project slot usage alongside total size across repositories (with repository path, branch or detached commit, variant, and a `Next to evict` indicator when the project limit is reached), lets you adjust per-project and total size limits inline, calculates actual snapshot folder sizes asynchronously, and lets you save the current baseline (`Save current…`), open snapshot directories in the system file manager, or delete unused snapshots safely. For branch-switch prompts, automatic snapshot restore, and Git worktree workflows in Android Studio, see [Branch and worktree cache snapshots](./cache-snapshots.md).
 
 You can also install the CLI and Agent Skills, check for updates, or run `Clear Jugg build` to reinitialize the project.
 
@@ -102,6 +102,6 @@ Recent runs, session counts, and structured events primarily describe the curren
 
 - [Run an app](./run.md)
 - [Run configurations and build variants](./run-configuration.md)
+- [Branch and worktree cache snapshots](./cache-snapshots.md)
 - [Report an issue](./report-issue.md)
 - [Log files reference](../reference/log-files.md)
-- [Report an issue](./report-issue.md)

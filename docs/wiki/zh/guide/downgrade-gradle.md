@@ -35,7 +35,7 @@ jugg gradle-build
 
 适合主动降级的情况：
 
-- 刚切分支或拉取了大量代码。
+- 刚切分支或拉取了大量代码（如果已为目标分支或兄弟 worktree 保存缓存快照，直接运行 Jugg Run 可自动恢复；见 [分支与 worktree 缓存快照](./cache-snapshots.md)）。
 - 改了 Gradle 插件、依赖、source set、Manifest placeholder。
 - 怀疑本轮增量结果不对，需要用 Gradle 对照。
 - 删除了类、资源或 Manifest 节点，要确认旧内容已经消失。
@@ -80,6 +80,7 @@ MCP、CLI 和状态查询不会弹出这张确认框，会直接改走 Gradle。
 ## 相关页面
 
 - [运行 App](./run.md)
+- [分支与 worktree 缓存快照](./cache-snapshots.md)
 - [导出增量 APK](./export-incremental-apk.md)
 - [清理数据](./clean-data.md)
 - [Gradle 回退与基线重建](../concepts/gradle-fallback-baseline.md)
