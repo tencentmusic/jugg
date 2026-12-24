@@ -631,6 +631,7 @@ class JuggCompilerHelper(
             nextBuildTarget = options.buildTarget,
             nextCompileCommand = options.compileCommand,
             protectedFromEvictionSnapshotId = incomingCandidateId,
+            skipOnSameBaseline = (policy == JuggSettings.CACHE_BACKUP_ASK),
         )
         val eligible = when (assessment) {
             is SwitchBackupAssessment.Skip -> {

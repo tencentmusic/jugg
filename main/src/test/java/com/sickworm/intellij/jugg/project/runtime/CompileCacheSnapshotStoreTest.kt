@@ -2079,6 +2079,162 @@ class CompileCacheSnapshotStoreTest {
     }
 
     @Test
+    fun `ask mode skips re-prompt after incremental source deploys on same full baseline, prompts on build-file or new full build, and auto mode still updates`() {
+        val cmd = "./gradlew :app:assembleDebug"
+        val fixture = createBranchSwitchFixture("snap-baseline-dedup", cmd)
+        val repo = fixture.repo
+
+        runGit(repo, "checkout", "-q", "-b", "feature1")
+        File(repo, "app/build.gradle").writeText("// feature1 build\n")
+        val featureKt = File(repo, "app/src/main/java/com/demo/Feature1.kt").apply {
+            parentFile.mkdirs()
+            writeText("package com.demo\nclass Feature1 { fun v() = 1 }\n")
+        }
+        runGit(repo, "add", "app/build.gradle", "app/src/main/java/com/demo/Feature1.kt")
+        runGit(repo, "commit", "-q", "-m", "feature1 build and source")
+
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        try {
+            fixture.setHostCompiling(false)
+            runGit(repo, "checkout", "-q", "main")
+            seedBaseline(repo, "apk-main-base", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            assertTrue(fixture.store.saveSnapshot(null).isSuccess)
+
+            runGit(repo, "checkout", "-q", "feature1")
+            seedBaseline(repo, "apk-feature1-base", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            val saveFeature = fixture.store.saveSnapshot(null)
+            assertTrue("save feature1 failed: $saveFeature", saveFeature.isSuccess)
+            val featureSnapId = saveFeature.data["snapshotId"] as String
+            fixture.setHostCompiling(true)
+
+            val prompts = mutableListOf<com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo>()
+            val progressTitles = mutableListOf<String>()
+            var backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.SKIP
+            val handler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override fun confirmBackupOnCompileCommandChange(
+                    info: com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo,
+                ): com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult {
+                    prompts += info
+                    return backupChoice
+                }
+                override fun <T> runWithCacheProgress(title: String, action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T): T {
+                    progressTitles += title
+                    return action(com.sickworm.intellij.jugg.compiler.CacheProgressReporter.NOOP)
+                }
+            }
+
+            // Simulate incremental Kotlin source deploy on feature1 (same full baseline, changedFiles now includes Feature1.kt).
+            val appModule = fixture.compileContextManager.compileContext.modules.getValue("app")
+            val incSourceFile = com.sickworm.intellij.jugg.project.change.ChangedFile(
+                com.sickworm.intellij.jugg.compiler.CompileFile.Type.Kotlin,
+                featureKt,
+                File(repo, "app/src/main/java"),
+                appModule,
+            )
+            fixture.historyManager.beforeIncrementalCompile(listOf(incSourceFile))
+            fixture.historyManager.updateHistoryOnAfterDeployed(emptyList())
+            val updatedHistory = DeployHistoryData.load(
+                File(fixture.pathManager.deployHistoryDbDir, "deploy_history.json"),
+                isUseCache = false,
+            )
+            assertTrue(
+                "Expected incremental deploy to record Feature1.kt in changedFiles",
+                updatedHistory?.changedFiles?.keys?.any { it.endsWith("Feature1.kt") } == true,
+            )
+
+            // 1. In ask mode, switching feature1 -> main must NOT re-prompt when only incremental source deploys happened.
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
+            runGit(repo, "checkout", "-q", "main")
+            prompts.clear()
+            progressTitles.clear()
+            val askRes = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
+            assertTrue("Expected auto-recovery to main: $askRes", askRes.isSuccess)
+            assertFalse(askRes.isGradleCompile)
+            assertTrue("ask mode must NOT re-prompt after incremental source deploy on same full baseline", prompts.isEmpty())
+            assertEquals(listOf("Restoring compilation cache"), progressTitles)
+
+            // 2. Legacy snapshot compatibility: strip baselineStateKey from index.json & manifest.json -> ask mode still skips!
+            runGit(repo, "checkout", "-q", "feature1")
+            assertTrue(fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler).isSuccess)
+            fixture.historyManager.beforeIncrementalCompile(listOf(incSourceFile))
+            fixture.historyManager.updateHistoryOnAfterDeployed(emptyList())
+            val indexFile = File(fixture.snapshotsDir, "index.json")
+            indexFile.writeText(
+                indexFile.readText(Charsets.UTF_8).replace(Regex(""",?\s*"baselineStateKey"\s*:\s*"[^"]*""""), ""),
+                Charsets.UTF_8,
+            )
+            fixture.snapshotsDir.walkTopDown().filter { it.name == "manifest.json" }.forEach { mf ->
+                mf.writeText(
+                    mf.readText(Charsets.UTF_8).replace(Regex(""",?\s*"baselineStateKey"\s*:\s*"[^"]*""""), ""),
+                    Charsets.UTF_8,
+                )
+            }
+            runGit(repo, "checkout", "-q", "main")
+            prompts.clear()
+            progressTitles.clear()
+            val legacyAskRes = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
+            assertTrue("Legacy snapshot without baselineStateKey should still skip re-prompt: $legacyAskRes", legacyAskRes.isSuccess)
+            assertTrue("Legacy snapshot derived baselineStateKey must skip ask prompt", prompts.isEmpty())
+            assertEquals(listOf("Restoring compilation cache"), progressTitles)
+
+            // 3. In auto mode, incremental source deploys DO still silently refresh feature1's snapshot.
+            runGit(repo, "checkout", "-q", "feature1")
+            assertTrue(fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler).isSuccess)
+            fixture.historyManager.beforeIncrementalCompile(listOf(incSourceFile))
+            fixture.historyManager.updateHistoryOnAfterDeployed(emptyList())
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_AUTO
+            runGit(repo, "checkout", "-q", "main")
+            prompts.clear()
+            progressTitles.clear()
+            val autoRes = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
+            assertTrue("Expected auto mode recovery to main: $autoRes", autoRes.isSuccess)
+            assertTrue("auto mode must not prompt", prompts.isEmpty())
+            assertEquals(
+                "auto mode should still update snapshot after incremental source deploy",
+                listOf("Backing up compilation cache", "Restoring compilation cache"),
+                progressTitles,
+            )
+            val refreshedFeatureSnapId = fixture.store.listSnapshots(false).let { res ->
+                @Suppress("UNCHECKED_CAST")
+                (res.data["snapshots"] as List<Map<String, Any?>>).first { it["branch"] == "feature1" }["id"] as String
+            }
+            assertNotEquals("auto mode should publish updated feature1 snapshot", featureSnapId, refreshedFeatureSnapId)
+
+            // 4. Dependency incremental (build_files/ modified without full build) MUST prompt in ask mode.
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
+            runGit(repo, "checkout", "-q", "feature1")
+            assertTrue(fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler).isSuccess)
+            val buildFilesDir = File(fixture.pathManager.deployHistoryDbDir, "build_files").apply { mkdirs() }
+            File(buildFilesDir, "app_build.gradle").writeText("// dependency incremental update\n")
+            runGit(repo, "checkout", "-q", "main")
+            prompts.clear()
+            progressTitles.clear()
+            backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.SKIP
+            val depIncRes = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
+            assertTrue(depIncRes.isSuccess)
+            assertEquals("Dependency incremental build_files change must prompt in ask mode", 1, prompts.size)
+
+            // 5. New full Gradle build on feature1 (new fullBuildInfo.createdAt) MUST prompt in ask mode.
+            runGit(repo, "checkout", "-q", "feature1")
+            Thread.sleep(10)
+            seedBaseline(repo, "apk-feature1-rebuilt", compileCommand = cmd)
+            assertTrue(fixture.reload())
+            runGit(repo, "checkout", "-q", "main")
+            prompts.clear()
+            progressTitles.clear()
+            backupChoice = com.sickworm.intellij.jugg.compiler.CacheSwitchBackupConfirmResult.BACKUP
+            val newFullRes = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
+            assertTrue(newFullRes.isSuccess)
+            assertEquals("New full build baseline must prompt in ask mode", 1, prompts.size)
+            assertEquals(listOf("Backing up compilation cache", "Restoring compilation cache"), progressTitles)
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+        }
+    }
+
+    @Test
     fun `loadManagedInventory returns cross-repo snapshots with safe dirs and degrades cleanly on corrupt index`() {
         val snapshotsDir = tempFolder.newFolder("snapshots-managed-inventory")
         val repo1 = initGitRepo("managed-repo-1")

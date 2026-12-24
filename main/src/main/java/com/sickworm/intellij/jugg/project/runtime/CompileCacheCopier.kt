@@ -601,11 +601,18 @@ class CompileCacheCopier(
 
         val appModule = selectPrimaryModule(allSourceModules, fullBuildInfo.buildTarget)
         val estimatedBytes = estimateSourceBytes(sourcePathManager, compileContextInfo, sourceCompileContextDb)
+        val baselineStateKey = computeBaselineStateKey(
+            compileCommand = fullBuildInfo.compileCommand,
+            buildTarget = fullBuildInfo.buildTarget.name,
+            fullBuildCreatedAt = fullBuildInfo.createdAt,
+            fullCompileGitCommitHash = deployHistoryData.fullCompileGitCommitHash,
+            buildFileChecksums = computeBuildFilesChecksums(File(sourcePathManager.deployHistoryDbDir, "build_files")),
+            settingsRevisions = currentSettingsRevisions,
+        )
         val quickStateKey = computeQuickStateKey(
-            fullBuildInfo = fullBuildInfo,
+            baselineStateKey = baselineStateKey,
             deployHistoryData = deployHistoryData,
             forcedRecompilePaths = forcedPaths.relativePaths,
-            settingsRevisions = currentSettingsRevisions,
         )
         // For cross-branch backup, attribute the snapshot to the baseline's original branch and full-build commit
         // rather than the newly checked-out branch/HEAD so recovery matches the original branch and never false-matches the new branch.
@@ -625,6 +632,7 @@ class CompileCacheCopier(
                 branchName = snapshotBranchName,
                 gitCommonDir = gitManager.commonGitDir.path,
                 quickStateKey = quickStateKey,
+                baselineStateKey = baselineStateKey,
                 estimatedBytes = estimatedBytes,
                 currentBranch = baselineBranch,
                 nextBranch = currentBranch,
@@ -1319,11 +1327,18 @@ class CompileCacheCopier(
             copyStats = copyStats,
             settingsRevisions = currentSettingsRevisions,
         )
+        val baselineStateKey = computeBaselineStateKey(
+            compileCommand = fullBuildInfo.compileCommand,
+            buildTarget = fullBuildInfo.buildTarget.name,
+            fullBuildCreatedAt = fullBuildInfo.createdAt,
+            fullCompileGitCommitHash = deployHistoryData.fullCompileGitCommitHash,
+            buildFileChecksums = extractBuildFileChecksums(metadataChecksums),
+            settingsRevisions = currentSettingsRevisions,
+        )
         val quickStateKey = computeQuickStateKey(
-            fullBuildInfo = fullBuildInfo,
+            baselineStateKey = baselineStateKey,
             deployHistoryData = deployHistoryData,
             forcedRecompilePaths = forcedRecompileRelativePaths,
-            settingsRevisions = currentSettingsRevisions,
         )
 
         val manifest = CacheBundleManifest(
@@ -1353,6 +1368,7 @@ class CompileCacheCopier(
             logicalSizeBytes = copyStats.totalBytes,
             metadataChecksums = metadataChecksums,
             quickStateKey = quickStateKey,
+            baselineStateKey = baselineStateKey,
         )
         val manifestFile = File(bundleDir, "manifest.json")
         writeTextAtomically(manifestFile, gson.toJson(manifest))
@@ -2234,26 +2250,77 @@ class CompileCacheCopier(
     }
 
     private fun computeQuickStateKey(
-        fullBuildInfo: FullBuildInfo,
+        baselineStateKey: String,
         deployHistoryData: DeployHistoryData,
         forcedRecompilePaths: Set<String>,
-        settingsRevisions: SettingsRevisions,
     ): String {
         val sb = StringBuilder()
-        sb.append("cmd=").append(fullBuildInfo.compileCommand).append('\n')
-        sb.append("target=").append(fullBuildInfo.buildTarget.name).append('\n')
-        sb.append("createdAt=").append(fullBuildInfo.createdAt).append('\n')
-        sb.append("fullCommit=").append(deployHistoryData.fullCompileGitCommitHash).append('\n')
+        sb.append("baseline=").append(baselineStateKey).append('\n')
         deployHistoryData.changedFiles.orEmpty().toSortedMap().forEach { (k, v) ->
             sb.append("changed=").append(k).append(':').append(v).append('\n')
         }
         forcedRecompilePaths.sorted().forEach { p ->
             sb.append("forced=").append(p).append('\n')
         }
+        return sha256String(sb.toString())
+    }
+
+    /**
+     * Lightweight key identifying the full-build baseline plus stashed build_files (dependency incremental state),
+     * intentionally excluding ordinary source/resource incremental deploys so IDE ask prompts do not nag on every edit.
+     */
+    internal fun computeBaselineStateKeyFromManifest(manifest: CacheBundleManifest): String {
+        return computeBaselineStateKey(
+            compileCommand = manifest.compileCommand.ifEmpty { null },
+            buildTarget = manifest.buildTarget,
+            fullBuildCreatedAt = manifest.fullBuildCreatedAt,
+            fullCompileGitCommitHash = manifest.fullBuildCommit,
+            buildFileChecksums = extractBuildFileChecksums(manifest.metadataChecksums),
+            settingsRevisions = manifest.settingsRevisions,
+        )
+    }
+
+    private fun computeBaselineStateKey(
+        compileCommand: String?,
+        buildTarget: String,
+        fullBuildCreatedAt: Long,
+        fullCompileGitCommitHash: String?,
+        buildFileChecksums: Map<String, String>,
+        settingsRevisions: SettingsRevisions,
+    ): String {
+        val sb = StringBuilder()
+        sb.append("cmd=").append(compileCommand).append('\n')
+        sb.append("target=").append(buildTarget).append('\n')
+        sb.append("createdAt=").append(fullBuildCreatedAt).append('\n')
+        sb.append("fullCommit=").append(fullCompileGitCommitHash).append('\n')
+        buildFileChecksums.toSortedMap().forEach { (k, v) ->
+            sb.append("buildFile=").append(k).append(':').append(v).append('\n')
+        }
         sb.append("revisions=").append(settingsRevisions.backupClasspathRevision)
             .append(':').append(settingsRevisions.deviceCompatRevision)
             .append(':').append(settingsRevisions.nativeSandboxRevision).append('\n')
         return sha256String(sb.toString())
+    }
+
+    private fun computeBuildFilesChecksums(buildFilesDir: File): Map<String, String> {
+        if (!buildFilesDir.isDirectory) return emptyMap()
+        val result = sortedMapOf<String, String>()
+        Files.walk(buildFilesDir.toPath()).use { paths ->
+            paths.forEach { path ->
+                if (!Files.isSymbolicLink(path) && Files.isRegularFile(path)) {
+                    val file = path.toFile()
+                    val rel = file.relativeTo(buildFilesDir).invariantSeparatorsPath
+                    result[rel] = sha256File(file)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun extractBuildFileChecksums(metadataChecksums: Map<String, String>): Map<String, String> {
+        return metadataChecksums
+            .filterKeys { it.startsWith("build_files/") }
+            .mapKeys { (k, _) -> k.removePrefix("build_files/") }
     }
 
     private fun selectPrimaryModule(modules: Map<String, ModuleInfo>, buildTarget: BuildTarget): ModuleInfo? {
@@ -2522,6 +2589,7 @@ data class CacheBundleManifest(
     val logicalSizeBytes: Long,
     val metadataChecksums: Map<String, String>,
     val quickStateKey: String? = null,
+    val baselineStateKey: String? = null,
 )
 
 internal sealed class SwitchBaselineInspectionOutcome {
@@ -2538,6 +2606,7 @@ internal data class ActiveBaselineSwitchInspection(
     val branchName: String,
     val gitCommonDir: String,
     val quickStateKey: String,
+    val baselineStateKey: String,
     val estimatedBytes: Long,
     val currentBranch: String?,
     val nextBranch: String?,

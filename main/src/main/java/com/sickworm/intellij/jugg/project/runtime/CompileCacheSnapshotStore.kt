@@ -164,6 +164,7 @@ class CompileCacheSnapshotStore(
         nextBuildTarget: BuildTarget,
         nextCompileCommand: String,
         protectedFromEvictionSnapshotId: String? = null,
+        skipOnSameBaseline: Boolean = false,
     ): SwitchBackupAssessment {
         val inspectionOutcome = try {
             copier.inspectActiveBaselineForSwitchBackup(host, nextBuildTarget, nextCompileCommand)
@@ -210,18 +211,34 @@ class CompileCacheSnapshotStore(
             compileCommand = inspection.compileCommand,
         )
 
-        // Fast dedup skip: if the matching default snapshot has the exact same lightweight state key
-        // and its manifest still exists on disk, skip prompting and copying completely.
-        if (existingInSlot != null &&
-            existingInSlot.quickStateKey != null &&
-            existingInSlot.quickStateKey == inspection.quickStateKey
-        ) {
+        if (existingInSlot != null) {
             val safeDir = resolveSafeSnapshotDir(existingInSlot.relativeDir)
-            if (safeDir != null && File(safeDir, "manifest.json").isFile) {
+            val manifestFile = safeDir?.let { File(it, "manifest.json") }
+            val hasValidManifest = manifestFile != null && manifestFile.isFile
+
+            // Fast dedup skip: if the matching default snapshot has the exact same lightweight state key
+            // and its manifest still exists on disk, skip prompting and copying completely.
+            if (hasValidManifest &&
+                existingInSlot.quickStateKey != null &&
+                existingInSlot.quickStateKey == inspection.quickStateKey
+            ) {
                 return SwitchBackupAssessment.AlreadyBackedUp(
                     snapshotId = existingInSlot.id,
                     isCompileCommandChanged = inspection.isCompileCommandChanged,
                 )
+            }
+
+            // In ask mode, skip re-prompting when the existing slot already backs up the same full-build
+            // baseline (plus build_files/ dependency-incremental state), ignoring ordinary source/resource deploys.
+            if (skipOnSameBaseline && hasValidManifest) {
+                val existingBaselineKey = existingInSlot.baselineStateKey
+                    ?: readBaselineStateKeyFromManifest(manifestFile!!)
+                if (existingBaselineKey != null && existingBaselineKey == inspection.baselineStateKey) {
+                    return SwitchBackupAssessment.AlreadyBackedUp(
+                        snapshotId = existingInSlot.id,
+                        isCompileCommandChanged = inspection.isCompileCommandChanged,
+                    )
+                }
             }
         }
 
@@ -523,6 +540,7 @@ class CompileCacheSnapshotStore(
                         val updatedEntry = existingInSlot.copy(
                             lastUsedAt = now,
                             quickStateKey = existingInSlot.quickStateKey ?: manifest.quickStateKey,
+                            baselineStateKey = existingInSlot.baselineStateKey ?: manifest.baselineStateKey,
                         )
                         val updatedSnapshots = index.snapshots.map { if (it.id == existingInSlot.id) updatedEntry else it }
                         writeIndexLocked(index.copy(snapshots = updatedSnapshots))
@@ -617,6 +635,7 @@ class CompileCacheSnapshotStore(
                         lastUsedAt = now,
                         relativeDir = targetRelativeDir,
                         quickStateKey = manifest.quickStateKey,
+                        baselineStateKey = manifest.baselineStateKey,
                     )
 
                     val evictedIds = toEvict.map { it.id }.toSet()
@@ -2411,6 +2430,14 @@ class CompileCacheSnapshotStore(
         }
     }
 
+    private fun readBaselineStateKeyFromManifest(manifestFile: File): String? {
+        return runCatching {
+            val manifest = gson.fromJson(manifestFile.readText(Charsets.UTF_8), CacheBundleManifest::class.java)
+                ?: return null
+            manifest.baselineStateKey ?: copier.computeBaselineStateKeyFromManifest(manifest)
+        }.getOrNull()
+    }
+
     private fun formatSnapshotLabel(entry: SnapshotIndexEntry): String {
         val base = entry.name?.takeIf { it.isNotBlank() }
             ?: entry.compileCommand.takeIf { it.isNotBlank() }
@@ -2418,7 +2445,6 @@ class CompileCacheSnapshotStore(
             ?: entry.id
         return if (!entry.branchName.isNullOrBlank()) "$base (${entry.branchName})" else base
     }
-
 
     private data class AcquiredSnapshotLease(
         val entry: SnapshotIndexEntry,
@@ -2538,6 +2564,7 @@ data class SnapshotIndexEntry(
     val lastUsedAt: Long,
     val relativeDir: String,
     val quickStateKey: String? = null,
+    val baselineStateKey: String? = null,
 )
 
 data class ManagedCacheSnapshot(

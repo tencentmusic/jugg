@@ -560,12 +560,20 @@ class TestIdeMultiVariantCacheRecovery(unittest.TestCase):
                 "2",
             )
 
-            # Edit Kotlin so active proDebug differs from its saved snapshot (ensures ask dialog triggers).
+            # Rebuild proDebug via Force Gradle so its full-build baseline differs from its saved snapshot
+            # (ask mode skips re-prompting on ordinary incremental source deploys of the same full baseline).
             self.workspace.replace_text(KOTLIN_PROBE_REL, '= "kotlin_ide02_free"', '= "kotlin_ide03_pro"')
             client.refresh_file_changes()
+            client.invoke(
+                "com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper",
+                "setForceGradleCompileNextTime",
+                [True],
+                include_project_dir=False,
+                edt=True,
+            ).raise_for_error("setForceGradleCompileNextTime(true) for IDE-03 proDebug baseline refresh")
             prev_id = client.latest_run_id()
             self.assertEqual(client.run_configuration("run", "jugg_e2e_pro"), "jugg_e2e_pro")
-            pro_dirty = client.wait_for_run_completion(prev_task_id=prev_id, timeout=240.0)
+            pro_dirty = client.wait_for_run_completion(prev_task_id=prev_id, timeout=360.0)
             self.assertEqual(pro_dirty.get("status"), "SUCCEEDED", pro_dirty)
 
             # 2. Queue CANCEL -> switching to jugg_e2e_free_extra must cancel during precheck without entering Gradle.
@@ -598,7 +606,7 @@ class TestIdeMultiVariantCacheRecovery(unittest.TestCase):
                 f"Expected CANCELED user action event in Control Panel: {recent_events[-5:]}",
             )
 
-            # 3. Queue NEGATIVE (Continue without backup) -> full Gradle builds jugg_e2e_free_extra while
+            # 3. Queue NEGATIVE (Don't back up) -> full Gradle builds jugg_e2e_free_extra while
             #    keeping the 2 existing snapshots (oldest = freeDebug, newer = proDebug).
             self._queue_dialog("NEGATIVE", False)
             prev_id = client.latest_run_id()

@@ -31,7 +31,7 @@
 - **跨分支导出分离两套值**：
   - **快照归属元数据**（槽位计算、`manifest.json`、`index.json`）：跨分支时使用 `branchName = baselineBranch` 与 `headCommit = deployHistoryData.fullCompileGitCommitHash`（避免把旧分支缓存错存到新分支槽位，或因 `headCommit == newBranchHead` 导致在新分支误命中）。同分支切编译命令或主动 `jugg cache save` 仍用实时 `currentBranch` + `currentHead`。
   - **导出期并发守卫**：拷贝前后对比实时 `observedBranch` / `observedHead` 与 `preCopyWatchlist`，防止导出期间再次切分支或并发跑外部构建。
-  - **空产物与同槽位目标保护**：`inspectActiveBaselineForSwitchBackup()` 与 `exportFromLockedSource()` 共用非空模块构建产物检查并在拷贝后复核实际产物数量，防止弹窗期间外部 `gradle clean` 导出残缺基线；`assessSwitchBackup()` 与 `saveSnapshotInternal()` 均拒绝覆盖 `existingInSlot.id == protectedFromEvictionSnapshotId` 的即将恢复候选；同分支切换 `BuildTarget`（即使命令不同）不触发备份。
+  - **空产物、同槽位保护与 `ask` 全量基线级去重**：`inspectActiveBaselineForSwitchBackup()` 与 `exportFromLockedSource()` 共用非空模块构建产物检查并在拷贝后复核实际产物数量，防止弹窗期间外部 `gradle clean` 导出残缺基线；`assessSwitchBackup()` 与 `saveSnapshotInternal()` 均拒绝覆盖 `existingInSlot.id == protectedFromEvictionSnapshotId` 的即将恢复候选；同分支切换 `BuildTarget`（即使命令不同）不触发备份。`ask` 模式额外按 `baselineStateKey`（`compileCommand` + `buildTarget` + `fullBuildCreatedAt` + `fullCompileGitCommitHash` + `build_files/` 校验和 + `settingsRevisions`，老快照可从 `manifest.json` 回退推导）去重，普通源码/资源增量编译不再反复弹窗打扰；`auto` 模式与显式 `jugg cache save` 仍按完整 `quickStateKey` / `contentFingerprint` 更新增量产物。
 
 ## 3. 评审通过的变更范围
 
