@@ -382,7 +382,7 @@ COMMAND_HELP: dict[str, CommandHelp] = {
             ),
             OptionHelp(
                 ("--name",),
-                "Named snapshot slot for save/restore. Named snapshots are protected from automatic quota eviction; default snapshots may be evicted on later saves.",
+                "Named snapshot slot for save/restore. All snapshots (named or default) are evicted by LRU when quotas are exceeded.",
                 "<name>",
                 "name",
             ),

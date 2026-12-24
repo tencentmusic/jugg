@@ -753,12 +753,12 @@ class CacheCommandTest(unittest.TestCase):
                 "result": {
                     "structuredContent": {
                         "status": "OK",
-                        "message": "Saved snapshot snap_new (10 files, 2.0 MiB, 50ms). Removed oldest snapshot: :app:assembleProDebug (main).",
+                        "message": "Saved snapshot snap_new (10 files, 2.0 MiB, 50ms). Removed oldest snapshot: main · :app:assembleProDebug.",
                         "data": {
                             "outcome": "saved",
                             "evictedSnapshotIds": ["snap_old"],
                             "evictedSnapshots": [
-                                {"id": "snap_old", "label": ":app:assembleProDebug (main)"},
+                                {"id": "snap_old", "label": "main · :app:assembleProDebug"},
                             ],
                             "remainingProjectSlots": 0,
                             "remainingTotalBytes": 5 * 1024 * 1024 * 1024,
@@ -775,7 +775,7 @@ class CacheCommandTest(unittest.TestCase):
             self.command.cmd_cache(["save"])
 
         output = stdout.getvalue()
-        self.assertIn("evicted: snap_old (:app:assembleProDebug (main))", output)
+        self.assertIn("evicted: snap_old (main · :app:assembleProDebug)", output)
         self.assertIn("remaining quota: 0 project slot(s), 5.00 GiB global", output)
 
     def test_jugg_py_rejects_serial_and_if_compiling_for_cache(self):

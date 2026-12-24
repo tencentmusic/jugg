@@ -738,6 +738,8 @@ class JuggCompilerHelper(
                     progress = progress,
                     overrideSnapshotBranch = eligible.snapshotBranchOverride,
                     overrideSnapshotHeadCommit = eligible.snapshotHeadCommitOverride,
+                    isBranchChanged = eligible.promptInfo.isBranchChanged,
+                    isCompileCommandChanged = eligible.promptInfo.isCompileCommandChanged,
                 )
             }
         } catch (_: java.util.concurrent.CancellationException) {

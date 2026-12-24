@@ -65,7 +65,7 @@ class CacheSnapshotManagerDialog(
 
     private var snapshotsRootDir: File? = null
     private var snapshots: List<ManagedCacheSnapshot> = emptyList()
-    private var maxSnapshotsPerProject: Int = 3
+    private var maxSnapshotsPerProject: Int = 5
     private var maxTotalSizeGiB: Int = 10
     private var indexError: String? = null
     private val measuredSizes = linkedMapOf<String, Long?>()
@@ -83,7 +83,7 @@ class CacheSnapshotManagerDialog(
     private val openRootLink = ActionLink("Open snapshots folder") { openRootDirectory() }.apply {
         name = "cacheSnapshots.openRoot"
     }
-    private val maxSnapshotsSpinner = JSpinner(SpinnerNumberModel(3, 1, 100, 1)).apply {
+    private val maxSnapshotsSpinner = JSpinner(SpinnerNumberModel(5, 1, 100, 1)).apply {
         name = "cacheSnapshots.maxPerProject"
     }
     private val maxSizeGiBSpinner = JSpinner(SpinnerNumberModel(10, 1, 1024, 1)).apply {
@@ -356,14 +356,9 @@ class CacheSnapshotManagerDialog(
     private fun confirmAndDelete(snapshot: ManagedCacheSnapshot) {
         if (snapshot.id in deletingIds) return
         val label = snapshotDisplayTitle(snapshot)
-        val protectedWarning = if (snapshot.isProtected) {
-            "<br><b>This is a protected named snapshot.</b>"
-        } else {
-            ""
-        }
         val confirmed = CommonConfirmDialog.showAndGetResult(
             title = "Delete cache snapshot",
-            content = "<html>Delete cache snapshot <b>${escapeHtml(label)}</b> for <code>${escapeHtml(snapshot.projectDir)}</code>?$protectedWarning</html>",
+            content = "<html>Delete cache snapshot <b>${escapeHtml(label)}</b> for <code>${escapeHtml(snapshot.projectDir)}</code>?</html>",
             okButtonText = "Delete",
         )
         if (!confirmed) return
@@ -439,13 +434,7 @@ class CacheSnapshotManagerDialog(
         }
         val currentProjectSnapshots = snapshots.filter { it.isCurrentProject }
         val currentProjectCount = currentProjectSnapshots.size
-        val nextEvictId = nextEvictableSnapshotId()
-        val projectQuotaSuffix = if (currentProjectCount >= maxSnapshotsPerProject && nextEvictId == null) {
-            " (all protected)"
-        } else {
-            ""
-        }
-        val projectPart = "This project: $currentProjectCount/$maxSnapshotsPerProject$projectQuotaSuffix"
+        val projectPart = "This project: $currentProjectCount/$maxSnapshotsPerProject"
 
         val count = snapshots.size
         val repoCount = snapshots.map { it.projectDir }.toSet().size
@@ -479,7 +468,6 @@ class CacheSnapshotManagerDialog(
         val currentProjectSnapshots = snapshots.filter { it.isCurrentProject }
         if (currentProjectSnapshots.size < maxSnapshotsPerProject) return null
         return currentProjectSnapshots
-            .filter { !it.isProtected }
             .minWithOrNull(compareBy<ManagedCacheSnapshot>({ it.lastUsedAt }, { it.savedAt }, { it.id }))
             ?.id
     }
@@ -530,9 +518,6 @@ class CacheSnapshotManagerDialog(
             add(JBLabel(snapshotDisplayTitle(snapshot)))
             if (snapshot.isCurrentProject) {
                 add(badgeLabel("Current"))
-            }
-            if (snapshot.isProtected) {
-                add(badgeLabel("Protected"))
             }
             if (isNextToEvict) {
                 add(badgeLabel("Next to evict", WARNING_COLOR).apply {

@@ -599,7 +599,7 @@ class TestCacheReuse(E2eTestCase):
                 _run_git(self.workspace.project_dir, "branch", "-D", branch, check=False)
 
     def test_05_named_snapshots_detached_head_and_quota_eviction(self) -> None:
-        """T1-05: Protected named snapshots, per-project quota LRU eviction, quotaExceeded, and detached HEAD restore."""
+        """T1-05: Named snapshots, uniform per-project LRU eviction, and detached HEAD restore."""
         wt_parent = Path(tempfile.mkdtemp(prefix="jugg_e2e_t105_"))
         created: List[Tuple[Path, str]] = []
         extra_branches: List[str] = []
@@ -613,19 +613,19 @@ class TestCacheReuse(E2eTestCase):
             set_quota = wt_client.settings("set", "maxCacheSnapshotsPerProject", "2", "--confirm", "true", timeout=60)
             self.assert_cli_ok(set_quota, "set maxCacheSnapshotsPerProject=2")
 
-            # Slot 1: default (unprotected) snapshot on branch e2e/t105-b1.
+            # Slot 1: default snapshot on branch e2e/t105-b1.
             s1 = wt_client.cache("save", timeout=300)
             self.assert_cli_ok(s1, "save default snapshot on b1")
             s1_id = s1.data.get("snapshotId")
             self.assertTrue(isinstance(s1_id, str) and s1_id.startswith("snap_"))
 
-            # Slot 2: named (protected) snapshot.
-            s2 = wt_client.cache("save", "--name", "keep-protected", timeout=300)
-            self.assert_cli_ok(s2, "save protected named snapshot")
+            # Slot 2: named snapshot.
+            s2 = wt_client.cache("save", "--name", "keep-named", timeout=300)
+            self.assert_cli_ok(s2, "save named snapshot")
             s2_id = s2.data.get("snapshotId")
             self.assertTrue(isinstance(s2_id, str) and s2_id.startswith("snap_"))
 
-            # Switch to branch e2e/t105-b2 with a distinct commit, save default snapshot -> evicts s1, keeps s2.
+            # Switch to branch e2e/t105-b2 with a distinct commit, save default snapshot -> evicts s1 (oldest), keeps s2.
             _run_git(wt, "checkout", "-q", "-b", "e2e/t105-b2")
             extra_branches.append("e2e/t105-b2")
             _replace_in_file(wt / KOTLIN_PROBE_REL, '= "kotlin_v1"', '= "kotlin_t105_b2"')
@@ -643,34 +643,27 @@ class TestCacheReuse(E2eTestCase):
             listed_ids = {item["id"]: item for item in listed.data.get("snapshots", [])}
             self.assertNotIn(s1_id, listed_ids)
             self.assertIn(s2_id, listed_ids)
-            self.assertIs(listed_ids[s2_id].get("isProtected"), True, listed.stdout)
+            self.assertIs(listed_ids[s2_id].get("isProtected"), False, listed.stdout)
             self.assertIn(s3_id, listed_ids)
 
-            # Save a second protected named snapshot -> evicts s3; now both slots (2/2) are protected.
-            s4 = wt_client.cache("save", "--name", "keep-protected-2", timeout=300)
-            self.assert_cli_ok(s4, "save second protected snapshot")
+            # Save a second named snapshot -> evicts oldest snapshot (s2) under uniform LRU!
+            s4 = wt_client.cache("save", "--name", "keep-named-2", timeout=300)
+            self.assert_cli_ok(s4, "save second named snapshot (evicts s2 via uniform LRU)")
             s4_id = s4.data.get("snapshotId")
-            self.assertIn(s3_id, s4.data.get("evictedSnapshotIds", []), s4.stdout)
+            self.assertIn(s2_id, s4.data.get("evictedSnapshotIds", []), s4.stdout)
 
-            # A third snapshot must fail with quotaExceeded and preserve both protected snapshots.
-            s5 = wt_client.cache("save", "--name", "over-quota", timeout=120)
-            self.assertFalse(s5.ok, f"Expected quotaExceeded error, got: {s5.stdout}")
-            self.assertEqual(s5.data.get("reason"), "quotaExceeded", s5.stdout)
+            listed_after_named = wt_client.cache("list", timeout=60)
+            self.assert_cli_ok(listed_after_named, "cache list after named LRU eviction")
+            after_ids = {item["id"] for item in listed_after_named.data.get("snapshots", [])}
+            self.assertEqual(after_ids, {s3_id, s4_id})
 
-            listed_after_quota = wt_client.cache("list", timeout=60)
-            self.assert_cli_ok(listed_after_quota, "cache list after quotaExceeded")
-            after_ids = {item["id"] for item in listed_after_quota.data.get("snapshots", [])}
-            self.assertEqual(after_ids, {s2_id, s4_id})
-
-            # Detached HEAD supports default save (keyed by HEAD commit) and default restore once a slot is free.
-            drop_s4 = wt_client.cache("drop", s4_id, timeout=60)
-            self.assert_cli_ok(drop_s4, "drop second protected snapshot to free a slot for detached save")
-
+            # Detached HEAD supports default save (evicts oldest s3, keeps s4) and default restore.
             _run_git(wt, "checkout", "-q", "--detach", "HEAD")
             detached_save = wt_client.cache("save", timeout=300)
             self.assert_cli_ok(detached_save, "default save on detached HEAD")
             detached_id = detached_save.data.get("snapshotId")
             self.assertTrue(isinstance(detached_id, str) and detached_id.startswith("snap_"), detached_save.stdout)
+            self.assertIn(s3_id, detached_save.data.get("evictedSnapshotIds", []), detached_save.stdout)
 
             # Wipe active cache and restore by default (matching detached HEAD) without --name.
             iso_worker.stop(timeout=30)
@@ -686,7 +679,7 @@ class TestCacheReuse(E2eTestCase):
             shutil.rmtree(wt / "build/jugg/database/compile_context.db", ignore_errors=True)
             shutil.rmtree(wt / "build/jugg/database/deploy_history.db", ignore_errors=True)
 
-            named_restore = wt_client.cache("restore", "--name", "keep-protected", timeout=300)
+            named_restore = wt_client.cache("restore", "--name", "keep-named-2", timeout=300)
             self.assert_cli_ok(named_restore, "explicit named restore on detached HEAD")
             self.assertEqual(named_restore.data.get("outcome"), "restored")
 

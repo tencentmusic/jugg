@@ -467,7 +467,7 @@ class TestIdeMultiVariantCacheRecovery(unittest.TestCase):
         )
         panel_settings = (client.panel_snapshot().get("settings") or {})
         self.assertEqual(panel_settings.get("cacheBackupOnCompileCommandChange"), "auto", panel_settings)
-        self.assertEqual(panel_settings.get("maxCacheSnapshotsPerProject"), 3, panel_settings)
+        self.assertEqual(panel_settings.get("maxCacheSnapshotsPerProject"), 5, panel_settings)
         self.assertEqual(panel_settings.get("maxCacheSnapshotSizeGiB"), 10, panel_settings)
 
         # 2. Baseline full IDEA Run for freeDebug.
@@ -638,7 +638,6 @@ class TestIdeMultiVariantCacheRecovery(unittest.TestCase):
             dialog_html = quota_dialog.get("content", "")
             self.assertIn("Cache snapshot limit reached (2/2)", dialog_html, dialog_html)
             self.assertIn("assembleProDebug", dialog_html, f"Expected evicted snapshot to be proDebug: {dialog_html}")
-            self.assertIn("Settings", dialog_html, dialog_html)
 
             # Verify Control Panel refreshed to "auto" from the Remember checkbox.
             panel_settings = (client.panel_snapshot().get("settings") or {})

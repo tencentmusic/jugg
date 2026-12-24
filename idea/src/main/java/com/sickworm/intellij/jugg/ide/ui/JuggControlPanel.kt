@@ -482,7 +482,7 @@ class JuggControlPanel(
 
     private fun createCacheMaxSnapshotsRow(): JComponent {
         val definition = com.sickworm.intellij.jugg.ide.bean.JuggSettingDefinition.find("maxCacheSnapshotsPerProject")
-        val spinner = JSpinner(SpinnerNumberModel(3, 1, 100, 1)).apply {
+        val spinner = JSpinner(SpinnerNumberModel(5, 1, 100, 1)).apply {
             name = "settings.maxCacheSnapshotsPerProject"
             addChangeListener {
                 if (!isRenderingSettings) {

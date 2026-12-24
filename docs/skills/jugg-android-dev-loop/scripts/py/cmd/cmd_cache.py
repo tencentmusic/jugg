@@ -176,7 +176,7 @@ def _print_list_result(data: dict) -> None:
     snapshots = data.get("snapshots", [])
     quotas = data.get("quotas", {})
     proj_count = quotas.get("projectSnapshotCount", 0)
-    max_proj = quotas.get("maxSnapshotsPerProject", 3)
+    max_proj = quotas.get("maxSnapshotsPerProject", 5)
     global_bytes = int(quotas.get("globalTotalSizeBytes", 0))
     max_bytes = int(quotas.get("maxTotalSizeBytes", 10 * 1024 * 1024 * 1024))
     pending_bytes = int(quotas.get("pendingCleanupBytes", 0))
@@ -196,7 +196,7 @@ def _print_list_result(data: dict) -> None:
         name = item.get("name")
         branch = item.get("branch") or "(detached)"
         label = f"name={name} (branch={branch})" if name else f"branch={branch}"
-        protected = "protected" if item.get("isProtected") else "evictable"
+        slot_type = item.get("slotType") or ("named" if name else "default")
         module = item.get("module") or "-"
         variant = item.get("variant") or "-"
         target = item.get("buildTarget") or "APP"
@@ -205,7 +205,7 @@ def _print_list_result(data: dict) -> None:
         saved = _format_timestamp(int(item.get("savedAt", 0)))
         used = _format_timestamp(int(item.get("lastUsedAt", 0)))
         line = (
-            f"  {snap_id}  [{protected}]  {label}  "
+            f"  {snap_id}  [{slot_type}]  {label}  "
             f"{module}:{variant} ({target})  HEAD={head}  size={size}  "
             f"saved={saved}  used={used}"
         )

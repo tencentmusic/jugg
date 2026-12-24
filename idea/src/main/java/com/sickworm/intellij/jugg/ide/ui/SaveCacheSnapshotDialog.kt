@@ -77,7 +77,7 @@ class SaveCacheSnapshotDialog(
         title = dialogTitle
         setOKButtonText("Save")
 
-        val promptLabel = JBLabel("Optional snapshot name (protected from automatic eviction).").apply {
+        val promptLabel = JBLabel("Optional snapshot name (leave blank to use the current branch slot).").apply {
             foreground = UIUtil.getContextHelpForeground()
             font = JBUI.Fonts.smallFont()
         }
@@ -186,7 +186,7 @@ class SaveCacheSnapshotDialog(
             val replaceClause = when {
                 evictedCount == 1 -> "Saving will remove the oldest snapshot (<code>$evictedPreview</code>)."
                 evictedCount > 1 -> "Saving will remove $evictedCount oldest snapshots (<code>$evictedPreview</code>$overflow)."
-                else -> "Saving will remove the oldest unprotected snapshot."
+                else -> "Saving will remove the oldest snapshot."
             }
             val header = when {
                 assessment.willEvictByCount && assessment.willEvictBySize ->

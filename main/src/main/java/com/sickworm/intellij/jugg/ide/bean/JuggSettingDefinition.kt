@@ -202,7 +202,7 @@ class JuggSettingDefinition(
             JuggSettingDefinition(JuggSettings::isIgnoreWontCompileModules, SettingValueType.BOOLEAN, "Ignore modules excluded from compilation", "Ignore changes in modules that will not be compiled."),
             JuggSettingDefinition(JuggSettings::maxCompileSourceModules, SettingValueType.INT, "Maximum source modules", "Maximum number of source modules before requesting full-build fallback."),
             JuggSettingDefinition(JuggSettings::maxCompileSourceFilePoints, SettingValueType.INT, "Maximum source file points", "Maximum source file points before requesting full-build fallback; Kotlin counts 3, Java counts 2."),
-            JuggSettingDefinition(JuggSettings::maxCacheSnapshotsPerProject, SettingValueType.INT, "Maximum cache snapshots per project", "Maximum number of saved compilation cache snapshots per project, including named snapshots."),
+            JuggSettingDefinition(JuggSettings::maxCacheSnapshotsPerProject, SettingValueType.INT, "Maximum cache snapshots per project", "Maximum number of saved compilation cache snapshots per project."),
             JuggSettingDefinition(JuggSettings::maxCacheSnapshotSizeGiB, SettingValueType.INT, "Maximum cache snapshot size (GiB)", "Maximum logical size in GiB across all saved compilation cache snapshots."),
             JuggSettingDefinition(JuggSettings::cacheBackupOnCompileCommandChange, SettingValueType.STRING, "Back up cache when switching branch or compile command", "Controls whether the IDE backs up the active baseline before a Git branch or compile command switch overwrites it (ask, auto, or never)."),
             JuggSettingDefinition(JuggSettings::isEnableWarmUp, SettingValueType.BOOLEAN, "Compiler warmup", "Warm up compilers after full compilation."),

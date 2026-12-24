@@ -34,7 +34,7 @@ class CacheMcpToolAction : McpToolAction {
                 ),
                 "name" to McpJsonSchemaProperty(
                     type = "string",
-                    description = "Optional named snapshot slot (allowed only for action=save and action=restore). Named snapshots are protected from automatic eviction.",
+                    description = "Optional named snapshot slot (allowed only for action=save and action=restore).",
                 ),
                 "id" to McpJsonSchemaProperty(
                     type = "string",

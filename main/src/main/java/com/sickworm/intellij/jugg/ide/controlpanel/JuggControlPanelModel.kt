@@ -266,7 +266,7 @@ class JuggControlPanelModel(
         val backupClasspath: Boolean = false,
         val gradleCompileNoDaemon: Boolean = true,
         val cacheBackupOnCompileCommandChange: String = com.sickworm.intellij.jugg.ide.bean.JuggSettings.CACHE_BACKUP_ASK,
-        val maxCacheSnapshotsPerProject: Int = 3,
+        val maxCacheSnapshotsPerProject: Int = 5,
         val maxCacheSnapshotSizeGiB: Int = 10,
         val isInjectGradleCompileEnabled: Boolean = true,
         val canUseBackupClasspath: Boolean = false,

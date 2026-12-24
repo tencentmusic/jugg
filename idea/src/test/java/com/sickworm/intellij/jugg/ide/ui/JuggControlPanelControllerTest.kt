@@ -320,15 +320,15 @@ class JuggControlPanelControllerTest {
         val oldMaxSize = JuggSettings.maxCacheSnapshotSizeGiB
         try {
             controller.updateSettingValue("cacheBackupOnCompileCommandChange", "Back up cache when switching branch or compile command", "auto")
-            controller.updateSettingValue("maxCacheSnapshotsPerProject", "Maximum cache snapshots per project", "5")
+            controller.updateSettingValue("maxCacheSnapshotsPerProject", "Maximum cache snapshots per project", "7")
             controller.updateSettingValue("maxCacheSnapshotSizeGiB", "Maximum cache snapshot size (GiB)", "20")
 
             assertEquals("auto", JuggSettings.cacheBackupOnCompileCommandChange)
-            assertEquals(5, JuggSettings.maxCacheSnapshotsPerProject)
+            assertEquals(7, JuggSettings.maxCacheSnapshotsPerProject)
             assertEquals(20, JuggSettings.maxCacheSnapshotSizeGiB)
             val snapshotSettings = controller.model.snapshot().settings
             assertEquals("auto", snapshotSettings.cacheBackupOnCompileCommandChange)
-            assertEquals(5, snapshotSettings.maxCacheSnapshotsPerProject)
+            assertEquals(7, snapshotSettings.maxCacheSnapshotsPerProject)
             assertEquals(20, snapshotSettings.maxCacheSnapshotSizeGiB)
         } finally {
             JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
@@ -373,7 +373,7 @@ class JuggControlPanelControllerTest {
             gitCommonDir = "/work/repoA/.git",
             isCurrentProject = true,
             projectExists = true,
-            name = null,
+            name = "release-old",
             isProtected = false,
             branchName = "main",
             headCommit = "1234567890abcdef",
@@ -531,7 +531,7 @@ class JuggControlPanelControllerTest {
             gitCommonDir = "/work/repoA/.git",
             isCurrentProject = true,
             projectExists = true,
-            name = null,
+            name = "release-old",
             isProtected = false,
             branchName = "main",
             headCommit = "1234567890abcdef",
@@ -547,6 +547,7 @@ class JuggControlPanelControllerTest {
         )
         val snapNew = snapOld.copy(
             id = "snap_20261224000002_bbbbbbbb",
+            name = null,
             branchName = "feature/pay",
             savedAt = 1_700_000_010_000L,
             lastUsedAt = 1_700_000_010_000L,
@@ -613,21 +614,21 @@ class JuggControlPanelControllerTest {
         Mockito.`when`(dialogController.assessCacheSnapshotSave(null)).thenReturn(
             com.sickworm.intellij.jugg.project.runtime.ManualSaveAssessment(
                 isExportable = true,
-                currentProjectSnapshotCount = 3,
-                maxSnapshotsPerProject = 3,
+                currentProjectSnapshotCount = 5,
+                maxSnapshotsPerProject = 5,
                 willEvictByCount = true,
-                evictedSnapshotLabels = listOf(":app:assembleDebug (main)"),
+                evictedSnapshotLabels = listOf("main · :app:assembleDebug"),
                 quotaBlocked = false,
             ),
         )
         Mockito.`when`(dialogController.assessCacheSnapshotSave("pinned")).thenReturn(
             com.sickworm.intellij.jugg.project.runtime.ManualSaveAssessment(
                 isExportable = true,
-                currentProjectSnapshotCount = 3,
-                maxSnapshotsPerProject = 3,
+                currentProjectSnapshotCount = 5,
+                maxSnapshotsPerProject = 5,
                 willEvictByCount = true,
                 quotaBlocked = true,
-                quotaBlockedReason = "per-project snapshot limit (3) is full with protected or active snapshots",
+                quotaBlockedReason = "per-project snapshot limit (5) is full with active snapshots",
             ),
         )
 
@@ -647,8 +648,8 @@ class JuggControlPanelControllerTest {
                 val notice = pane?.document?.let { it.getText(0, it.length) }.orEmpty()
                 val manageVisible = findComponentByName(dialogRoot, "saveCacheSnapshot.manage")?.isVisible == true
                 val okButton = findButtons(dialogRoot).firstOrNull { it.text == "Save and replace" }
-                notice.contains("Cache snapshot limit reached (3/3)") &&
-                    notice.contains("assembleDebug (main)") &&
+                notice.contains("Cache snapshot limit reached (5/5)") &&
+                    notice.contains("main · :app:assembleDebug") &&
                     manageVisible &&
                     dialog.isOKActionEnabled &&
                     okButton != null
@@ -724,7 +725,7 @@ class JuggControlPanelControllerTest {
             gitCommonDir = "/work/repoA/.git",
             isCurrentProject = true,
             projectExists = true,
-            name = null,
+            name = "release-old",
             isProtected = false,
             branchName = "main",
             headCommit = "1234567890abcdef",
@@ -792,7 +793,7 @@ class JuggControlPanelControllerTest {
             gitCommonDir = "/work/repoA/.git",
             isCurrentProject = true,
             projectExists = true,
-            name = null,
+            name = "release-old",
             isProtected = false,
             branchName = "main",
             headCommit = "1234567890abcdef",

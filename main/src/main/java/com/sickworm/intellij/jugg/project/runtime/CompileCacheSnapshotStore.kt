@@ -255,6 +255,7 @@ class CompileCacheSnapshotStore(
             protectedFromEvictionSnapshotId = protectedFromEvictionSnapshotId,
         )
 
+        val labelMode = selectSwitchLabelMode(inspection.isBranchChanged, inspection.isCompileCommandChanged)
         return SwitchBackupAssessment.Eligible(
             promptInfo = CacheSwitchBackupPromptInfo(
                 currentCompileCommand = inspection.compileCommand,
@@ -266,7 +267,7 @@ class CompileCacheSnapshotStore(
                 estimatedBytes = inspection.estimatedBytes,
                 willEvictByCount = projection.willEvictByCount,
                 willEvictBySize = projection.willEvictBySize,
-                evictedSnapshotLabels = projection.toEvict.map { formatSnapshotLabel(it) },
+                evictedSnapshotLabels = projection.toEvict.map { formatSnapshotLabel(it, labelMode) },
                 quotaBlocked = projection.quotaBlocked,
                 quotaBlockedReason = projection.quotaBlockedReason,
                 currentBranch = inspection.currentBranch,
@@ -419,8 +420,7 @@ class CompileCacheSnapshotStore(
 
         val evictCandidates = otherProjectSnapshots
             .filter {
-                !it.isProtected &&
-                    it.id != protectedFromEvictionSnapshotId &&
+                it.id != protectedFromEvictionSnapshotId &&
                     !isSnapshotInUseLocked(it.id)
             }
             .sortedWith(compareBy<SnapshotIndexEntry>({ it.lastUsedAt }, { it.savedAt }, { it.id }))
@@ -441,7 +441,7 @@ class CompileCacheSnapshotStore(
         val quotaBlockedReason = if (quotaBlocked) {
             val parts = mutableListOf<String>()
             if (projectedProjectCount > maxPerProject) {
-                parts += "per-project snapshot limit ($maxPerProject) is full with protected or active snapshots"
+                parts += "per-project snapshot limit ($maxPerProject) is full with active snapshots"
             }
             if (projectedGlobalBytes > maxTotalBytes) {
                 parts += "global cache size limit (${formatBytes(maxTotalBytes)}) is exceeded"
@@ -473,6 +473,8 @@ class CompileCacheSnapshotStore(
         progress: CacheProgressReporter = CacheProgressReporter.NOOP,
         overrideSnapshotBranch: String? = null,
         overrideSnapshotHeadCommit: String? = null,
+        isBranchChanged: Boolean = false,
+        isCompileCommandChanged: Boolean = false,
     ): CacheOperationResult {
         return saveSnapshotInternal(
             name = null,
@@ -482,6 +484,7 @@ class CompileCacheSnapshotStore(
             progress = progress,
             overrideSnapshotBranch = overrideSnapshotBranch,
             overrideSnapshotHeadCommit = overrideSnapshotHeadCommit,
+            labelMode = selectSwitchLabelMode(isBranchChanged, isCompileCommandChanged),
         )
     }
 
@@ -493,6 +496,7 @@ class CompileCacheSnapshotStore(
         progress: CacheProgressReporter,
         overrideSnapshotBranch: String? = null,
         overrideSnapshotHeadCommit: String? = null,
+        labelMode: SnapshotLabelMode = SnapshotLabelMode.COMPACT,
     ): CacheOperationResult {
         val startMs = System.currentTimeMillis()
         val normalizedName = normalizeSnapshotName(name)
@@ -714,8 +718,7 @@ class CompileCacheSnapshotStore(
 
                     val evictCandidates = otherProjectSnapshots
                         .filter {
-                            !it.isProtected &&
-                                it.id != protectedFromEvictionSnapshotId &&
+                            it.id != protectedFromEvictionSnapshotId &&
                                 !isSnapshotInUseLocked(it.id)
                         }
                         .sortedWith(compareBy<SnapshotIndexEntry>({ it.lastUsedAt }, { it.savedAt }, { it.id }))
@@ -761,7 +764,7 @@ class CompileCacheSnapshotStore(
                         slotKey = slotKey,
                         slotType = if (isNamed) "named" else "default",
                         name = normalizedName,
-                        isProtected = isNamed,
+                        isProtected = false,
                         branchName = effectiveBranch,
                         headCommit = manifest.headCommit,
                         fullBuildCommit = manifest.fullBuildCommit,
@@ -851,6 +854,7 @@ class CompileCacheSnapshotStore(
                             maxTotalBytes = publishOutcome.maxTotalBytes,
                             costMs = costMs,
                             reused = true,
+                            labelMode = labelMode,
                         ),
                     )
                 }
@@ -914,7 +918,7 @@ class CompileCacheSnapshotStore(
                     // Delete replaced and evicted snapshot directories outside the global lock.
                     deletePendingRelativeDirs(publishOutcome.cleanupRelativeDirs)
                     val costMs = System.currentTimeMillis() - startMs
-                    val evictedLabels = publishOutcome.evictedSnapshots.map { formatSnapshotLabel(it) }
+                    val evictedLabels = publishOutcome.evictedSnapshots.map { formatSnapshotLabel(it, labelMode) }
                     val evictionNote = when {
                         evictedLabels.isEmpty() -> ""
                         evictedLabels.size == 1 -> " Removed oldest snapshot: ${evictedLabels.first()}."
@@ -924,16 +928,11 @@ class CompileCacheSnapshotStore(
                             " Removed ${evictedLabels.size} oldest snapshots: $shown$overflow."
                         }
                     }
-                    val protectionNote = if (publishOutcome.entry.isProtected) {
-                        "Named snapshot is protected from automatic eviction."
-                    } else {
-                        "Default branch snapshot may be evicted on future saves when quotas are exceeded; use --name to protect."
-                    }
                     CacheOperationResult(
                         isSuccess = true,
                         outcome = "saved",
                         message = "Saved snapshot ${publishOutcome.entry.id} (${publishOutcome.entry.fileCount} files, " +
-                            "${formatBytes(publishOutcome.entry.logicalSizeBytes)}, ${costMs}ms).$evictionNote $protectionNote",
+                            "${formatBytes(publishOutcome.entry.logicalSizeBytes)}, ${costMs}ms).$evictionNote",
                         data = buildSaveResultData(
                             outcome = "saved",
                             entry = publishOutcome.entry,
@@ -945,6 +944,7 @@ class CompileCacheSnapshotStore(
                             maxTotalBytes = publishOutcome.maxTotalBytes,
                             costMs = costMs,
                             reused = false,
+                            labelMode = labelMode,
                         ),
                     )
                 }
@@ -1040,7 +1040,7 @@ class CompileCacheSnapshotStore(
                     else -> {
                         val pool = index.snapshots.filter { entry ->
                             entry.projectKey in readableProjectKeys &&
-                                !entry.isProtected &&
+                                entry.slotType == "default" &&
                                 (currentTarget == null ||
                                     (entry.buildTarget == currentTarget.first.name && entry.compileCommand == currentTarget.second)) &&
                                 ((initialHead != null && entry.headCommit == initialHead) ||
@@ -1225,7 +1225,7 @@ class CompileCacheSnapshotStore(
                 "name" to entry.name,
                 "branch" to entry.branchName,
                 "slotType" to entry.slotType,
-                "isProtected" to entry.isProtected,
+                "isProtected" to false,
                 "module" to entry.appModuleName,
                 "variant" to entry.buildVariant,
                 "buildTarget" to entry.buildTarget,
@@ -1300,7 +1300,7 @@ class CompileCacheSnapshotStore(
                 isCurrentProject = entry.projectKey == currentProjectKey,
                 projectExists = File(entry.projectDir).isDirectory,
                 name = entry.name,
-                isProtected = entry.isProtected,
+                isProtected = false,
                 branchName = entry.branchName,
                 headCommit = entry.headCommit,
                 fullBuildCommit = entry.fullBuildCommit,
@@ -2533,13 +2533,14 @@ class CompileCacheSnapshotStore(
         maxTotalBytes: Long,
         costMs: Long,
         reused: Boolean,
+        labelMode: SnapshotLabelMode = SnapshotLabelMode.COMPACT,
     ): Map<String, Any?> {
         val evictedIds = evictedSnapshots.map { it.id }
-        val evictedLabels = evictedSnapshots.map { formatSnapshotLabel(it) }
+        val evictedLabels = evictedSnapshots.map { formatSnapshotLabel(it, labelMode) }
         val evictedSummaries = evictedSnapshots.map { evicted ->
             linkedMapOf<String, Any?>(
                 "id" to evicted.id,
-                "label" to formatSnapshotLabel(evicted),
+                "label" to formatSnapshotLabel(evicted, labelMode),
                 "name" to evicted.name,
                 "branch" to evicted.branchName,
                 "variant" to evicted.buildVariant,
@@ -2548,12 +2549,12 @@ class CompileCacheSnapshotStore(
         return linkedMapOf(
             "outcome" to outcome,
             "snapshotId" to entry.id,
-            "snapshotLabel" to formatSnapshotLabel(entry),
+            "snapshotLabel" to formatSnapshotLabel(entry, labelMode),
             "reused" to reused,
             "name" to entry.name,
             "branch" to entry.branchName,
             "slotType" to entry.slotType,
-            "isProtected" to entry.isProtected,
+            "isProtected" to false,
             "module" to entry.appModuleName,
             "variant" to entry.buildVariant,
             "buildTarget" to entry.buildTarget,
@@ -2605,15 +2606,40 @@ class CompileCacheSnapshotStore(
         }.getOrNull()
     }
 
-    private fun formatSnapshotLabel(entry: SnapshotIndexEntry): String {
-        val compactCommand = stripGradleWrapperPrefix(entry.compileCommand)
-        val base = entry.name?.takeIf { it.isNotBlank() }
-            ?: compactCommand.takeIf { it.isNotBlank() }
-            ?: entry.buildVariant.takeIf { it.isNotBlank() }
-            ?: entry.id
+    private enum class SnapshotLabelMode {
+        COMPACT,
+        BRANCH_ONLY,
+        COMMAND_ONLY,
+    }
+
+    private fun selectSwitchLabelMode(isBranchChanged: Boolean, isCompileCommandChanged: Boolean): SnapshotLabelMode {
+        return when {
+            isBranchChanged && !isCompileCommandChanged -> SnapshotLabelMode.BRANCH_ONLY
+            !isBranchChanged && isCompileCommandChanged -> SnapshotLabelMode.COMMAND_ONLY
+            else -> SnapshotLabelMode.COMPACT
+        }
+    }
+
+    private fun formatSnapshotLabel(
+        entry: SnapshotIndexEntry,
+        mode: SnapshotLabelMode = SnapshotLabelMode.COMPACT,
+    ): String {
+        val named = entry.name?.takeIf { it.isNotBlank() }
         val branchPart = entry.branchName?.takeIf { it.isNotBlank() }
             ?: entry.headCommit.takeIf { it.isNotBlank() }?.let { "detached@${it.take(8)}" }
-        return if (!branchPart.isNullOrBlank()) "$base ($branchPart)" else base
+        val commandPart = stripGradleWrapperPrefix(entry.compileCommand).takeIf { it.isNotBlank() }
+            ?: entry.buildVariant.takeIf { it.isNotBlank() }
+        return when (mode) {
+            SnapshotLabelMode.BRANCH_ONLY -> named ?: branchPart ?: commandPart ?: entry.id
+            SnapshotLabelMode.COMMAND_ONLY -> named ?: commandPart ?: branchPart ?: entry.id
+            SnapshotLabelMode.COMPACT -> when {
+                named != null -> named
+                branchPart != null && commandPart != null -> "$branchPart · $commandPart"
+                branchPart != null -> branchPart
+                commandPart != null -> commandPart
+                else -> entry.id
+            }
+        }
     }
 
     private fun stripGradleWrapperPrefix(compileCommand: String): String {
@@ -2741,7 +2767,7 @@ data class SnapshotIndexEntry(
     val slotKey: String,
     val slotType: String,
     val name: String?,
-    val isProtected: Boolean,
+    val isProtected: Boolean = false,
     val branchName: String?,
     val headCommit: String,
     val fullBuildCommit: String,
@@ -2769,7 +2795,7 @@ data class ManagedCacheSnapshot(
     val isCurrentProject: Boolean,
     val projectExists: Boolean,
     val name: String?,
-    val isProtected: Boolean,
+    val isProtected: Boolean = false,
     val branchName: String?,
     val headCommit: String,
     val fullBuildCommit: String,
@@ -2800,7 +2826,7 @@ data class ManualSaveAssessment(
     val willOverwriteExistingSlot: Boolean = false,
     val existingSlotLabel: String? = null,
     val currentProjectSnapshotCount: Int = 0,
-    val maxSnapshotsPerProject: Int = 3,
+    val maxSnapshotsPerProject: Int = 5,
     val currentGlobalSizeBytes: Long = 0L,
     val maxTotalSizeBytes: Long = 10L * 1024L * 1024L * 1024L,
     val estimatedBytes: Long = 0L,

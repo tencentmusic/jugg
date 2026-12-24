@@ -636,11 +636,11 @@ open class JuggCompileUiHandler(
         val overflow = if (evictedCount > 3) ", +${evictedCount - 3} more" else ""
         val replaceClause = when {
             evictedCount == 1 ->
-                "Confirming will replace the oldest snapshot (<code>$evictedList</code>). Manage snapshots below or change the limit in Settings."
+                "Confirming will replace the oldest snapshot (<code>$evictedList</code>)."
             evictedCount > 1 ->
-                "Confirming will replace $evictedCount oldest snapshots (<code>$evictedList</code>$overflow). Manage snapshots below or change the limit in Settings."
+                "Confirming will replace $evictedCount oldest snapshots (<code>$evictedList</code>$overflow)."
             else ->
-                "Confirming will replace the oldest snapshot. Manage snapshots below or change the limit in Settings."
+                "Confirming will replace the oldest snapshot."
         }
         val body = when {
             info.willEvictByCount && info.willEvictBySize ->

@@ -134,7 +134,7 @@ jugg cache list
 jugg cache drop <snapshot-id>
 ```
 
-When you switch back to a branch with a saved snapshot and run `jugg compile` or `jugg deploy`, Jugg automatically tries once to restore the matching snapshot before falling back to Gradle. Named snapshots (`--name`) are protected from automatic eviction; adjust quotas with `jugg settings set maxCacheSnapshotsPerProject <N>` and `jugg settings set maxCacheSnapshotSizeGiB <GiB>`. See [Compilation cache reuse and snapshots](../reference/cli-commands.md#compilation-cache-reuse-and-snapshots).
+When you switch back to a branch with a saved snapshot and run `jugg compile` or `jugg deploy`, Jugg automatically tries once to restore the matching snapshot before falling back to Gradle. All saved snapshots follow uniform LRU eviction when quotas are exceeded; adjust quotas with `jugg settings set maxCacheSnapshotsPerProject <N>` and `jugg settings set maxCacheSnapshotSizeGiB <GiB>`. See [Compilation cache reuse and snapshots](../reference/cli-commands.md#compilation-cache-reuse-and-snapshots).
 
 ## 4. Multi-project and cross-directory calls (--project-dir)
 

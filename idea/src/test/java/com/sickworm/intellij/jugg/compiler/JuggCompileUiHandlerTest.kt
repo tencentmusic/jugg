@@ -224,8 +224,9 @@ class JuggCompileUiHandlerTest {
                 isCompileCommandChanged = false,
                 hasIncomingRecoveryCandidate = false,
                 willEvictByCount = true,
-                currentProjectSnapshotCount = 3,
-                evictedSnapshotLabels = listOf(":app:assembleDebug (old-branch)"),
+                currentProjectSnapshotCount = 5,
+                maxSnapshotsPerProject = 5,
+                evictedSnapshotLabels = listOf("old-branch"),
             ) to listOf(
                 "You switched branch",
                 "main",
@@ -233,8 +234,8 @@ class JuggCompileUiHandlerTest {
                 "fall back to Gradle",
                 "Back up cache for",
                 "Next time you switch back, Jugg can restore it and skip Gradle.",
-                "Cache snapshot limit reached (3/3)",
-                "old-branch",
+                "Cache snapshot limit reached (5/5)",
+                "(<code>old-branch</code>)",
                 "<font color='#",
             ),
             baseInfo.copy(
@@ -447,10 +448,10 @@ class JuggCompileUiHandlerTest {
             willEvictByCount = true,
             willEvictBySize = false,
             evictedSnapshotLabels = listOf(
-                ":app:assembleDebug (old-1)",
-                ":app:assembleDebug (old-2)",
-                ":app:assembleDebug (old-3)",
-                ":app:assembleDebug (old-4)",
+                "old-1",
+                "old-2",
+                "old-3",
+                "old-4",
             ),
             quotaBlocked = false,
             currentBranch = "main",
@@ -487,6 +488,7 @@ class JuggCompileUiHandlerTest {
                 }
                 Assert.assertTrue("Expected plural eviction text: $capturedContent", capturedContent.contains("replace 4 oldest snapshots"))
                 Assert.assertTrue("Expected overflow indicator: $capturedContent", capturedContent.contains("+1 more"))
+                Assert.assertFalse("Redundant trailing Manage/Settings sentence must be omitted: $capturedContent", capturedContent.contains("Manage snapshots below"))
                 Assert.assertEquals(listOf("Manage snapshots…"), capturedLinkNames)
                 Mockito.verify(controller).openCacheSnapshotManager(allowSaveCurrent = false)
                 Assert.assertEquals(
@@ -499,7 +501,7 @@ class JuggCompileUiHandlerTest {
                 //    and negative button becomes "Skip backup".
                 val blockedInfo = multiEvictInfo.copy(
                     quotaBlocked = true,
-                    quotaBlockedReason = "per-project snapshot limit (3) is full with protected or active snapshots",
+                    quotaBlockedReason = "per-project snapshot limit (5) is full with active snapshots",
                     evictedSnapshotLabels = emptyList(),
                 )
                 var blockedOk = ""
@@ -538,23 +540,23 @@ class JuggCompileUiHandlerTest {
 
             // 3. Auto-mode eviction & quota-blocked notifications record structured Control Panel actions.
             handler.notifyCacheBackupEvicted(
-                savedLabel = ":app:assembleDebug (feature/pay)",
-                evictedLabels = listOf(":app:assembleDebug (old-branch)"),
-                currentCount = 3,
-                maxCount = 3,
+                savedLabel = "feature/pay",
+                evictedLabels = listOf("old-branch"),
+                currentCount = 5,
+                maxCount = 5,
             )
             handler.notifyCacheBackupQuotaBlocked(
-                reason = "per-project snapshot limit (3) is full with protected or active snapshots",
-                currentCount = 3,
-                maxCount = 3,
+                reason = "per-project snapshot limit (5) is full with active snapshots",
+                currentCount = 5,
+                maxCount = 5,
             )
             Mockito.verify(controller).recordUserAction(
-                "Backed up :app:assembleDebug (feature/pay). Removed oldest cache: :app:assembleDebug (old-branch) (limit 3/3).",
+                "Backed up feature/pay. Removed oldest cache: old-branch (limit 5/5).",
                 "Cache snapshot replaced",
                 com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent.Status.SUCCEEDED,
             )
             Mockito.verify(controller).recordUserAction(
-                "Cache snapshot quota is full (3/3: per-project snapshot limit (3) is full with protected or active snapshots). " +
+                "Cache snapshot quota is full (5/5: per-project snapshot limit (5) is full with active snapshots). " +
                     "Remove an older snapshot or increase the limit in Settings to resume automatic backups.",
                 "Cache backup skipped",
                 com.sickworm.intellij.jugg.ide.controlpanel.JuggEvent.Status.FAILED,
