@@ -83,6 +83,19 @@ Jugg 不替代 Gradle，而是在一次完整构建后绕过无关的 Gradle 启
 
 未列出的版本不代表一定不可用，但可能存在尚未覆盖的兼容差异。遇到明确问题请提交 [Issue](https://github.com/tencentmusic/jugg/issues)。
 
+## 不支持范围与边界
+
+Jugg 用于加速日常本地开发调试，不替代完整的 Gradle 构建流程。以下场景暂不支持或不走增量生效：
+
+- **非目标场景**：不用于正式商店发布与官方签名打包（Release 增量编译为实验性能力，仅适合本地调试混淆问题）；不支持非 Gradle 构建系统及 iOS、Desktop、HarmonyOS NEXT 等非 Android 目标。
+- **设备与运行时**：不支持 Android 8.0 以下设备；Android 8–10 与基于 Android 的 HarmonyOS 走兼容部署（需重启应用）；JVMTI 热重载不支持 x86 架构模拟器。
+- **注解处理器与字节码插桩**：仅内置增量支持常见入口（如 DataBinding、ViewBinding、ARouter、ButterKnife、Hilt 入口类等）；其他注解处理器（如 Room）与自定义字节码插桩需通过自定义编译器扩展或执行 Gradle。
+- **构建配置变更**：修改 Gradle 脚本、依赖、变体或 SourceSet，以及依赖自定义 Gradle Task 副作用，需执行完整 Gradle 构建重建基线。
+- **增量不移除 / 不生效的改动**：删除资源、`.so` 或 Manifest 节点不会触发降级，旧内容仍保留在已安装 APK 中，仅在需要彻底移除时再执行完整 Gradle 构建；修改 Manifest 基础信息（如包名、版本等）也需完整构建生效。
+- **Android Test**：暂不支持测试资源增量编译、测试注解处理器及测试 Debug。
+
+完整边界与回退条件见 [限制与边界](https://tencentmusic.github.io/jugg/zh/reference/limits) 和 [支持打包方式](https://tencentmusic.github.io/jugg/zh/troubleshooting/supported-packaging)。
+
 ## 隐私、安全与参与贡献
 
 - **网络与诊断隐私**：标准 `buildPlugin` 产物无预设后端、不自动连接后台（用户仍可自行配置 Custom Server）；主动执行 **Check updates** 时查询 JetBrains Marketplace 与 GitHub。问题报告仅采集脱敏白名单诊断文件，上传前展示目标地址与文件清单，也可仅本地保存。

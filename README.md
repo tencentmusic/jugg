@@ -83,6 +83,19 @@ See the [compatibility reference](https://tencentmusic.github.io/jugg/reference/
 
 Versions outside these ranges may still work, but they can contain compatibility differences that have not yet been covered. Please open an [Issue](https://github.com/tencentmusic/jugg/issues) when you encounter a reproducible problem.
 
+## Unsupported scope & boundaries
+
+Jugg accelerates everyday local development and debugging and does not replace full Gradle builds. The following scenarios are unsupported or outside the incremental path:
+
+- **Non-goals**: Not for production store releases or official signing pipelines (release incremental compilation is experimental and intended for local obfuscated debugging only); non-Gradle build systems and non-Android targets (such as iOS, Desktop, or HarmonyOS NEXT) are not supported.
+- **Devices & runtime**: Devices below Android 8.0 are not supported; Android 8–10 and Android-based HarmonyOS use compatible deployment (requires app restart); JVMTI hot reload is not supported on x86 emulators.
+- **Annotation processors & bytecode transforms**: Built-in incremental support covers selected common entry points (such as DataBinding, ViewBinding, ARouter, ButterKnife, and Hilt entry points); other annotation processors (such as Room) and custom bytecode transforms require a custom compiler adapter or a Gradle build.
+- **Build configuration changes**: Edits to Gradle scripts, dependencies, variants, source sets, or custom Gradle task side effects require a full Gradle build to refresh the baseline.
+- **Changes not applied incrementally**: Deleting resources, `.so` files, or Manifest entries does not trigger a Gradle fallback—old artifacts remain in the installed APK, and a full Gradle build is only needed when removal must actually take effect; edits to core Manifest metadata (such as package or version) also require a full build to take effect.
+- **Android Test**: Incremental test resources, test annotation processors, and Android Test debugging are not currently supported.
+
+See [Limits](https://tencentmusic.github.io/jugg/reference/limits) and [Supported packaging methods](https://tencentmusic.github.io/jugg/troubleshooting/supported-packaging) for details.
+
 ## Privacy, security & contributing
 
 - **Privacy & network**: Standard `buildPlugin` builds contain no preset backend and never contact one automatically (a Custom Server can still be configured); explicit **Check updates** queries JetBrains Marketplace and GitHub. Issue reports collect only allowlisted, privacy-redacted diagnostics, preview destinations and files before upload, and can be saved locally.
