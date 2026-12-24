@@ -188,7 +188,7 @@ class IdeE2eServerTest {
         var checkboxChecked = false
         val workerResult = java.util.concurrent.CompletableFuture.supplyAsync {
             CommonConfirmDialog.showAndGetOrCancel(
-                title = "Back up compilation cache before switching",
+                title = "Back up Jugg cache before switching",
                 content = "<html>Quota reached (2/2)</html>",
                 doNotAskAction = { rememberTriggered = true },
                 checkBoxText = "Remember",
@@ -205,7 +205,7 @@ class IdeE2eServerTest {
         )
         assertEquals(200, capturedResp.status)
         val captured = capturedResp.json.getAsJsonObject("result")
-        assertEquals("Back up compilation cache before switching", captured.get("title").asString)
+        assertEquals("Back up Jugg cache before switching", captured.get("title").asString)
         assertEquals("<html>Quota reached (2/2)</html>", captured.get("content").asString)
         assertEquals("NEGATIVE", captured.get("result").asString)
         assertTrue(captured.get("checkBoxSelected").asBoolean)

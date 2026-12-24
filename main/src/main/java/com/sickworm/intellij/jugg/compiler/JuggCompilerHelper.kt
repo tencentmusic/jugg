@@ -73,6 +73,21 @@ class JuggCompilerHelper(
     companion object {
         private const val FILE_PROCESSING_WAIT_TIMEOUT_MS = 1_000L
         private const val GRADLE_PROJECT_INFO_UNAVAILABLE = "Gradle project info unavailable"
+
+        internal fun formatCacheProgressTitle(
+            action: String,
+            branchName: String?,
+            buildVariant: String?,
+        ): String {
+            val branch = branchName?.trim()?.takeIf { it.isNotEmpty() }
+            val variant = buildVariant?.trim()?.takeIf { it.isNotEmpty() }
+            return when {
+                branch != null && variant != null -> "$action for $branch ($variant)"
+                branch != null -> "$action for $branch"
+                variant != null -> "$action for $variant"
+                else -> action
+            }
+        }
     }
 
     var juggCompiler: JuggCompiler? = null
@@ -667,8 +682,16 @@ class JuggCompilerHelper(
             return
         }
 
+        val backupBranch = eligible.snapshotBranchOverride
+            ?: eligible.promptInfo.currentBranch
+            ?: eligible.promptInfo.nextBranch
+        val backupProgressTitle = formatCacheProgressTitle(
+            action = "Backing up Jugg cache",
+            branchName = backupBranch,
+            buildVariant = eligible.buildVariant,
+        )
         val saveResult = try {
-            uiHandler.runWithCacheProgress("Backing up compilation cache") { progress ->
+            uiHandler.runWithCacheProgress(backupProgressTitle) { progress ->
                 store.saveSnapshotForSwitch(
                     protectedFromEvictionSnapshotId = incomingCandidateId,
                     progress = progress,
@@ -726,9 +749,14 @@ class JuggCompilerHelper(
         gitChangeChecker.cancelAsyncCheck()
         gitFileChangesDetector.cancelPendingRefresh()
 
+        val restoreProgressTitle = formatCacheProgressTitle(
+            action = "Restoring Jugg cache",
+            branchName = candidate.branchName,
+            buildVariant = candidate.buildVariant,
+        )
         val result = try {
             if (!uiHandler.isRpcMode) {
-                uiHandler.runWithCacheProgress("Restoring compilation cache") { progress ->
+                uiHandler.runWithCacheProgress(restoreProgressTitle) { progress ->
                     store.tryAutoRecover(candidate, progress) {
                         isPrecheckSatisfiedAfterAutoRecovery(options, uiHandler)
                     }

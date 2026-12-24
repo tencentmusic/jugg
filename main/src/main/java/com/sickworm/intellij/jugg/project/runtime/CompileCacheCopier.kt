@@ -764,7 +764,7 @@ class CompileCacheCopier(
             }
 
             checkNotCanceled(progress)
-            progress.update("Preparing restored cache...", 0.55)
+            progress.update("Preparing cache snapshot...", 0.55)
             val prepared = prepareTargetReadyDirectory(
                 bundleDir = bundleDir,
                 manifest = manifest,
@@ -778,7 +778,7 @@ class CompileCacheCopier(
             }
 
             checkNotCanceled(progress)
-            progress.update("Applying restored cache...", 0.90)
+            progress.update("Applying cache snapshot...", 0.90)
 
             val commitAction: () -> ImportBundleResult = {
                 commitPreparedToTarget(

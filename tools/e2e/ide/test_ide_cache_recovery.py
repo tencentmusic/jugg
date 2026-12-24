@@ -245,7 +245,7 @@ class TestIdeCacheRecovery(unittest.TestCase):
                 edt=False,
             ).raise_for_error("lastInterceptedDialog after branch-switch backup")
             self.assertIsInstance(captured_dialog, dict, f"Expected branch-switch backup dialog: {captured_dialog}")
-            self.assertEqual(captured_dialog.get("title"), "Back up compilation cache before switching")
+            self.assertEqual(captured_dialog.get("title"), "Back up Jugg cache before switching")
             self.assertIn(branch_b, captured_dialog.get("content", ""))
             self.assertIn(orig_branch, captured_dialog.get("content", ""))
 
@@ -592,7 +592,7 @@ class TestIdeMultiVariantCacheRecovery(unittest.TestCase):
                 time.sleep(0.5)
             self.assertIsNotNone(cancel_dialog, "Expected ask backup dialog to be captured on CANCEL")
             assert cancel_dialog is not None
-            self.assertEqual(cancel_dialog.get("title"), "Back up compilation cache before switching")
+            self.assertEqual(cancel_dialog.get("title"), "Back up Jugg cache before switching")
             self.assertIn("assembleProDebug", cancel_dialog.get("content", ""))
             self.assertIn("-PjuggTag=extra", cancel_dialog.get("content", ""))
             self.assertEqual(client.latest_run_id(), prev_id, "Canceled backup prompt must not start a Gradle compile")

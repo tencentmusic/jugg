@@ -144,7 +144,7 @@ open class JuggCompileUiHandler(
         }
         var rememberChoice = false
         val confirm = CommonConfirmDialog.showAndGetOrCancel(
-            title = "Back up compilation cache before switching",
+            title = "Back up Jugg cache before switching",
             content = buildSwitchBackupPromptHtml(info),
             okButtonText = "Back up",
             negativeButtonText = "Don't back up",

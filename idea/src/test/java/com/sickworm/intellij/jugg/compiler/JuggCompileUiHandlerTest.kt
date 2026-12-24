@@ -326,7 +326,7 @@ class JuggCompileUiHandlerTest {
                             handler.confirmBackupOnCompileCommandChange(info),
                         )
                     }
-                    Assert.assertEquals("Back up compilation cache before switching", capturedTitle)
+                    Assert.assertEquals("Back up Jugg cache before switching", capturedTitle)
                     Assert.assertEquals("Back up", capturedOkButton)
                     Assert.assertEquals("Don't back up", capturedNegativeButton)
                     Assert.assertEquals("Cancel", capturedLeftButton)

@@ -318,6 +318,7 @@ class CompileCacheSnapshotStore(
             ),
             snapshotBranchOverride = if (inspection.isBranchChanged) inspection.currentBranch else null,
             snapshotHeadCommitOverride = inspection.snapshotHeadCommitOverride,
+            buildVariant = inspection.buildVariant,
         )
     }
 
@@ -2529,6 +2530,7 @@ sealed class SwitchBackupAssessment {
         val promptInfo: CacheSwitchBackupPromptInfo,
         val snapshotBranchOverride: String? = null,
         val snapshotHeadCommitOverride: String? = null,
+        val buildVariant: String = "",
     ) : SwitchBackupAssessment()
 }
 

@@ -929,7 +929,7 @@ class CompileCacheSnapshotStoreTest {
             assertEquals(cmd1, prompts[0].currentCompileCommand)
             assertEquals(cmd2, prompts[0].nextCompileCommand)
             assertFalse(prompts[0].willEvictByCount)
-            assertEquals(listOf("Backing up compilation cache"), progressTitles)
+            assertEquals(listOf("Backing up Jugg cache for main (debug)"), progressTitles)
             assertNotNull("cmd1 must be saved before Gradle overwrites baseline", store.findAutoRecoveryCandidate(BuildTarget.APP, cmd1))
 
             // Simulate cmd2 full Gradle compile completing.
@@ -944,7 +944,10 @@ class CompileCacheSnapshotStoreTest {
             assertTrue("Switching back to cmd1 should succeed incrementally: $recoverCmd1", recoverCmd1.isSuccess)
             assertFalse(recoverCmd1.isGradleCompile)
             assertTrue("auto mode must not prompt", prompts.isEmpty())
-            assertEquals(listOf("Backing up compilation cache", "Restoring compilation cache"), progressTitles)
+            assertEquals(
+                listOf("Backing up Jugg cache for main (debug)", "Restoring Jugg cache for main (debug)"),
+                progressTitles,
+            )
             assertEquals(cmd1, historyManager.getFullBuildInfo()?.compileCommand)
             assertNotNull("cmd2 must be backed up before restoring cmd1", store.findAutoRecoveryCandidate(BuildTarget.APP, cmd2))
 
@@ -956,7 +959,7 @@ class CompileCacheSnapshotStoreTest {
             assertTrue("Switching back to cmd2 should succeed incrementally: $recoverCmd2", recoverCmd2.isSuccess)
             assertFalse(recoverCmd2.isGradleCompile)
             assertTrue("Fast dedup must skip prompt when active baseline matches existing snapshot", prompts.isEmpty())
-            assertEquals("Fast dedup must skip backup and only show restore progress", listOf("Restoring compilation cache"), progressTitles)
+            assertEquals("Fast dedup must skip backup and only show restore progress", listOf("Restoring Jugg cache for main (debug)"), progressTitles)
             assertEquals(cmd2, historyManager.getFullBuildInfo()?.compileCommand)
 
             // 6. Quota limit = 2, active is cmd3 (unsaved), oldest snapshot is cmd1, newer snapshot is cmd2.
@@ -1753,7 +1756,7 @@ class CompileCacheSnapshotStoreTest {
             assertTrue(enteredGradle)
             assertEquals(listOf("backup", "buildChanges"), dialogOrder)
             assertEquals(1, prompts.size)
-            assertEquals(listOf("Backing up compilation cache"), progressTitles)
+            assertEquals(listOf("Backing up Jugg cache for main (debug)"), progressTitles)
             assertNull(
                 "Main's backed-up snapshot must NOT falsely match feature1 by headCommit or branch",
                 fixture.store.findAutoRecoveryCandidate(BuildTarget.APP, cmd),
@@ -1818,7 +1821,7 @@ class CompileCacheSnapshotStoreTest {
             assertTrue(enteredGradle)
             assertEquals(listOf("backup", "tooManyChanges"), dialogOrder)
             assertEquals(1, prompts.size)
-            assertEquals(listOf("Backing up compilation cache"), progressTitles)
+            assertEquals(listOf("Backing up Jugg cache for main (debug)"), progressTitles)
         } finally {
             JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
             JuggSettings.maxCompileSourceFilePoints = oldMaxFilePoints
@@ -1894,7 +1897,10 @@ class CompileCacheSnapshotStoreTest {
             assertTrue("Returning to main with a saved snapshot must flag hasIncomingRecoveryCandidate", prompts[0].hasIncomingRecoveryCandidate)
             assertTrue("Quota pressure (2/2) must trigger eviction warning", prompts[0].willEvictByCount)
             assertTrue("Evicted snapshot must be 'other', not incoming 'main'", prompts[0].evictedSnapshotLabels.any { it.contains("other") })
-            assertEquals(listOf("Backing up compilation cache", "Restoring compilation cache"), progressTitles)
+            assertEquals(
+                listOf("Backing up Jugg cache for feature1 (debug)", "Restoring Jugg cache for main (debug)"),
+                progressTitles,
+            )
             assertEquals("main", DeployHistoryData.load(File(fixture.pathManager.deployHistoryDbDir, "deploy_history.json"), isUseCache = false)?.gitBranch)
 
             // Immediately switch back to feature1 -> fast dedup skips prompt & backup for unchanged main!
@@ -1905,7 +1911,7 @@ class CompileCacheSnapshotStoreTest {
             assertTrue("Returning to feature1 must auto-recover: $returnFeature", returnFeature.isSuccess)
             assertFalse(returnFeature.isGradleCompile)
             assertTrue("Fast dedup must skip prompt for unchanged main", prompts.isEmpty())
-            assertEquals(listOf("Restoring compilation cache"), progressTitles)
+            assertEquals(listOf("Restoring Jugg cache for feature1 (debug)"), progressTitles)
 
             // Same-slot conflict protection: advance main to commit B (rebuilt, unsaved) while mainSnapId (commit A)
             // still occupies main's slot. Checking out detached commit A must preserve mainSnapId and auto-recover it!
@@ -1923,7 +1929,7 @@ class CompileCacheSnapshotStoreTest {
             assertTrue("Detached commit A must auto-recover mainSnapId without replacing it: $recoverSameSlot", recoverSameSlot.isSuccess)
             assertFalse(recoverSameSlot.isGradleCompile)
             assertTrue("Same-slot protected candidate must skip outgoing backup prompt", prompts.isEmpty())
-            assertEquals(listOf("Restoring compilation cache"), progressTitles)
+            assertEquals(listOf("Restoring Jugg cache for main (debug)"), progressTitles)
             assertEquals(mainSnapId, fixture.store.findAutoRecoveryCandidate(BuildTarget.APP, cmd)?.id)
         } finally {
             JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
@@ -2153,7 +2159,7 @@ class CompileCacheSnapshotStoreTest {
             assertTrue("Expected auto-recovery to main: $askRes", askRes.isSuccess)
             assertFalse(askRes.isGradleCompile)
             assertTrue("ask mode must NOT re-prompt after incremental source deploy on same full baseline", prompts.isEmpty())
-            assertEquals(listOf("Restoring compilation cache"), progressTitles)
+            assertEquals(listOf("Restoring Jugg cache for main (debug)"), progressTitles)
 
             // 2. Legacy snapshot compatibility: strip baselineStateKey from index.json & manifest.json -> ask mode still skips!
             runGit(repo, "checkout", "-q", "feature1")
@@ -2177,7 +2183,7 @@ class CompileCacheSnapshotStoreTest {
             val legacyAskRes = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
             assertTrue("Legacy snapshot without baselineStateKey should still skip re-prompt: $legacyAskRes", legacyAskRes.isSuccess)
             assertTrue("Legacy snapshot derived baselineStateKey must skip ask prompt", prompts.isEmpty())
-            assertEquals(listOf("Restoring compilation cache"), progressTitles)
+            assertEquals(listOf("Restoring Jugg cache for main (debug)"), progressTitles)
 
             // 3. In auto mode, incremental source deploys DO still silently refresh feature1's snapshot.
             runGit(repo, "checkout", "-q", "feature1")
@@ -2193,7 +2199,7 @@ class CompileCacheSnapshotStoreTest {
             assertTrue("auto mode must not prompt", prompts.isEmpty())
             assertEquals(
                 "auto mode should still update snapshot after incremental source deploy",
-                listOf("Backing up compilation cache", "Restoring compilation cache"),
+                listOf("Backing up Jugg cache for feature1 (debug)", "Restoring Jugg cache for main (debug)"),
                 progressTitles,
             )
             val refreshedFeatureSnapId = fixture.store.listSnapshots(false).let { res ->
@@ -2228,7 +2234,10 @@ class CompileCacheSnapshotStoreTest {
             val newFullRes = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), handler)
             assertTrue(newFullRes.isSuccess)
             assertEquals("New full build baseline must prompt in ask mode", 1, prompts.size)
-            assertEquals(listOf("Backing up compilation cache", "Restoring compilation cache"), progressTitles)
+            assertEquals(
+                listOf("Backing up Jugg cache for feature1 (debug)", "Restoring Jugg cache for main (debug)"),
+                progressTitles,
+            )
         } finally {
             JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
         }
@@ -2317,6 +2326,26 @@ class CompileCacheSnapshotStoreTest {
         assertNull(store.measureDirectorySizeBytes(File(snapshotsDir, "does-not-exist")))
         assertNull(store.measureDirectorySizeBytes(snapshotsDir))
         assertNull(store.measureDirectorySizeBytes(tempFolder.root))
+    }
+
+    @Test
+    fun `formatCacheProgressTitle includes branch and variant context with clean fallbacks`() {
+        assertEquals(
+            "Restoring Jugg cache for main (debug)",
+            JuggCompilerHelper.formatCacheProgressTitle("Restoring Jugg cache", "main", "debug"),
+        )
+        assertEquals(
+            "Backing up Jugg cache for feature/pay",
+            JuggCompilerHelper.formatCacheProgressTitle("Backing up Jugg cache", "feature/pay", ""),
+        )
+        assertEquals(
+            "Restoring Jugg cache for proDebug",
+            JuggCompilerHelper.formatCacheProgressTitle("Restoring Jugg cache", null, "proDebug"),
+        )
+        assertEquals(
+            "Restoring Jugg cache",
+            JuggCompilerHelper.formatCacheProgressTitle("Restoring Jugg cache", "  ", null),
+        )
     }
 
     private inner class TestHostBridge(
