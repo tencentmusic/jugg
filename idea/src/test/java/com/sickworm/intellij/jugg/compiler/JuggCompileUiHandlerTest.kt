@@ -230,7 +230,6 @@ class JuggCompileUiHandlerTest {
                 "You switched branch",
                 "main",
                 "feature/pay",
-                "fall back to Gradle",
                 "Back up cache for",
                 "Next time you switch back, Jugg can restore it and skip Gradle.",
                 "Cache snapshot limit reached (5/5)",
@@ -247,8 +246,7 @@ class JuggCompileUiHandlerTest {
                 "You switched branch",
                 "feature/pay",
                 "main",
-                "restore its saved cache",
-                "first?",
+                "Back up cache for",
                 "<font color='#",
             ),
             baseInfo.copy(
@@ -257,15 +255,14 @@ class JuggCompileUiHandlerTest {
                 isBranchChanged = true,
                 isCompileCommandChanged = false,
                 hasIncomingRecoveryCandidate = false,
-            ) to listOf("You switched branch", "main", "detached HEAD", "fall back to Gradle"),
+            ) to listOf("You switched branch", "main", "detached HEAD"),
             baseInfo.copy(
                 nextCompileCommand = "./gradlew :app:assembleRelease",
                 isBranchChanged = false,
                 isCompileCommandChanged = true,
                 hasIncomingRecoveryCandidate = false,
             ) to listOf(
-                "Compile command changed",
-                "fall back to Gradle",
+                "Compile command changed.",
                 "<table",
                 ">Previous</font>",
                 ">New</font>",
@@ -282,11 +279,9 @@ class JuggCompileUiHandlerTest {
                 isCompileCommandChanged = true,
                 hasIncomingRecoveryCandidate = true,
             ) to listOf(
-                "Compile command changed",
-                "restore saved cache",
+                "Compile command changed.",
                 "Back up cache for",
                 "<code>:app:assembleDebug</code>",
-                "first?",
             ),
             baseInfo.copy(
                 currentCompileCommand = "./gradlew :app:assembleDebug -Penv=dev --offline",
@@ -295,15 +290,14 @@ class JuggCompileUiHandlerTest {
                 isCompileCommandChanged = true,
                 hasIncomingRecoveryCandidate = true,
             ) to listOf(
-                "Compile command changed",
-                "restore saved cache",
+                "Compile command changed.",
                 ">./gradlew</font>",
                 ">:app:assembleDebug</font>",
                 "-Penv=dev</font></b>",
                 "--offline</font></b>",
                 "-Penv=qa</font></b>",
                 "-Pabi=arm64</font></b>",
-                "Back up the previous cache first?",
+                "Back up the previous cache?",
             ),
             baseInfo.copy(
                 currentCompileCommand = "./gradlew :app:assembleDebug",
@@ -312,7 +306,7 @@ class JuggCompileUiHandlerTest {
                 isCompileCommandChanged = true,
                 hasIncomingRecoveryCandidate = false,
             ) to listOf(
-                "Compile command changed",
+                "Compile command changed.",
                 "Back up the previous cache?",
             ),
             baseInfo.copy(
@@ -323,8 +317,7 @@ class JuggCompileUiHandlerTest {
                 isCompileCommandChanged = true,
                 hasIncomingRecoveryCandidate = false,
             ) to listOf(
-                "and compile command changed",
-                "fall back to Gradle",
+                "and compile command changed.",
                 "main",
                 "release/4.0",
                 "<table",
@@ -367,6 +360,9 @@ class JuggCompileUiHandlerTest {
                     for (sub in expectedSubstrings) {
                         Assert.assertTrue("Expected '$sub' in dialog HTML: $capturedContent", capturedContent.contains(sub))
                     }
+                    Assert.assertFalse("Should omit fallback action noise: $capturedContent", capturedContent.contains("fall back to Gradle"))
+                    Assert.assertFalse("Should omit restore action noise: $capturedContent", capturedContent.contains("restore its saved cache"))
+                    Assert.assertFalse("Should omit restore action noise: $capturedContent", capturedContent.contains("restore saved cache"))
                 }
 
                 // Remember choice persists "never" on negative decline and "auto" on positive confirm.

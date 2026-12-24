@@ -453,8 +453,7 @@ open class JuggCompileUiHandler(
         val nextBranch = info.nextBranch?.let { escapeHtml(it) } ?: "detached HEAD"
 
         val accentColor = ColorUtil.toHtmlColor(JBColor(0x0066CC, 0x589DF6))
-        val fallbackColor = ColorUtil.toHtmlColor(JBColor(0xB35900, 0xE5C07B))
-        val restoreColor = ColorUtil.toHtmlColor(JBColor(0x1E7E34, 0x6AAB73))
+        val warningColor = ColorUtil.toHtmlColor(JBColor(0xB35900, 0xE5C07B))
         val mutedColor = ColorUtil.toHtmlColor(JBColor(0x6C707E, 0x868A91))
         val cardBgColor = ColorUtil.toHtmlColor(JBColor(0xEBECF0, 0x2B2D30))
         val cardBorderColor = ColorUtil.toHtmlColor(JBColor(0xD3D5DB, 0x393B40))
@@ -474,30 +473,23 @@ open class JuggCompileUiHandler(
         }
         val switchedPrevTask = commandDiff?.singleSwitchedPreviousTask?.let { escapeHtml(it) }
 
-        val nextActionHtml = if (info.hasIncomingRecoveryCandidate) {
-            val restorePhrase = if (isBranchMode) "restore its saved cache" else "restore saved cache"
-            "Jugg will <b><font color='$restoreColor'>$restorePhrase</font></b>."
-        } else {
-            "Jugg will <b><font color='$fallbackColor'>fall back to Gradle</font></b>."
-        }
         val headline = when {
             isBranchMode && info.isCompileCommandChanged ->
-                "Branch (${accentCodeHtml(currentBranch!!)} → ${accentCodeHtml(nextBranch)}) and compile command changed. $nextActionHtml"
+                "Branch (${accentCodeHtml(currentBranch!!)} → ${accentCodeHtml(nextBranch)}) and compile command changed."
             isBranchMode ->
-                "You switched branch (${accentCodeHtml(currentBranch!!)} → ${accentCodeHtml(nextBranch)}). $nextActionHtml"
+                "You switched branch (${accentCodeHtml(currentBranch!!)} → ${accentCodeHtml(nextBranch)})."
             else ->
-                "Compile command changed. $nextActionHtml"
+                "Compile command changed."
         }
-        val firstSuffix = if (info.hasIncomingRecoveryCandidate) " first" else ""
         val question = when {
             isBranchMode ->
-                "Back up cache for ${accentCodeHtml(currentBranch!!)}$firstSuffix?"
+                "Back up cache for ${accentCodeHtml(currentBranch!!)}?"
             switchedPrevTask != null ->
-                "Back up cache for ${accentCodeHtml(switchedPrevTask)}$firstSuffix?"
+                "Back up cache for ${accentCodeHtml(switchedPrevTask)}?"
             else ->
-                "Back up the previous cache$firstSuffix?"
+                "Back up the previous cache?"
         }
-        val quotaWarning = buildQuotaWarningHtml(info, fallbackColor)
+        val quotaWarning = buildQuotaWarningHtml(info, warningColor)
 
         return buildString {
             append("<html>")
