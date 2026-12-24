@@ -7,11 +7,19 @@ import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.CacheProgressReporter
 import com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo
 import com.sickworm.intellij.jugg.deploy.CompileContextDb
+import com.sickworm.intellij.jugg.deploy.DeployHistoryData
 import com.sickworm.intellij.jugg.deploy.DeployHistoryDb
+import com.sickworm.intellij.jugg.git.FileMatcher
 import com.sickworm.intellij.jugg.git.GitManager
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.project.change.FileChangesHandler
+import com.sickworm.intellij.jugg.project.info.JuggProjectInfo
+import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
+import com.sickworm.intellij.jugg.project.info.ModuleInfo
+import com.sickworm.intellij.jugg.project.info.ProjectInfoRelocator
 import com.sickworm.intellij.jugg.project.info.ProjectInfoRelocator.isSameOrChild
+import com.sickworm.intellij.jugg.project.info.ProjectInfoSerializer
+import com.sickworm.intellij.jugg.project.info.hasMissingDependencies
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel
@@ -46,6 +54,19 @@ class CompileCacheSnapshotStore(
 
     companion object {
         private const val INDEX_VERSION = 1
+        private const val LOGICAL_PROJECT_ROOT = "/__jugg_logical_project_root__"
+        private const val LOGICAL_JUGG_ROOT = "/__jugg_logical_project_root__/build/jugg"
+        private val PREFLIGHT_BUILD_FILE_RULES = listOf(
+            "*.gradle",
+            "*.gradle.kts",
+            "*.jar",
+            "*.aar",
+            "*.aidl",
+            "local.properties",
+            "gradle.properties",
+            "libs.versions.toml",
+        )
+        private val ABI_FOLDERS = setOf("armeabi", "armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         private const val BYTES_PER_GIB = 1024L * 1024L * 1024L
         private const val MAX_NAME_LENGTH = 128
         private val VALID_SNAPSHOT_ID = Regex("""^snap_[0-9]{14}_[0-9a-f]{8}$""")
@@ -1546,11 +1567,13 @@ class CompileCacheSnapshotStore(
                 return true
             }
 
-            // 2. Same branch as active baseline (e.g. `git pull` moving HEAD forward): skip snapshots that do not
-            //    match the current HEAD when they share the same full-build commit or are older than the active build.
+            // 2. Same branch as active baseline (e.g. `git pull` / `git pull --rebase` moving HEAD forward):
+            //    skip snapshots that do not match the current HEAD when they belong to this checkout itself,
+            //    share the same full-build commit, or were built no later than the intact active baseline.
             val gitManager = GitManager.createGitManagerAndTrySearchParent(canonicalProject) as? GitManager
                 ?: return false
             if (!gitManager.hasInitGit) return false
+            val ownProjectKey = computeProjectKey(canonicalProject, gitManager.commonGitDir)
             val currentBranch = gitManager.getCurrentBranchName()
             val currentHead = gitManager.getLastCommitHash()
             val activeBranch = deployHistoryData.gitBranch?.takeIf { it.isNotBlank() }
@@ -1561,8 +1584,28 @@ class CompileCacheSnapshotStore(
             if (isSameBranch &&
                 currentHead != null &&
                 candidate.headCommit != currentHead &&
-                candidate.fullBuildCommit != currentHead &&
-                (candidate.fullBuildCommit == activeFullCommit || candidate.savedAt <= fullBuildInfo.createdAt)
+                candidate.fullBuildCommit != currentHead
+            ) {
+                if (candidate.projectKey == ownProjectKey ||
+                    candidate.fullBuildCommit == activeFullCommit ||
+                    candidate.savedAt <= fullBuildInfo.createdAt
+                ) {
+                    return true
+                }
+                val candidateBuildCreatedAt = resolveSafeSnapshotDir(candidate.relativeDir)
+                    ?.let { copier.readBundleManifest(it)?.fullBuildCreatedAt }
+                if (candidateBuildCreatedAt != null && candidateBuildCreatedAt <= fullBuildInfo.createdAt) {
+                    return true
+                }
+            }
+            // Legacy active baseline without gitBranch: skip own same-branch snapshot from the same base commit.
+            if (activeBranch == null &&
+                currentBranch != null &&
+                candidate.branchName == currentBranch &&
+                candidate.projectKey == ownProjectKey &&
+                candidate.fullBuildCommit == activeFullCommit &&
+                currentHead != null &&
+                candidate.headCommit != currentHead
             ) {
                 return true
             }
@@ -1574,6 +1617,342 @@ class CompileCacheSnapshotStore(
             logger.debug("Unable to determine whether auto-recovery candidate ${candidate.id} is redundant", e)
             false
         }
+    }
+
+    /**
+     * Fast, silent, metadata-only compatibility check run before showing the modal "Restoring Jugg cache" UI.
+     * Avoids walking tens of thousands of bundle files or copying artifacts when the snapshot is already
+     * incompatible with the current checkout (e.g., deleted/renamed inputs or diverged build files after `git pull`).
+     *
+     * Returns `null` when the candidate is compatible and worth restoring, or a human-readable rejection reason.
+     */
+    internal fun preflightAutoRecovery(
+        candidate: SnapshotIndexEntry,
+        allowChangedBuildFiles: Boolean = false,
+    ): String? {
+        val leaseDecision = try {
+            withGlobalResourceLock("Preflight auto-recovery snapshot lease") {
+                val index = readIndexStrict()
+                val matched = index.snapshots.firstOrNull { isSameSnapshotIdentity(it, candidate) }
+                    ?: return@withGlobalResourceLock LeaseAcquisition.NotFound
+                val safeDir = resolveSafeSnapshotDir(matched.relativeDir)
+                    ?: return@withGlobalResourceLock LeaseAcquisition.Invalid(
+                        matched.id,
+                        "Snapshot ${matched.id} path is invalid or unsafe.",
+                    )
+                val useLease = tryAcquireSnapshotUseLeaseLocked(matched.id)
+                    ?: return@withGlobalResourceLock LeaseAcquisition.Busy(matched.id)
+                LeaseAcquisition.Acquired(matched, safeDir, useLease)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.debug("Preflight auto-recovery lease acquisition failed for ${candidate.id}", e)
+            return null
+        }
+
+        val acquired = when (leaseDecision) {
+            is LeaseAcquisition.NotFound -> return "Snapshot ${candidate.id} is no longer present in index."
+            is LeaseAcquisition.Busy -> return "Snapshot ${candidate.id} is busy."
+            is LeaseAcquisition.Invalid -> return leaseDecision.message
+            is LeaseAcquisition.Acquired -> leaseDecision
+        }
+
+        return acquired.lease.use {
+            try {
+                val bundleDir = acquired.bundleDir
+                val manifest = copier.readBundleManifest(bundleDir)
+                    ?: return@use "Snapshot ${candidate.id} manifest is missing or damaged."
+                if (manifest.contentFingerprint != acquired.entry.contentFingerprint) {
+                    return@use "Snapshot ${candidate.id} manifest fingerprint does not match index."
+                }
+                if (manifest.formatVersion != CompileCacheCopier.BUNDLE_FORMAT_VERSION && manifest.formatVersion != 1) {
+                    return@use "Unsupported cache bundle format version: ${manifest.formatVersion}"
+                }
+                if (manifest.projectInfoModelVersion != CompileCacheCopier.CURRENT_PROJECT_INFO_MODEL_VERSION) {
+                    return@use "Cache model version (${manifest.projectInfoModelVersion}) does not match current Jugg model version."
+                }
+                val currentSettings = CompileCacheCopier.readCurrentSettingsRevisions()
+                if (!CompileCacheCopier.isSettingsRevisionCompatible(manifest.settingsRevisions, currentSettings)) {
+                    return@use "Cache baseline was created before an incompatible global Jugg setting change."
+                }
+
+                val targetProjectDir = canonicalProjectDir()
+                val targetPathManager = host.pathManager
+                val targetGitManager = GitManager.createGitManagerAndTrySearchParent(targetProjectDir) as? GitManager
+                    ?: return@use "Target project is not inside a valid Git repository."
+                if (!targetGitManager.hasInitGit) {
+                    return@use "Target project is not inside a valid Git repository."
+                }
+                val currentHead = targetGitManager.getLastCommitHash()
+                    ?: return@use "Target Git repository has no resolvable HEAD commit."
+                val currentBranch = targetGitManager.getCurrentBranchName()
+                val matchesCheckout = acquired.entry.headCommit == currentHead ||
+                    (currentBranch != null && acquired.entry.branchName == currentBranch)
+                if (!matchesCheckout) {
+                    return@use "Git HEAD or branch no longer matches snapshot ${candidate.id}."
+                }
+                if (!targetGitManager.isCommitResolvable(manifest.fullBuildCommit)) {
+                    return@use "Cache base commit ${manifest.fullBuildCommit.take(8)} is not resolvable in target Git repository."
+                }
+
+                val bundlePrimaryInfo = ProjectInfoSerializer(File(bundleDir, "project_infos/gradle_project_infos.json"), logger)
+                    .loadPreservingFile(isSkipVersionCheck = false)
+                    ?: return@use "Bundle gradle_project_infos.json could not be loaded."
+                val logicalProjectRoot = File(LOGICAL_PROJECT_ROOT)
+                val logicalJuggRoot = File(LOGICAL_JUGG_ROOT)
+                val targetClasspathRoot = targetPathManager.localClasspathStoragePathManager.classpathDir
+                val relocatedPrimary = relocatePreflightProjectInfo(
+                    projectInfo = bundlePrimaryInfo,
+                    manifest = manifest,
+                    logicalProjectRoot = logicalProjectRoot,
+                    logicalJuggRoot = logicalJuggRoot,
+                    targetProjectDir = targetProjectDir,
+                    targetPathManager = targetPathManager,
+                    targetClasspathRoot = targetClasspathRoot,
+                )
+                val allRelocatedModules = linkedMapOf<String, ModuleInfo>().apply {
+                    putAll(relocatedPrimary.modules)
+                }
+                for (fileName in manifest.includedBuildSnapshotNames) {
+                    val incFile = File(bundleDir, "project_infos/$fileName")
+                    val incInfo = ProjectInfoSerializer(incFile, logger).loadPreservingFile(isSkipVersionCheck = false)
+                        ?: return@use "Bundle included-build snapshot $fileName could not be loaded."
+                    val relocatedInc = relocatePreflightProjectInfo(
+                        projectInfo = incInfo,
+                        manifest = manifest,
+                        logicalProjectRoot = logicalProjectRoot,
+                        logicalJuggRoot = logicalJuggRoot,
+                        targetProjectDir = targetProjectDir,
+                        targetPathManager = targetPathManager,
+                        targetClasspathRoot = targetClasspathRoot,
+                    )
+                    relocatedInc.modules.forEach { (k, v) -> allRelocatedModules.putIfAbsent(k, v) }
+                }
+
+                val mergedForDepCheck = JuggProjectInfo(allRelocatedModules, relocatedPrimary.agpR8Classpath)
+                if (mergedForDepCheck.hasMissingDependencies("cache-preflight", logger)) {
+                    return@use "Some required library dependencies referenced by the cache do not exist locally."
+                }
+
+                val bundleHistory = gson.fromJson(
+                    File(bundleDir, "deploy_history.json").readText(Charsets.UTF_8),
+                    DeployHistoryData::class.java,
+                ) ?: return@use "Bundle deploy_history.json is unreadable."
+
+                checkPreflightResidualOrDeletedInputs(
+                    targetProjectDir = targetProjectDir,
+                    targetGitManager = targetGitManager,
+                    targetHead = currentHead,
+                    manifest = manifest,
+                    bundleHistory = bundleHistory,
+                    allRelocatedModules = allRelocatedModules,
+                )?.let { return@use it }
+
+                val hasStashedBuildFiles = File(bundleDir, "build_files").listFiles()?.isNotEmpty() == true
+                if (!allowChangedBuildFiles && !hasStashedBuildFiles) {
+                    checkPreflightChangedBuildFiles(
+                        targetProjectDir = targetProjectDir,
+                        targetPathManager = targetPathManager,
+                        targetGitManager = targetGitManager,
+                        targetHead = currentHead,
+                        manifest = manifest,
+                        allRelocatedModules = allRelocatedModules,
+                    )?.let { return@use it }
+                }
+
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.debug("Preflight auto-recovery encountered an error for ${candidate.id}; deferring to full recovery", e)
+                null
+            }
+        }
+    }
+
+    private fun relocatePreflightProjectInfo(
+        projectInfo: JuggProjectInfo,
+        manifest: CacheBundleManifest,
+        logicalProjectRoot: File,
+        logicalJuggRoot: File,
+        targetProjectDir: File,
+        targetPathManager: JuggPathManager,
+        targetClasspathRoot: File,
+    ): JuggProjectInfo {
+        return ProjectInfoRelocator.relocate(
+            projectInfo = projectInfo,
+            sourceProjectDir = logicalProjectRoot,
+            targetProjectDir = targetProjectDir,
+            sourceJuggRootDir = logicalJuggRoot,
+            targetJuggRootDir = targetPathManager.juggRootDir,
+            relocateProjectDeps = true,
+            sanitizeCredentials = false,
+            buildPathOverride = { module ->
+                val spec = manifest.moduleBuildSpecs[module.name]
+                if (spec != null) {
+                    ModuleBuildPathInfo(
+                        projectRootDir = targetClasspathRoot,
+                        moduleRootDir = if (spec.moduleRelativePath.isEmpty()) targetClasspathRoot else File(targetClasspathRoot, spec.moduleRelativePath),
+                        buildVariant = spec.buildVariant,
+                        customClasspath = module.buildPathInfo.customClasspath,
+                        customSyncFilePath = module.buildPathInfo.customSyncFilePath,
+                        buildDirRelativePath = spec.buildDirRelativePath,
+                    )
+                } else {
+                    module.buildPathInfo.copy(
+                        projectRootDir = ProjectInfoRelocator.run { module.buildPathInfo.projectRootDir.relocateBaseDir(logicalProjectRoot, targetProjectDir) },
+                        moduleRootDir = ProjectInfoRelocator.run { module.buildPathInfo.moduleRootDir.relocateBaseDir(logicalProjectRoot, targetProjectDir) },
+                    )
+                }
+            },
+        ).projectInfo
+    }
+
+    private fun checkPreflightResidualOrDeletedInputs(
+        targetProjectDir: File,
+        targetGitManager: GitManager,
+        targetHead: String,
+        manifest: CacheBundleManifest,
+        bundleHistory: DeployHistoryData,
+        allRelocatedModules: Map<String, ModuleInfo>,
+    ): String? {
+        val isAppOnlyTarget = manifest.buildTarget == BuildTarget.APP.name
+        val activeModules = if (isAppOnlyTarget) {
+            allRelocatedModules.values.filterNot { it.isAndroidTestModule }
+        } else {
+            allRelocatedModules.values
+        }
+        val activeModuleRoots = activeModules.map { it.moduleRootDir }
+        val excludedBuildDirs = collectPreflightExcludedBuildDirs(targetProjectDir, allRelocatedModules.values)
+        val compilableDirs = activeModules.flatMap { m ->
+            val filteredSources = if (isAppOnlyTarget) {
+                m.sourceDirs.filterNot { isAndroidTestPath(it, targetProjectDir) }
+            } else {
+                m.sourceDirs
+            }
+            val filteredResources = if (isAppOnlyTarget) {
+                m.resourceDirs.filterNot { isAndroidTestPath(it, targetProjectDir) }
+            } else {
+                m.resourceDirs
+            }
+            val filteredAssets = if (isAppOnlyTarget) {
+                m.assetsDirs.filterNot { isAndroidTestPath(it, targetProjectDir) }
+            } else {
+                m.assetsDirs
+            }
+            filteredSources + filteredResources + filteredAssets +
+                m.composeResourceInfo?.resourceDirectories.orEmpty().map { it.directory } +
+                m.externalBuildInfos.flatMap { it.inputDirs.map { d -> d.directory } }
+        }
+        val manifestFiles = activeModules.mapNotNull { it.manifestFile }
+
+        fun isBuildConfigInput(file: File): Boolean {
+            val name = file.name.lowercase(Locale.ROOT)
+            if (name.endsWith(".gradle") || name.endsWith(".gradle.kts") ||
+                name.endsWith(".aidl") || name.endsWith(".jar") || name.endsWith(".aar") ||
+                name.endsWith(".versions.toml") || name == "gradle.properties" || name == "local.properties"
+            ) {
+                return true
+            }
+            val rel = runCatching { file.relativeTo(targetProjectDir).invariantSeparatorsPath }.getOrNull() ?: return false
+            return (rel.startsWith("buildSrc/") || rel.startsWith("gradle/")) &&
+                file.extension.lowercase(Locale.ROOT) in setOf("kt", "java", "gradle", "kts", "toml", "properties")
+        }
+
+        fun isCompilableProjectInput(file: File): Boolean {
+            if (excludedBuildDirs.any { file.isSameOrChild(it) }) return false
+            if (isAppOnlyTarget && isAndroidTestPath(file, targetProjectDir)) return false
+            if (manifestFiles.any { file.isSameOrChild(it) }) return true
+            if (file.name == "AndroidManifest.xml" && activeModuleRoots.any { file.isSameOrChild(it) }) return true
+            if (compilableDirs.any { file.isSameOrChild(it) }) return true
+            if (file.extension.lowercase(Locale.ROOT) == "so" && file.parentFile?.name in ABI_FOLDERS) return true
+            return isBuildConfigInput(file)
+        }
+
+        val sourceTouchedRelPaths = (bundleHistory.changedFiles?.keys.orEmpty() + manifest.forcedRecompilePaths).distinct()
+        val missingSourceTouched = mutableListOf<String>()
+        for (relPath in sourceTouchedRelPaths) {
+            val targetFile = File(targetProjectDir, relPath).absoluteFile.normalize()
+            if (!targetFile.exists() && isCompilableProjectInput(targetFile)) {
+                missingSourceTouched += relPath
+            }
+        }
+        if (missingSourceTouched.isNotEmpty()) {
+            return "Source cache contains incremental classes/resources absent in target: ${missingSourceTouched.take(5).joinToString(", ")}"
+        }
+
+        val deletedInTarget = try {
+            val deleted = targetGitManager.getDeletedOrRenamedOldPaths(manifest.fullBuildCommit, targetHead).toMutableList()
+            for ((relative, base) in manifest.submoduleFullBuildCommits) {
+                val root = File(targetProjectDir, relative)
+                val submodule = GitManager(root)
+                val head = submodule.getLastCommitHash() ?: return "Cannot resolve nested Git history."
+                deleted += submodule.getDeletedOrRenamedOldPaths(base, head)
+            }
+            deleted
+        } catch (e: Exception) {
+            logger.debug("Cannot verify deleted cache inputs during preflight", e)
+            return "Cannot verify deleted or renamed cache inputs."
+        }
+        val incompatibleDeletions = deletedInTarget.filter { deletedFile ->
+            !deletedFile.exists() && isCompilableProjectInput(deletedFile)
+        }
+        if (incompatibleDeletions.isNotEmpty()) {
+            val samples = incompatibleDeletions.take(5).map { it.relativeToOrSelf(targetProjectDir).path }
+            return "Target deleted or renamed inputs present in baseline commit: ${samples.joinToString(", ")}"
+        }
+        return null
+    }
+
+    private fun checkPreflightChangedBuildFiles(
+        targetProjectDir: File,
+        targetPathManager: JuggPathManager,
+        targetGitManager: GitManager,
+        targetHead: String,
+        manifest: CacheBundleManifest,
+        allRelocatedModules: Map<String, ModuleInfo>,
+    ): String? {
+        val excludedDirs = collectPreflightExcludedBuildDirs(targetProjectDir, allRelocatedModules.values) +
+            listOf(targetPathManager.stableGradleDir, targetPathManager.juggRootDir)
+        val buildMatcher = FileMatcher().apply { init(targetProjectDir, PREFLIGHT_BUILD_FILE_RULES) }
+        val candidates = linkedSetOf<File>()
+        if (manifest.fullBuildCommit != targetHead) {
+            candidates += targetGitManager.getChangedFiles(manifest.fullBuildCommit, targetHead)
+        }
+        candidates += targetGitManager.getUncommittedFiles()
+        val matchedBuildFiles = candidates.filter { file ->
+            file.isFile &&
+                excludedDirs.none { file.isSameOrChild(it) } &&
+                buildMatcher.isMatch(file)
+        }
+        if (matchedBuildFiles.isEmpty()) return null
+        val reallyChanged = targetGitManager.filterChangedFiles(manifest.fullBuildCommit, matchedBuildFiles)
+        if (reallyChanged.isNotEmpty()) {
+            val samples = reallyChanged.take(3).map { it.relativeToOrSelf(targetProjectDir).path }
+            return "Build files changed relative to snapshot base commit: ${samples.joinToString(", ")}"
+        }
+        return null
+    }
+
+    private fun collectPreflightExcludedBuildDirs(
+        targetProjectDir: File,
+        modules: Collection<ModuleInfo>,
+    ): List<File> {
+        return modules.flatMap { m ->
+            val relBuild = m.buildPathInfo.buildDirRelativePath
+            val localBuild = if (relBuild.isNotEmpty()) File(m.moduleRootDir, relBuild) else File(m.moduleRootDir, "build")
+            listOf(localBuild, File(m.moduleRootDir, "build"))
+        } + File(targetProjectDir, "build")
+    }
+
+    private fun isAndroidTestPath(file: File, projectRoot: File): Boolean {
+        val rel = runCatching { file.relativeTo(projectRoot).invariantSeparatorsPath }
+            .getOrElse { file.invariantSeparatorsPath }
+        return rel == "src/androidTest" ||
+            rel.startsWith("src/androidTest/") ||
+            rel.contains("/src/androidTest/") ||
+            rel.endsWith("/src/androidTest")
     }
 
     /**

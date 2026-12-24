@@ -824,6 +824,13 @@ class JuggCompilerHelper(
                     "(originalReason=$originalReason): active baseline already matches or supersedes it.")
             return false
         }
+        val allowChangedBuildFiles =
+            dependencyChangeManager.changeStatus == IDependencyChangeManager.ChangeStatus.INCREMENTAL_COMPILE
+        store.preflightAutoRecovery(recoveryCandidate, allowChangedBuildFiles = allowChangedBuildFiles)?.let { reason ->
+            logger.info("Skipping auto-recovery from snapshot ${recoveryCandidate.id} before restore UI " +
+                    "(originalReason=$originalReason, detail=$reason).")
+            return false
+        }
 
         // Isolate the candidate reload from any in-flight Git jobs scheduled for the previous baseline.
         gitChangeChecker.cancelAsyncCheck()

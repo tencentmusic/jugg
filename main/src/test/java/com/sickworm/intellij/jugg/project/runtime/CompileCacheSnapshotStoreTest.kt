@@ -2806,6 +2806,109 @@ class CompileCacheSnapshotStoreTest {
         }
     }
 
+    @Test
+    fun `incompatible snapshot after failed Gradle build skips modal restore UI silently via preflight`() {
+        val oldPolicy = JuggSettings.cacheBackupOnCompileCommandChange
+        try {
+            JuggSettings.cacheBackupOnCompileCommandChange = JuggSettings.CACHE_BACKUP_ASK
+            val cmd = "./gradlew :app:assembleDebug"
+            val fixture = createBranchSwitchFixture("repo-preflight-failed-gradle", cmd)
+            val repo = fixture.repo
+            runGit(repo, "checkout", "-q", "-b", "release/10.1.5")
+
+            // Add an extra compilable Kotlin file in baseline commit C1 so a later pull can delete it.
+            val extraSource = File(repo, "app/src/main/java/com/demo/Extra.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass Extra\n")
+            }
+            runGit(repo, "add", "app/src/main/java/com/demo/Extra.kt")
+            runGit(repo, "commit", "-q", "-m", "Add Extra.kt at C1")
+            seedBaseline(repo, "apk-c1", compileCommand = cmd)
+            assertTrue(fixture.reload())
+
+            fixture.setHostCompiling(false)
+            val save1 = fixture.store.saveSnapshot(null)
+            assertTrue("Expected S1 save to succeed: $save1", save1.isSuccess)
+            fixture.setHostCompiling(true)
+
+            val git = GitManager.createGitManagerAndTrySearchParent(repo) as GitManager
+            val commitC1 = git.getLastCommitHash()!!
+
+            // 1. Pull deletes Extra.kt AND previous Gradle full build failed (leaving last_full_compile_failed_flag).
+            //    Preflight must reject S1 silently without popping "Restoring Jugg cache".
+            assertTrue(extraSource.delete())
+            runGit(repo, "rm", "-q", "app/src/main/java/com/demo/Extra.kt")
+            runGit(repo, "commit", "-q", "-m", "Pull deleting Extra.kt")
+
+            val failedFlag = File(fixture.pathManager.compileContextDbDir, "last_full_compile_failed_flag")
+            failedFlag.writeText("failed")
+            fixture.historyManager.invalidateCache()
+            assertTrue(fixture.historyManager.isLastFullCompileFailed)
+
+            class GradleFallbackStopped : RuntimeException()
+            val progressTitles = mutableListOf<String>()
+            fun makeHandler(): CompileUiHandler = object : CompileUiHandler by CompileUiHandler.DEFAULT {
+                override val isRpcMode: Boolean get() = false
+                override fun <T> runWithCacheProgress(title: String, action: (com.sickworm.intellij.jugg.compiler.CacheProgressReporter) -> T): T {
+                    progressTitles += title
+                    return action(com.sickworm.intellij.jugg.compiler.CacheProgressReporter.NOOP)
+                }
+                override fun onCompileStarted(isGradleCompile: Boolean, fallbackReason: String?) {
+                    if (isGradleCompile) throw GradleFallbackStopped()
+                }
+            }
+
+            var enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue("Should fall back to Gradle directly", enteredGradle)
+            assertTrue(
+                "Incompatible snapshot (deleted input) must be rejected before showing Restoring Jugg cache UI, got: $progressTitles",
+                progressTitles.isEmpty(),
+            )
+
+            // 2. Pull only modifies app/build.gradle (no deleted file) while last_full_compile_failed_flag is set.
+            //    Preflight must also reject S1 silently without popping "Restoring Jugg cache".
+            runGit(repo, "reset", "-q", "--hard", commitC1)
+            File(repo, "app/build.gradle").writeText("// pulled build.gradle change while failed flag is set\n")
+            runGit(repo, "add", "app/build.gradle")
+            runGit(repo, "commit", "-q", "-m", "Pull modifying build.gradle only")
+            failedFlag.writeText("failed")
+            fixture.historyManager.invalidateCache()
+
+            progressTitles.clear()
+            enteredGradle = false
+            try {
+                fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            } catch (_: GradleFallbackStopped) {
+                enteredGradle = true
+            }
+            assertTrue("Should fall back to Gradle directly when build.gradle diverged", enteredGradle)
+            assertTrue(
+                "Incompatible snapshot (changed build.gradle) must be rejected before showing Restoring Jugg cache UI, got: $progressTitles",
+                progressTitles.isEmpty(),
+            )
+
+            // 3. Counter-case: Resetting back to compatible commit C1 while last_full_compile_failed_flag is set
+            //    MUST pass preflight, show restore UI, clear failed flag, and skip Gradle.
+            runGit(repo, "reset", "-q", "--hard", commitC1)
+            failedFlag.writeText("failed")
+            fixture.historyManager.invalidateCache()
+
+            progressTitles.clear()
+            val recovered = fixture.compilerHelper.compile(createTestCompileOptions(repo, fixture.pathManager, cmd), makeHandler())
+            assertTrue("Compatible snapshot at C1 must auto-recover after failed Gradle build: $recovered", recovered.isSuccess)
+            assertFalse(recovered.isGradleCompile)
+            assertTrue(progressTitles.any { it.startsWith("Restoring Jugg cache") })
+            assertFalse(fixture.historyManager.isLastFullCompileFailed)
+        } finally {
+            JuggSettings.cacheBackupOnCompileCommandChange = oldPolicy
+        }
+    }
+
     private inner class TestHostBridge(
         projectDir: File,
         private val compileTarget: Pair<BuildTarget, String>? = null,
