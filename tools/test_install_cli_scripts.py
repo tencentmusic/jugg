@@ -87,10 +87,24 @@ def build_fake_plugin_zip(version: str) -> bytes:
         inner.writestr("install.sh", fake_install_sh)
         inner.writestr("install.cmd", "@echo off\r\nexit /b 0\r\n")
 
+    plugin_jar_buf = io.BytesIO()
+    with zipfile.ZipFile(plugin_jar_buf, "w", compression=zipfile.ZIP_DEFLATED) as plugin_jar:
+        plugin_jar.writestr(
+            "META-INF/plugin.xml",
+            (
+                '<idea-plugin require-restart="true">\n'
+                "  <id>com.sickworm.jugg</id>\n"
+                "  <name>Jugg</name>\n"
+                '  <idea-version since-build="211.7628.21" />\n'
+                "</idea-plugin>\n"
+            ),
+        )
+
     outer_buf = io.BytesIO()
     with zipfile.ZipFile(outer_buf, "w", compression=zipfile.ZIP_DEFLATED) as outer:
         outer.writestr(f"jugg/standalone/jugg-standalone-{version}.zip", inner_buf.getvalue())
         outer.writestr("jugg/lib/shared.jar", shared_jar_bytes)
+        outer.writestr("jugg/lib/jugg-plugin.jar", plugin_jar_buf.getvalue())
     return outer_buf.getvalue()
 
 
@@ -203,6 +217,9 @@ class InstallCliScriptsTest(unittest.TestCase):
             "JUGG_DOWNLOAD_URL",
             "JUGG_SHA256_URL",
             "JUGG_INSTALL_SKILLS",
+            "JUGG_INSTALL_IDE",
+            "JUGG_IDE_DIR",
+            "JUGG_INCLUDE_IDEA",
         ):
             env.pop(key, None)
         env.update(extra_env)
@@ -407,6 +424,230 @@ class InstallCliScriptsTest(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("without creating executable", proc.stderr)
 
+    def _expected_default_ide_dirs(self, vendor: str, data_dir: str) -> tuple[Path, Path]:
+        if os.uname().sysname == "Darwin":
+            config_dir = self.fake_home / "Library" / "Application Support" / vendor / data_dir
+            plugins_dir = config_dir / "plugins"
+            return config_dir, plugins_dir
+        config_dir = self.fake_home / ".config" / vendor / data_dir
+        plugins_dir = self.fake_home / ".local" / "share" / vendor / data_dir
+        return config_dir, plugins_dir
+
+    def test_install_ide_fresh_and_flag_ordering_with_install_skills(self) -> None:
+        stable_zip = build_fake_plugin_zip("4.0.9-release")
+        stable_sha = hashlib.sha256(stable_zip).hexdigest()
+        assets = {
+            "/tencentmusic/jugg/releases/download/4.0.9/jugg-4.0.9-release.zip": stable_zip,
+            "/tencentmusic/jugg/releases/download/4.0.9/jugg-4.0.9-release.zip.sha256": (
+                f"{stable_sha}  jugg-4.0.9-release.zip\n".encode("utf-8")
+            ),
+        }
+        ide_config_dir = self.temp_dir / "ide_config"
+        ide_plugins_dir = ide_config_dir / "plugins"
+        ide_plugins_dir.mkdir(parents=True)
+        with _MockGitHubServer(latest_tag="4.0.9", assets=assets) as server:
+            proc = self._run_install_sh(
+                [
+                    "--install-skills",
+                    "--agents",
+                    "claude,codex",
+                    "--install-ide",
+                    "--ide-dir",
+                    str(ide_plugins_dir),
+                ],
+                {"JUGG_GITHUB_BASE": server.base_url},
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            self.assertIn("IDE plugin installation summary", proc.stdout)
+            self.assertIn("installed", proc.stdout)
+
+        self.assertEqual(
+            (self.fake_home / ".jugg" / "install_skills_args.txt").read_text(encoding="utf-8").strip(),
+            "--agents claude,codex",
+        )
+        self.assertTrue((ide_plugins_dir / "jugg" / "lib" / "shared.jar").is_file())
+        self.assertTrue((ide_plugins_dir / "jugg" / "standalone" / "jugg-standalone-4.0.9-release.zip").is_file())
+        self.assertEqual(list(ide_plugins_dir.glob(".jugg-install-tmp-*")), [])
+
+    def test_install_ide_updates_stopped_ide_atomically_and_warns_if_disabled(self) -> None:
+        stable_zip = build_fake_plugin_zip("4.0.9-release")
+        assets = {
+            "/tencentmusic/jugg/releases/download/4.0.9/jugg-4.0.9-release.zip": stable_zip,
+        }
+        ide_config_dir = self.temp_dir / "stopped_ide"
+        ide_plugins_dir = ide_config_dir / "plugins"
+        old_jugg_lib = ide_plugins_dir / "jugg" / "lib"
+        old_jugg_lib.mkdir(parents=True)
+        (old_jugg_lib / "stale-old.jar").write_bytes(b"old")
+        # Stale lock file pointing to a dead PID should not falsely mark the IDE as running.
+        (ide_config_dir / ".lock").write_text("99999999\n", encoding="utf-8")
+        (ide_config_dir / "disabled_plugins.txt").write_text("com.sickworm.jugg\n", encoding="utf-8")
+
+        with _MockGitHubServer(latest_tag="4.0.9", assets=assets) as server:
+            proc = self._run_install_sh(
+                ["--install-ide", "--ide-dir", str(ide_plugins_dir)],
+                {"JUGG_GITHUB_BASE": server.base_url},
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            self.assertIn("updated", proc.stdout)
+            self.assertIn("disabled_plugins.txt", proc.stdout + proc.stderr)
+
+        self.assertFalse((ide_plugins_dir / "jugg" / "lib" / "stale-old.jar").exists())
+        self.assertTrue((ide_plugins_dir / "jugg" / "lib" / "shared.jar").is_file())
+        self.assertEqual(list(ide_plugins_dir.glob(".jugg-backup-*")), [])
+
+    def test_install_ide_skips_running_ide_with_existing_plugin_and_saves_zip(self) -> None:
+        stable_zip = build_fake_plugin_zip("4.0.9-release")
+        assets = {
+            "/tencentmusic/jugg/releases/download/4.0.9/jugg-4.0.9-release.zip": stable_zip,
+        }
+        ide_config_dir = self.temp_dir / "running_ide_existing"
+        ide_plugins_dir = ide_config_dir / "plugins"
+        old_jugg_lib = ide_plugins_dir / "jugg" / "lib"
+        old_jugg_lib.mkdir(parents=True)
+        (old_jugg_lib / "active-old.jar").write_bytes(b"in-use")
+        (ide_config_dir / ".lock").write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+        with _MockGitHubServer(latest_tag="4.0.9", assets=assets) as server:
+            proc = self._run_install_sh(
+                ["--install-ide", "--ide-dir", str(ide_plugins_dir)],
+                {"JUGG_GITHUB_BASE": server.base_url},
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            self.assertIn("skipped", proc.stdout)
+            self.assertIn("running", proc.stdout.lower())
+
+        self.assertTrue((ide_plugins_dir / "jugg" / "lib" / "active-old.jar").is_file())
+        self.assertFalse((ide_plugins_dir / "jugg" / "lib" / "shared.jar").exists())
+        saved_zip = self.fake_home / ".jugg" / "downloads" / "jugg-4.0.9-release.zip"
+        self.assertTrue(saved_zip.is_file(), f"Expected saved zip at {saved_zip}")
+        self.assertEqual(
+            hashlib.sha256(saved_zip.read_bytes()).hexdigest(),
+            hashlib.sha256(stable_zip).hexdigest(),
+        )
+
+    def test_install_ide_fresh_install_allowed_when_ide_is_running(self) -> None:
+        stable_zip = build_fake_plugin_zip("4.0.9-release")
+        assets = {
+            "/tencentmusic/jugg/releases/download/4.0.9/jugg-4.0.9-release.zip": stable_zip,
+        }
+        ide_config_dir = self.temp_dir / "running_ide_fresh"
+        ide_plugins_dir = ide_config_dir / "plugins"
+        ide_plugins_dir.mkdir(parents=True)
+        (ide_config_dir / ".lock").write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+        with _MockGitHubServer(latest_tag="4.0.9", assets=assets) as server:
+            proc = self._run_install_sh(
+                ["--install-ide", "--ide-dir", str(ide_plugins_dir)],
+                {"JUGG_GITHUB_BASE": server.base_url},
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            self.assertIn("installed", proc.stdout)
+            self.assertIn("restart required", proc.stdout.lower())
+
+        self.assertTrue((ide_plugins_dir / "jugg" / "lib" / "shared.jar").is_file())
+
+    def test_install_ide_resolves_app_bundle_custom_plugins_path_and_since_build(self) -> None:
+        stable_zip = build_fake_plugin_zip("4.0.9-release")
+        assets = {
+            "/tencentmusic/jugg/releases/download/4.0.9/jugg-4.0.9-release.zip": stable_zip,
+        }
+        compatible_app = self.temp_dir / "Android Studio Custom.app"
+        compatible_res = compatible_app / "Contents" / "Resources"
+        compatible_res.mkdir(parents=True)
+        (compatible_res / "product-info.json").write_text(
+            json.dumps(
+                {
+                    "name": "Android Studio",
+                    "productCode": "AI",
+                    "productVendor": "Google",
+                    "dataDirectoryName": "AndroidStudio2026.9.1",
+                    "buildNumber": "262.10968.63",
+                }
+            ),
+            encoding="utf-8",
+        )
+        config_dir, _ = self._expected_default_ide_dirs("Google", "AndroidStudio2026.9.1")
+        config_dir.mkdir(parents=True)
+        custom_plugins_dir = self.temp_dir / "custom_plugins"
+        (config_dir / "idea.properties").write_text(
+            f"idea.plugins.path={custom_plugins_dir.as_posix()}\n",
+            encoding="utf-8",
+        )
+
+        old_app = self.temp_dir / "Android Studio Old.app"
+        old_res = old_app / "Contents" / "Resources"
+        old_res.mkdir(parents=True)
+        (old_res / "product-info.json").write_text(
+            json.dumps(
+                {
+                    "name": "Android Studio",
+                    "productCode": "AI",
+                    "productVendor": "Google",
+                    "dataDirectoryName": "AndroidStudio2020.3",
+                    "buildNumber": "203.7717.56",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with _MockGitHubServer(latest_tag="4.0.9", assets=assets) as server:
+            proc = self._run_install_sh(
+                [
+                    "--install-ide",
+                    "--ide-dir",
+                    str(compatible_app),
+                    "--ide-dir",
+                    str(old_app),
+                ],
+                {"JUGG_GITHUB_BASE": server.base_url},
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            self.assertIn("AndroidStudio2026.9.1", proc.stdout)
+            self.assertIn("incompatible", proc.stdout.lower())
+
+        self.assertTrue((custom_plugins_dir / "jugg" / "lib" / "shared.jar").is_file())
+        _, old_plugins_dir = self._expected_default_ide_dirs("Google", "AndroidStudio2020.3")
+        self.assertFalse((old_plugins_dir / "jugg").exists())
+
+    def test_install_ide_auto_discovers_user_android_studio_without_ide_dir(self) -> None:
+        stable_zip = build_fake_plugin_zip("4.0.9-release")
+        assets = {
+            "/tencentmusic/jugg/releases/download/4.0.9/jugg-4.0.9-release.zip": stable_zip,
+        }
+        if os.uname().sysname == "Darwin":
+            app_root = self.fake_home / "Applications" / "Android Studio Auto.app"
+            product_info_path = app_root / "Contents" / "Resources" / "product-info.json"
+        else:
+            app_root = self.fake_home / "android-studio-auto"
+            product_info_path = app_root / "product-info.json"
+        product_info_path.parent.mkdir(parents=True)
+        product_info_path.write_text(
+            json.dumps(
+                {
+                    "name": "Android Studio",
+                    "productCode": "AI",
+                    "productVendor": "Google",
+                    "dataDirectoryName": "AndroidStudio2026.9.2",
+                    "buildNumber": "262.10968.63",
+                }
+            ),
+            encoding="utf-8",
+        )
+        config_dir, plugins_dir = self._expected_default_ide_dirs("Google", "AndroidStudio2026.9.2")
+        config_dir.mkdir(parents=True)
+
+        with _MockGitHubServer(latest_tag="4.0.9", assets=assets) as server:
+            proc = self._run_install_sh(
+                ["--install-ide"],
+                {"JUGG_GITHUB_BASE": server.base_url},
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            self.assertIn("AndroidStudio2026.9.2", proc.stdout)
+            self.assertIn("installed", proc.stdout)
+
+        self.assertTrue((plugins_dir / "jugg" / "lib" / "shared.jar").is_file())
+
     def test_powershell_script_has_matching_channel_and_verification_contract(self) -> None:
         self.assertTrue(INSTALL_PS1.is_file(), f"Missing {INSTALL_PS1}")
         content = INSTALL_PS1.read_text(encoding="utf-8")
@@ -419,10 +660,15 @@ class InstallCliScriptsTest(unittest.TestCase):
             "JUGG_CHANNEL",
             "JUGG_VERSION",
             "JUGG_INSTALL_SKILLS",
+            "JUGG_INSTALL_IDE",
+            "JUGG_IDE_DIR",
+            "JUGG_INCLUDE_IDEA",
             "releases/latest",
             "canary-nightly/jugg-canary-nightly.zip",
             "dev-latest/jugg-dev.zip",
             "standalone_bundle_manifest.json",
+            "product-info.json",
+            "disabled_plugins.txt",
             "install.cmd",
             "install-skills",
         ):

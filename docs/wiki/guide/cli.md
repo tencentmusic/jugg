@@ -28,7 +28,7 @@ curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-s
 $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 ```
 
-To install only the CLI, omit `--install-skills` (or `$env:JUGG_INSTALL_SKILLS="1"`), and run `jugg install-skills` later whenever you want to configure AI agents. See [Installation](../onboarding/installation.md) for `--channel`, `--version`, and mirror options.
+To install only the CLI, omit `--install-skills` (or `$env:JUGG_INSTALL_SKILLS="1"`), and run `jugg install-skills` later whenever you want to configure AI agents. To also install the plugin into detected Android Studio installations in the same step, add `--install-ide` (or `$env:JUGG_INSTALL_IDE="1"` on Windows). See [Installation](../onboarding/installation.md) for `--channel`, `--version`, `--ide-dir`, and mirror options.
 
 ### Option B: Install from Android Studio
 

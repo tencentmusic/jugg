@@ -24,21 +24,21 @@ In Android Studio, the Jugg Run Configuration and the native App Run Configurati
 
 ## Choose your onboarding path
 
-### Path A: AI Agent / CLI first (Recommended, no IDE required)
+### Path A: One-line install — CLI, AI Agent Skills & Android Studio plugin (Recommended)
 
-Install the standalone `jugg` CLI together with skills and hooks for your installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, Cursor):
+Install the standalone `jugg` CLI, skills and hooks for your installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, Cursor), and the plugin for detected Android Studio installations in one step (cleanly skips IDE setup when Android Studio is not installed):
 
 ```bash
 # macOS / Linux
-curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills --install-ide
 ```
 
 ```powershell
 # Windows (PowerShell)
-$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+$env:JUGG_INSTALL_SKILLS="1"; $env:JUGG_INSTALL_IDE="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 ```
 
-Then run `jugg compile` or `jugg deploy` inside your Android project (the first run establishes a Gradle baseline if none exists yet). See [Installation](./installation.md) for channel options, mirrors, and an AI Agent setup prompt.
+Then run `jugg compile` or `jugg deploy` inside your Android project (the first run establishes a Gradle baseline if none exists yet), or restart Android Studio to use the Jugg Run Configuration. See [Installation](./installation.md) for CLI-only options, release channels, mirrors, and an AI Agent setup prompt.
 
 ### Path B: Android Studio plugin
 

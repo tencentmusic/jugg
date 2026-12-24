@@ -24,21 +24,21 @@ Jugg 为 Android 工程提供快速增量编译与即时热更能力，大幅减
 
 ## 选择你的接入方式
 
-### 路径 A：AI Agent / CLI 优先（推荐，无需 IDE）
+### 路径 A：一键安装 CLI、AI Agent Skills 与 Android Studio 插件（推荐）
 
-一条命令安装独立 `jugg` CLI，并自动为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 skills 和 hooks：
+一条命令安装独立 `jugg` CLI，为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 skills 和 hooks，并自动为检测到的 Android Studio 安装插件（未安装 Android Studio 时自动跳过）：
 
 ```bash
 # macOS / Linux
-curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills --install-ide
 ```
 
 ```powershell
 # Windows (PowerShell)
-$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+$env:JUGG_INSTALL_SKILLS="1"; $env:JUGG_INSTALL_IDE="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 ```
 
-随后在 Android 工程目录下运行 `jugg compile` 或 `jugg deploy`（若尚未建立基线，首次会自动通过 Gradle 建立）。通道选择、镜像加速与 AI Agent 安装 Prompt 见 [安装](./installation.md)。
+随后在 Android 工程目录下运行 `jugg compile` 或 `jugg deploy`（若尚未建立基线，首次会自动通过 Gradle 建立），或重启 Android Studio 使用 Jugg 运行配置。仅装 CLI、通道选择、镜像加速与 AI Agent 安装 Prompt 见 [安装](./installation.md)。
 
 ### 路径 B：安装 Android Studio 插件
 

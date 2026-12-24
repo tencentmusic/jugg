@@ -139,8 +139,8 @@ layout: page
       <li>
         <span>01</span>
         <div>
-          <strong>安装 CLI 与 Agent Skills（或 IDE 插件）</strong>
-          <p>执行 <code>curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills</code>，或在 Android Studio 中安装 Jugg。</p>
+          <strong>安装 CLI、Agent Skills 与 IDE 插件</strong>
+          <p>执行 <code>curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills --install-ide</code>，或在 JetBrains Marketplace 安装 Jugg。</p>
         </div>
       </li>
       <li>

@@ -26,14 +26,17 @@ Jugg 支持以 **独立 CLI + AI Agent Skills（无需 Android Studio）** 或 *
 
 ---
 
-## 1. 独立安装 CLI 与 AI Agent Skills（推荐，无需 IDE）
+## 1. 一键安装 CLI、AI Agent Skills 与 Android Studio 插件（推荐）
 
-一键安装脚本会从 GitHub Releases 下载 Jugg 4.0+ 发行包，解压独立运行时到 `~/.jugg/`，将 `jugg` 链接到 PATH，并可选地为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 `jugg-android-dev-loop` skills 与 hooks。
+一键安装脚本会从 GitHub Releases 下载 Jugg 4.0+ 发行包，解压独立运行时到 `~/.jugg/`，将 `jugg` 链接到 PATH，可选地为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 `jugg-android-dev-loop` skills 与 hooks，并在带上 `--install-ide`（Windows 下为 `JUGG_INSTALL_IDE=1`）时直接复用同一份已下载的发行包为本机检测到的 Android Studio 安装插件。
 
 ### macOS / Linux
 
 ```bash
-# 安装 Jugg CLI + AI Agent skills 与 hooks
+# 安装 Jugg CLI + AI Agent skills/hooks + 检测到的 Android Studio 插件
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills --install-ide
+
+# 仅安装 CLI + AI Agent skills/hooks（不安装 IDE 插件）
 curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
 
 # 或仅安装 CLI
@@ -43,7 +46,10 @@ curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh
 ### Windows (PowerShell)
 
 ```powershell
-# 安装 Jugg CLI + AI Agent skills 与 hooks
+# 安装 Jugg CLI + AI Agent skills/hooks + 检测到的 Android Studio 插件
+$env:JUGG_INSTALL_SKILLS="1"; $env:JUGG_INSTALL_IDE="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+
+# 仅安装 CLI + AI Agent skills/hooks（不安装 IDE 插件）
 $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 
 # 或仅安装 CLI
@@ -55,12 +61,13 @@ irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 直接将下面这段 Prompt 粘贴给 Claude Code、Codex、Anti-gravity、Cursor 或 CodeBuddy：
 
 ```text
-请帮我安装 Jugg CLI 并配置本机已安装 AI 编程助手的 skills 和 hooks：
+请帮我安装 Jugg（包含 CLI、本机已安装 AI 编程助手的 skills/hooks，以及检测到的 Android Studio 插件）：
 1. 根据当前操作系统执行官方安装脚本（需要 Python 3.7+ 和 JDK 11+）：
-   - macOS / Linux: curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
-   - Windows (PowerShell): $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+   - macOS / Linux: curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills --install-ide
+   - Windows (PowerShell): $env:JUGG_INSTALL_SKILLS="1"; $env:JUGG_INSTALL_IDE="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 2. 确保 ~/.local/bin（Windows 下为 %USERPROFILE%\.jugg\bin）已加入 PATH。
-3. 执行 `jugg version` 和 `jugg install-skills --list` 验证安装结果并汇总输出。
+3. 执行 `jugg version` 和 `jugg install-skills --list` 验证安装结果。
+4. 汇总 CLI、skills/hooks 以及 Android Studio 插件的安装状态；如果有正在运行的 Android Studio 需要重启才能生效（或因已加载旧版 Jugg 而跳过升级），请先询问我是否需要帮你重启 Android Studio（或关闭后补齐升级），不要未经确认直接重启。
 ```
 
 ### 版本通道选择与参数说明
@@ -71,7 +78,10 @@ irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 | `--channel canary`（`JUGG_CHANNEL=canary`） | 安装滚动 `canary-nightly` 构建（可能未经完整验证的预览版）。 |
 | `--channel dev`（`JUGG_CHANNEL=dev`） | 安装 `main` 分支滚动 `dev-latest` 构建（未验证）。 |
 | `--version <ver>`（`JUGG_VERSION=<ver>`） | 安装指定的 `4.0+` 正式发布版本（如 `4.0.8`）。 |
-| `--install-skills [args...]`（`JUGG_INSTALL_SKILLS=1`） | 安装完成后执行 `jugg install-skills`，后续参数（如 `--agents claude,codex --no-hooks`）原样透传。Windows 下可通过 `JUGG_INSTALL_SKILLS_ARGS` 传递额外参数。 |
+| `--install-skills [args...]`（`JUGG_INSTALL_SKILLS=1`） | 安装完成后执行 `jugg install-skills`，其余非安装脚本参数（如 `--agents claude,codex --no-hooks`）原样透传。Windows 下可通过 `JUGG_INSTALL_SKILLS_ARGS` 传递额外参数。 |
+| `--install-ide`（`JUGG_INSTALL_IDE=1`） | 复用已下载的发行包为本机检测到的兼容 Android Studio 安装插件（未安装 Android Studio 时自动跳过）。首次安装即使 Android Studio 正在运行也可安全完成（重启 IDE 后生效）；若运行中的 IDE 已加载旧版 Jugg，脚本会跳过原地覆盖并将 ZIP 保存至 `~/.jugg/downloads/` 供关闭 IDE 后重跑或本地安装。 |
+| `--ide-dir <path>`（`JUGG_IDE_DIR`） | 指定 IDE 插件目录或 IDE 应用安装路径（POSIX 下可重复传参，Windows 下用 `;` 分隔；隐式启用 `--install-ide`）。 |
+| `--include-idea`（`JUGG_INCLUDE_IDEA=1`） | 在 `--install-ide` 自动检测时一并纳入本机已安装的 IntelliJ IDEA。 |
 | `JUGG_GITHUB_BASE` | 将默认的 `https://github.com` 替换为自定义镜像前缀，用于直连 GitHub 较慢的环境。 |
 
 ### 验证 CLI 安装

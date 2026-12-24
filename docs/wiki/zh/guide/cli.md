@@ -28,7 +28,7 @@ curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-s
 $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 ```
 
-若仅安装 CLI，去掉 `--install-skills`（或 `$env:JUGG_INSTALL_SKILLS="1"`）即可，之后随时可运行 `jugg install-skills` 配置 AI Agent。`--channel`、`--version` 与镜像参数见 [安装](../onboarding/installation.md)。
+若仅安装 CLI，去掉 `--install-skills`（或 `$env:JUGG_INSTALL_SKILLS="1"`）即可，之后随时可运行 `jugg install-skills` 配置 AI Agent；如需顺便为本机检测到的 Android Studio 一并安装插件，加上 `--install-ide`（Windows 下为 `$env:JUGG_INSTALL_IDE="1"`）。`--channel`、`--version`、`--ide-dir` 与镜像参数见 [安装](../onboarding/installation.md)。
 
 ### 方式 B：在 Android Studio 中安装
 

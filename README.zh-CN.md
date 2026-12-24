@@ -25,22 +25,23 @@ Jugg 是腾讯音乐技术团队开源的 Android 秒级增量编译与部署工
 
 ## 快速开始
 
-### 方式一：独立 CLI 与 AI Agent Skills（推荐，无需 IDE）
+### 方式一：一键安装 CLI、AI Agent Skills 与 Android Studio 插件（推荐）
 
 直接将下面这段 Prompt 发给你的 AI 编程助手即可完成安装：
 
 ```text
-请帮我安装 Jugg CLI 并配置本机已安装 AI 编程助手的 skills 和 hooks：
+请帮我安装 Jugg（包含 CLI、本机已安装 AI 编程助手的 skills/hooks，以及检测到的 Android Studio 插件）：
 1. 根据当前操作系统执行官方安装脚本（需要 Python 3.7+ 和 JDK 11+）：
-   - macOS / Linux: curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
-   - Windows (PowerShell): $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+   - macOS / Linux: curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills --install-ide
+   - Windows (PowerShell): $env:JUGG_INSTALL_SKILLS="1"; $env:JUGG_INSTALL_IDE="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 2. 确保 ~/.local/bin（Windows 下为 %USERPROFILE%\.jugg\bin）已加入 PATH。
-3. 执行 `jugg version` 和 `jugg install-skills --list` 验证安装结果并汇总输出。
+3. 执行 `jugg version` 和 `jugg install-skills --list` 验证安装结果。
+4. 汇总 CLI、skills/hooks 以及 Android Studio 插件的安装状态；如果有正在运行的 Android Studio 需要重启才能生效（或因已加载旧版 Jugg 而跳过升级），请先询问我是否需要帮你重启 Android Studio（或关闭后补齐升级），不要未经确认直接重启。
 ```
 
-安装完成后，AI 编程助手或终端即可通过 `jugg` 完成增量编译、部署、Android Test 与 UI 检查（支持 Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy 和 Cursor）。详情见 [CLI 使用指南](https://tencentmusic.github.io/jugg/zh/guide/cli) 与 [Agent Skills](https://tencentmusic.github.io/jugg/zh/capabilities/tools/agent-skills)。
+该命令只需下载一次发行包，即可同时完成独立 `jugg` CLI 安装、AI 编程助手 skills/hooks 配置（支持 Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy 和 Cursor），并自动为本机检测到的 Android Studio 安装插件（未安装 Android Studio 时自动跳过；若仅需 CLI 可去掉 `--install-ide` / `JUGG_INSTALL_IDE`）。详情见 [CLI 使用指南](https://tencentmusic.github.io/jugg/zh/guide/cli) 与 [Agent Skills](https://tencentmusic.github.io/jugg/zh/capabilities/tools/agent-skills)。
 
-### 方式二：Android Studio / IntelliJ IDEA 插件
+### 方式二：手动安装 Android Studio / IntelliJ IDEA 插件（Marketplace / 本地包）
 
 1. 在 **Settings/Preferences -> Plugins -> Marketplace** 搜索 `Jugg` 安装（或从 [Releases](https://github.com/tencentmusic/jugg/releases/latest) 下载 ZIP 本地安装）。
 2. 创建或选择 **Jugg Run Configuration**（与原生 App Run Configuration 并存），首次 Run 通过 Gradle 建立基线，后续修改源码或资源直接秒级增量编译部署。

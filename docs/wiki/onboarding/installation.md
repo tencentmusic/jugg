@@ -26,14 +26,17 @@ Before installing, ensure your development environment meets the following requi
 
 ---
 
-## 1. Install standalone CLI & AI Agent Skills (Recommended, no IDE required)
+## 1. One-line install: CLI, AI Agent Skills & Android Studio plugin (Recommended)
 
-The one-line installer downloads a Jugg 4.0+ distribution from GitHub Releases, extracts the standalone runtime to `~/.jugg/`, links `jugg` onto your PATH, and optionally configures `jugg-android-dev-loop` skills and hooks for installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, and Cursor).
+The one-line installer downloads a Jugg 4.0+ distribution from GitHub Releases, extracts the standalone runtime to `~/.jugg/`, links `jugg` onto your PATH, optionally configures `jugg-android-dev-loop` skills and hooks for installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, and Cursor), and with `--install-ide` (`JUGG_INSTALL_IDE=1` on Windows) reuses the same downloaded archive to install the plugin into detected Android Studio installations.
 
 ### macOS / Linux
 
 ```bash
-# Install Jugg CLI + AI Agent skills and hooks
+# Install Jugg CLI + AI Agent skills/hooks + detected Android Studio plugin
+curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills --install-ide
+
+# Install CLI + AI Agent skills/hooks only (no IDE plugin)
 curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
 
 # Or install CLI only
@@ -43,7 +46,10 @@ curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh
 ### Windows (PowerShell)
 
 ```powershell
-# Install Jugg CLI + AI Agent skills and hooks
+# Install Jugg CLI + AI Agent skills/hooks + detected Android Studio plugin
+$env:JUGG_INSTALL_SKILLS="1"; $env:JUGG_INSTALL_IDE="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+
+# Install CLI + AI Agent skills/hooks only (no IDE plugin)
 $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 
 # Or install CLI only
@@ -55,12 +61,13 @@ irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 Paste this prompt into Claude Code, Codex, Anti-gravity, Cursor, or CodeBuddy:
 
 ```text
-Install Jugg CLI and configure skills/hooks for my installed AI coding agents:
+Install Jugg (CLI, AI agent skills/hooks, and the Android Studio plugin if installed):
 1. Run the official installer (requires Python 3.7+ and JDK 11+):
-   - macOS / Linux: curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills
-   - Windows (PowerShell): $env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
+   - macOS / Linux: curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills --install-ide
+   - Windows (PowerShell): $env:JUGG_INSTALL_SKILLS="1"; $env:JUGG_INSTALL_IDE="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 2. Ensure ~/.local/bin (or %USERPROFILE%\.jugg\bin on Windows) is on PATH.
-3. Verify with `jugg version` and `jugg install-skills --list` and summarize the result.
+3. Verify with `jugg version` and `jugg install-skills --list`.
+4. Summarize what was installed (CLI, skills/hooks, and detected Android Studio plugin status). If a running Android Studio needs a restart for the plugin to take effect—or was skipped because an older Jugg plugin is already loaded—ask me whether you should restart Android Studio (or close it to finish updating the plugin) instead of restarting it automatically.
 ```
 
 ### Release channel selection and options
@@ -71,7 +78,10 @@ Install Jugg CLI and configure skills/hooks for my installed AI coding agents:
 | `--channel canary` (`JUGG_CHANNEL=canary`) | Installs the rolling `canary-nightly` build (potentially unverified prerelease). |
 | `--channel dev` (`JUGG_CHANNEL=dev`) | Installs the rolling `dev-latest` build from `main` (unverified). |
 | `--version <ver>` (`JUGG_VERSION=<ver>`) | Installs a specific `4.0+` tagged release (for example `4.0.8`). |
-| `--install-skills [args...]` (`JUGG_INSTALL_SKILLS=1`) | Runs `jugg install-skills` after installation; any trailing flags (such as `--agents claude,codex --no-hooks`) are forwarded. On Windows, pass extra arguments via `JUGG_INSTALL_SKILLS_ARGS`. |
+| `--install-skills [args...]` (`JUGG_INSTALL_SKILLS=1`) | Runs `jugg install-skills` after installation; non-installer flags (such as `--agents claude,codex --no-hooks`) are forwarded. On Windows, pass extra arguments via `JUGG_INSTALL_SKILLS_ARGS`. |
+| `--install-ide` (`JUGG_INSTALL_IDE=1`) | Reuses the downloaded release ZIP to install the Jugg plugin into detected compatible Android Studio installation(s) (cleanly skips if no Android Studio is installed). Fresh installs work even while Android Studio is running (restart IDE to load); if an older Jugg plugin is already loaded in a running IDE, the script skips overwriting it and saves the ZIP to `~/.jugg/downloads/` for safe manual or post-close installation. |
+| `--ide-dir <path>` (`JUGG_IDE_DIR`) | Installs the IDE plugin to a specific IDE plugins directory or IDE application path (repeatable on POSIX, `;`-separated on Windows; implies `--install-ide`). |
+| `--include-idea` (`JUGG_INCLUDE_IDEA=1`) | Also includes detected IntelliJ IDEA installations during `--install-ide` auto-discovery. |
 | `JUGG_GITHUB_BASE` | Replaces `https://github.com` with a custom mirror prefix when direct GitHub access is slow. |
 
 ### Verify the CLI installation

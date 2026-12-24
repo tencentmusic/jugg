@@ -104,7 +104,7 @@ layout: page
   <section class="jugg-start jugg-band">
     <header class="jugg-section-head"><p class="jugg-eyebrow">First run</p><h2>Your first incremental Run in three steps</h2><p>Start with the standalone CLI for AI agents and terminals, or install the Android Studio plugin.</p></header>
     <ol class="jugg-step-list">
-      <li><span>01</span><div><strong>Install CLI &amp; Agent Skills (or IDE plugin)</strong><p>Run <code>curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills</code>, or install Jugg in Android Studio.</p></div></li>
+      <li><span>01</span><div><strong>Install CLI, Agent Skills &amp; IDE plugin</strong><p>Run <code>curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills --install-ide</code>, or install Jugg from JetBrains Marketplace.</p></div></li>
       <li><span>02</span><div><strong>Establish the Gradle baseline</strong><p>The first <code>jugg compile</code> / <code>jugg deploy</code> or IDE Run builds a trusted baseline for later deltas.</p></div></li>
       <li><span>03</span><div><strong>Iterate in seconds</strong><p>Let your AI agent or terminal run <code>jugg compile</code> / <code>jugg deploy</code>—or click Run in Android Studio.</p></div></li>
     </ol>

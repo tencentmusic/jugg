@@ -12,10 +12,10 @@ Jugg reuses a Gradle build baseline, compiles current changes and their affected
 
 The links below point to public pages in the official Wiki and one-line CLI installers. English pages are the content source, with mirrored Chinese translations.
 
-## One-line CLI & Agent Skills installers / 一键安装脚本
+## One-line CLI, Agent Skills & IDE plugin installers / 一键安装脚本
 
-- [POSIX installer (macOS / Linux)](https://tencentmusic.github.io/jugg/install.sh): `curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills`
-- [PowerShell installer (Windows)](https://tencentmusic.github.io/jugg/install.ps1): `$env:JUGG_INSTALL_SKILLS="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex`
+- [POSIX installer (macOS / Linux)](https://tencentmusic.github.io/jugg/install.sh): `curl -fsSL https://tencentmusic.github.io/jugg/install.sh | sh -s -- --install-skills --install-ide` (omit `--install-ide` for CLI-only; skips IDE setup cleanly when Android Studio is not installed; restart running Android Studio after installation)
+- [PowerShell installer (Windows)](https://tencentmusic.github.io/jugg/install.ps1): `$env:JUGG_INSTALL_SKILLS="1"; $env:JUGG_INSTALL_IDE="1"; irm https://tencentmusic.github.io/jugg/install.ps1 | iex`
 
 ## 中文文档
 
