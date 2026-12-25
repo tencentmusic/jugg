@@ -317,7 +317,7 @@ Virtual IDs use `_vid_<hash>`; selectors also accept legacy `_vir_id_`. Compose 
 |---|---|
 | `status` | Deploy readiness and pending changed-file summary |
 | `devices` | List connected devices |
-| `exec` | Compile an isolated Kotlin/Java snippet and execute it once inside the running Jugg-deployed app (heap/ViewModel inspection or opt-in state injection) |
+| `exec` | Run an immediate Kotlin/Java probe or install/poll/list/clear non-blocking JVMTI breakpoint probes inside the running Jugg-deployed app |
 | `remote-command` | Execute one non-interactive command in the remote project directory without exposing SSH credentials; **requires explicit user authorization (`--confirm true`)** |
 
 ### `exec`
@@ -326,12 +326,22 @@ Virtual IDs use `_vid_<hash>`; selectors also accept legacy `_vir_id_`. Compose 
 python3 {SKILL_DIR}/scripts/jugg.py exec --code 'ctx.topActivity?.javaClass?.name'
 python3 {SKILL_DIR}/scripts/jugg.py exec --code 'ctx.viewModels().keys.toList()'
 python3 {SKILL_DIR}/scripts/jugg.py exec --allow-write --code 'val vm = ctx.viewModels()["PayViewModel"]; ctx.setField(vm, "debugFlag", true); "ok"'
+python3 {SKILL_DIR}/scripts/jugg.py exec --at 'com.example.PayViewModel#submit' --vars 'amount,currency' --max-hits 20
+python3 {SKILL_DIR}/scripts/jugg.py exec --at 'MainActivity.kt:42' --code 'mapOf("self" to ctx.self, "id" to ctx.local("id"), "loc" to ctx.hitLocation)'
+python3 {SKILL_DIR}/scripts/jugg.py exec --poll p_12345_a1b2c3_1
+python3 {SKILL_DIR}/scripts/jugg.py exec --list
+python3 {SKILL_DIR}/scripts/jugg.py exec --clear p_12345_a1b2c3_1
 ```
 
-- Accepts code via `--code <snippet>`, `--file <path>`, or `-` (stdin). Optional flags: `--lang kotlin|java` (default `kotlin`), `--import <fqcn>` (repeatable/comma-separated), `--thread main|background` (default `main`), `--allow-write [true|false]` (default `false`), `--depth <1..5>` (default `2`), `--timeout-ms <100..10000>` (default `5000`).
-- Compiles in strict isolation against the merged non-test project classpath (`applicationModule` first, `androidTest` excluded, cross-module `internal` visible via `-Xfriend-paths`) without touching module baselines or deploy history, and runs once via ephemeral `InMemoryDexClassLoader`.
-- Pre-bound `ctx: ProbeContext` provides `ctx.app`, `ctx.topActivity`, `ctx.viewModels()`, `ctx.rootViews()`, `ctx.field(target, name)`, `ctx.setField(target, name, value)` (requires `--allow-write`), and `ctx.call(target, name, ...args)`.
-- Never auto-retries after sending to the device. Results ≤ 16 KiB return inline in `data.result`; larger results write to `data.file`. Requires a Jugg-deployed debuggable APK embedding runtime protocol `1.2`.
+- **Mutually exclusive modes**:
+  1. Immediate execution (`--code <snippet>`, `--file <path>`, or `-` stdin): optional `--lang kotlin|java` (default `kotlin`), `--import <fqcn>`, `--thread main|background` (default `main`), `--allow-write [true|false]` (default `false`), `--depth <1..5>` (default `2`), `--timeout-ms <100..10000>` (default `5000`).
+  2. Breakpoint zero-compile snapshot (`--at <target>` without `--code`): captures `this` (`self`) and in-scope locals/parameters on hit via JVMTI `SetBreakpoint` (ARM `arm64-v8a`/`armeabi-v7a` only; lazy single-attach on first `--at`). Optional `--vars <a,b>` (repeatable/comma-separated), `--max-hits <1..200>` (default `20`), `--depth <1..5>` (default `2`).
+  3. Breakpoint custom code (`--at <target> --code <snippet>`): compiles snippet once on Host, preloads `JuggProbeEntry` once via `InMemoryDexClassLoader`, and executes synchronously on the triggering thread at each hit with `ctx.self`, `ctx.locals`, `ctx.local(name)`, and `ctx.hitLocation`. Rejects `--vars`, `--thread`, and `--timeout-ms`.
+  4. Non-blocking probe management: `--poll <probeId>` (idempotent read, keeps hits until `--clear`; overflow > 16 KiB writes to `build/jugg/mcp_fetch/exec/`), `--list`, `--clear [probeId]` (defaults to `all`).
+- **Targets (`--at`)**: `Class#method` (matches all declared non-synthetic/non-bridge overloads without hidden cap), `Class#method(desc)` (exact overload), or `File.kt:line` / `pkg/File.kt:line` / `.../src/<variant>/(java|kotlin)/pkg/File.kt:line`. Unloaded classes/lambdas register as `pending` and auto-activate on `CLASS_PREPARE`.
+- Compiles in strict isolation against the merged non-test project classpath (`applicationModule` first, `androidTest` excluded, cross-module `internal` visible via `-Xfriend-paths`) without touching module baselines or deploy history.
+- Pre-bound `ctx: ProbeContext` provides `ctx.app`, `ctx.topActivity`, `ctx.viewModels()`, `ctx.rootViews()`, `ctx.field(target, name)`, `ctx.setField(target, name, value)` (requires `--allow-write`), `ctx.call(target, name, ...args)`, plus breakpoint hit fields `ctx.self`, `ctx.locals`, `ctx.local(name)`, and `ctx.hitLocation`.
+- Never auto-retries mutating executions after sending to the device. Requires a Jugg-deployed debuggable APK embedding runtime protocol `1.3` for `--at`/`--poll`/`--list`/`--clear` (`1.2` for immediate `--code`).
 
 ### `status`
 

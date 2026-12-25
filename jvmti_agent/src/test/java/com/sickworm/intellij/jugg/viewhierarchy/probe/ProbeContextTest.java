@@ -82,4 +82,41 @@ public class ProbeContextTest {
         Assert.assertTrue(result.errorMessage.contains("boom"));
         Assert.assertNotNull(result.stackTrace);
     }
+
+    @Test
+    public void breakpointContext_exposesSelfUnmodifiableLocalsAndHitLocation() {
+        ProbeContext immediateCtx = new ProbeContext(null, null, false);
+        Assert.assertNull(immediateCtx.getSelf());
+        Assert.assertTrue(immediateCtx.getLocals().isEmpty());
+        Assert.assertNull(immediateCtx.local("x"));
+        Assert.assertNull(immediateCtx.getHitLocation());
+
+        java.util.Map<String, Object> rawLocals = new java.util.LinkedHashMap<>();
+        rawLocals.put("amount", 42);
+        rawLocals.put("tag", "vip");
+        ChildSample self = new ChildSample();
+        ProbeContext bpCtx = new ProbeContext(
+            null,
+            null,
+            false,
+            self,
+            rawLocals,
+            "com.example.PayVm#submit(ILjava/lang/String;)V (PayVm.kt:42)"
+        );
+
+        Assert.assertSame(self, bpCtx.getSelf());
+        Assert.assertEquals(42, bpCtx.local("amount"));
+        Assert.assertEquals("vip", bpCtx.local("tag"));
+        Assert.assertNull(bpCtx.local("absent"));
+        Assert.assertEquals(
+            "com.example.PayVm#submit(ILjava/lang/String;)V (PayVm.kt:42)",
+            bpCtx.getHitLocation()
+        );
+        try {
+            bpCtx.getLocals().put("injected", 1);
+            Assert.fail("Expected UnsupportedOperationException for getLocals() mutation");
+        } catch (UnsupportedOperationException expected) {
+            // Expected.
+        }
+    }
 }

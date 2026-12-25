@@ -896,6 +896,74 @@ class ExecCommandTest(unittest.TestCase):
         self.assertIn("stackTrace:", err_text)
         self.assertIn("processMutated: true", err_text)
 
+    def test_build_params_supports_breakpoint_snapshot_code_poll_list_and_clear(self):
+        snap = self.build([
+            "--at", "com.example.PayVm#submit",
+            "--vars", "amount,currency",
+            "--vars", "userId",
+            "--max-hits", "15",
+            "--depth", "3",
+        ])
+        self.assertEqual(snap, {
+            "at": "com.example.PayVm#submit",
+            "vars": ["amount", "currency", "userId"],
+            "maxHits": 15,
+            "depth": 3,
+        })
+
+        bp_code = self.build([
+            "--at", "MainActivity.kt:42",
+            "--code", 'val s = "--not-a-flag"; ctx.local("id")',
+            "--lang", "kotlin",
+            "--allow-write",
+            "--maxHits", "5",
+        ])
+        self.assertEqual(bp_code, {
+            "at": "MainActivity.kt:42",
+            "code": 'val s = "--not-a-flag"; ctx.local("id")',
+            "lang": "kotlin",
+            "allowWrite": True,
+            "maxHits": 5,
+        })
+
+        self.assertEqual(self.build(["--poll", "p_1"]), {"poll": "p_1"})
+        self.assertEqual(self.build(["--list"]), {"list": True})
+        self.assertEqual(self.build(["--clear"]), {"clear": "all"})
+        self.assertEqual(self.build(["--clear", "p_2"]), {"clear": "p_2"})
+        self.assertEqual(self.build(["--clear=p_3"]), {"clear": "p_3"})
+
+    def test_build_params_rejects_invalid_breakpoint_combinations(self):
+        invalid_cases = [
+            ["--at", "com.example.Foo#bar", "--poll", "p_1"],
+            ["--list", "--clear"],
+            ["--poll", "p_1", "--code", "1"],
+            ["--at", "com.example.Foo#bar", "--thread", "main"],
+            ["--at", "com.example.Foo#bar", "--timeout-ms", "1000"],
+            ["--at", "com.example.Foo#bar", "--vars", "x", "--code", "ctx.self"],
+            ["--at", "com.example.Foo#bar", "--vars", "", "--code", "ctx.self"],
+            ["--at", "com.example.Foo#bar", "--vars", ""],
+            ["--at", "com.example.Foo#bar", "--vars="],
+            ["--at", "com.example.Foo#bar", "--allow-write"],
+            ["--at", "com.example.Foo#bar", "--allow-write=false"],
+            ["--clear", ""],
+            ["--clear="],
+            ["--clear", "--import="],
+            ["--code", "1", "--import", ""],
+            ["--code", "1", "--import="],
+            ["--at", "com.example.Foo#bar", "--vars", "--list"],
+            ["--at", "--list"],
+            ["--poll", "--clear"],
+            ["--poll", "p_1", "--depth", "2"],
+            ["--list", "--depth", "2"],
+            ["--clear", "all", "--allow-write=false"],
+            ["--code", "1", "--vars", "x"],
+            ["--code", "1", "--max-hits", "5"],
+        ]
+        for args in invalid_cases:
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    self.build(args)
+
 
 if __name__ == "__main__":
     unittest.main()

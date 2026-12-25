@@ -123,7 +123,7 @@ public class ViewHierarchyServerTest {
     public void dispatchRequest_rejectsEmptyMalformedAndUnsupportedActions() throws Exception {
         JSONObject emptyResp = dispatch("");
         Assert.assertEquals("error", emptyResp.getString("status"));
-        Assert.assertEquals("1.2", emptyResp.getString("version"));
+        Assert.assertEquals("1.3", emptyResp.getString("version"));
         Assert.assertEquals("Empty request.", emptyResp.getString("message"));
 
         JSONObject nullResp = dispatch(null);
@@ -147,7 +147,7 @@ public class ViewHierarchyServerTest {
         JSONObject resp = dispatch("{\"action\":\"layout_dump\"}");
 
         Assert.assertEquals("ok", resp.getString("status"));
-        Assert.assertEquals("1.2", resp.getString("version"));
+        Assert.assertEquals("1.3", resp.getString("version"));
         Assert.assertSame(dumpPayload, resp.getJSONObject("data"));
         Mockito.verify(hierarchySource).dumpWindowsJson(null, false, true);
     }
@@ -527,6 +527,45 @@ public class ViewHierarchyServerTest {
         );
         Assert.assertEquals("error", invalidMagic.getString("status"));
         Assert.assertTrue(invalidMagic.getString("message").contains("Invalid DEX magic"));
+    }
+
+    @Test
+    public void probeActions_enforceDebuggablePeerUidAndBypassMainThread() throws Exception {
+        ApplicationInfo releaseInfo = new ApplicationInfo();
+        releaseInfo.flags = 0;
+        Mockito.when(appContext.getApplicationInfo()).thenReturn(releaseInfo);
+
+        JSONObject nonDebuggable = dispatchWithPeer("{\"action\":\"probe_status\"}", 2000);
+        Assert.assertEquals("error", nonDebuggable.getString("status"));
+        Assert.assertEquals("1.3", nonDebuggable.getString("version"));
+        Assert.assertTrue(nonDebuggable.getString("message").contains("debuggable"));
+
+        ApplicationInfo debugInfo = new ApplicationInfo();
+        debugInfo.flags = ApplicationInfo.FLAG_DEBUGGABLE;
+        Mockito.when(appContext.getApplicationInfo()).thenReturn(debugInfo);
+
+        JSONObject unauthorized = dispatchWithPeer("{\"action\":\"probe_list\"}", 10123);
+        Assert.assertEquals("error", unauthorized.getString("status"));
+        Assert.assertTrue(unauthorized.getString("message").contains("unauthorized peer uid"));
+
+        JSONObject statusResp = dispatchWithPeer("{\"action\":\"probe_status\"}", 2000);
+        Assert.assertEquals("ok", statusResp.getString("status"));
+        Assert.assertEquals("1.3", statusResp.getString("version"));
+        Assert.assertTrue(statusResp.getJSONObject("data").has("jvmtiReady"));
+        Assert.assertTrue(statusResp.getJSONObject("data").has("abi"));
+
+        JSONObject listResp = dispatchWithPeer("{\"action\":\"probe_list\"}", 2000);
+        Assert.assertEquals("ok", listResp.getString("status"));
+        Assert.assertTrue(listResp.getJSONObject("data").has("pid"));
+        Assert.assertEquals(0, listResp.getJSONObject("data").getJSONArray("probes").length());
+
+        JSONObject clearAll = dispatchWithPeer("{\"action\":\"probe_clear\",\"params\":{\"probeId\":\"all\"}}", 2000);
+        Assert.assertEquals("ok", clearAll.getString("status"));
+        Assert.assertTrue(clearAll.getJSONObject("data").has("pid"));
+        Assert.assertEquals(0, clearAll.getJSONObject("data").getInt("cleared"));
+
+        // Verify probe_* actions never posted onto mainHandler.
+        Mockito.verify(mainHandler, Mockito.never()).post(Mockito.any(Runnable.class));
     }
 
     @Test

@@ -1,13 +1,13 @@
 # Runtime Agent and JVMTI Coordination
 
-> Last verified: 2026-12-19
+> Last verified: 2026-12-25
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Scope
 
 Boundaries among Apply Changes, Jugg startup/dynamic JVMTI agents, compat runtime, native SO path injection, shared-library preservation, and Host state.
 
-Entry points (`98_code_map.md`): `JuggDeployOrchestrator`, `JuggJvmtiAgentManager`, `AppAbiResolver`, `DirectHotReloadWriter`, `jvmti_agent/src/main/cpp/` (`native-lib.cpp`, `class_redefiner.cc`, `instrumenter.cc`), `InstrumentationHooks`, `BootstrapApplication`, `HotfixLoader`, `NativeLibraryPathInstaller`.
+Entry points (`98_code_map.md`): `JuggDeployOrchestrator`, `JuggJvmtiAgentManager`, `AppAbiResolver`, `DirectHotReloadWriter`, `jvmti_agent/src/main/cpp/` (`native-lib.cpp`, `class_redefiner.cc`, `probe_manager.cc`, `instrumenter.cc`), `InstrumentationHooks`, `JvmtiProbeBridge`, `BreakpointProbeManager`, `BootstrapApplication`, `HotfixLoader`, `NativeLibraryPathInstaller`.
 
 ## 2. Agent and Availability State
 
@@ -25,6 +25,7 @@ Entry points (`98_code_map.md`): `JuggDeployOrchestrator`, `JuggJvmtiAgentManage
   - **ABI limit**: Only ARM 32/64-bit agents are packaged (**no x86/x86_64**; 32-bit uses `_alt.so`). Changed app ABI with same-version startup copy can require reinstall; Host must not drop normal SO artifacts for one process ABI.
 - **`ComposeResourceRestartHelper`**: First ordinary full-res deploy with `assets/composeResources/**` on Android 15+/older AS agent waits briefly for both transform-cache entries then restarts twice (Direct/compat skip; timeout still restarts).
 - **`Agent_OnAttach` split**: Absolute `dataDir` -> startup (writes flag, capabilities, bootstrap `jugg-instruments.jar`, hooks; missing optional class or single retransform warns without blocking others). `jugg_hot_reload:<requestDir>` -> dynamic attach (no flag rewrite or hook reinstall).
+- **Breakpoint probe lazy attach (`jugg_probe_init`)**: `probe_manager.cc` requests only 4 capabilities (`can_generate_breakpoint_events`, `can_get_line_numbers`, `can_get_source_file_name`, `can_access_local_variables`), resolves `JvmtiProbeBridge` via shared `GetApplicationClassLoader` (App ClassLoader only; no `jugg-instruments.jar`), keeps its `jvmtiEnv*`, and disables `BREAKPOINT`/`CLASS_PREPARE` when empty. Host stages `.so` in `code_cache/jugg_probe/` (never `startup_agents/`; ARM only).
 - **`DirectHotReloadWriter` dynamic attach**: Overlay commits first -> writes request-scoped DEX + result path -> `am attach-agent`:
   - `NEW` classes append as in-memory Dex to App ClassLoader; `MODIFIED` loaded classes pass `IsModifiableClass` + batched `RedefineClasses` (unloaded -> `CLASS_NOT_FOUND`, legacy `MISSING`).
   - Optional Android 11+ resource refresh precedes main-thread Activity recreation (`ActivityThread.mActivities`, window-root fallback; never reenters AS fullSwap/overlaySwap).

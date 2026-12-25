@@ -31,7 +31,7 @@ Run `jugg --help` / `jugg <cmd> --help` (`help_registry.py`, offline) for flags.
 | `layout-dump` | MCP | Sparse JSON (`interaction` default, `ui` full tree), inline ≤ 16 KiB (`08_mcp_layout_verify_design.md`). |
 | `tap` | MCP | Absolute `--x`/`--y` **require explicit `--unit dp\|px`** (`--unit` alone fails); use `dp` for `view-locate` or dump `units.bounds`. |
 | `view-locate`, `view-inspect`, `devices`, `activity-stack`, `wait-logs` | MCP | Direct wrappers (`view-inspect`: positional `expressions[]`; `wait-logs`: Java regex `--marker`). |
-| `exec` | MCP | Isolated probe runner (`--code` / `--file` / `-` stdin; preserves raw code without `normalize_args` mangling); optional `--lang`, `--import`, `--thread`, `--allow-write`, `--depth`, `--timeout-ms`. |
+| `exec` | MCP | Immediate (`--code`/`--file`/`-` stdin, raw code preserved without `normalize_args`) or JVMTI breakpoint probes (`--at` [+ `--vars` or `--code`], `--max-hits`, `--poll`, `--list`, `--clear [probeId]`); mutually exclusive modes; optional `--lang`, `--import`, `--thread` (immediate only), `--allow-write`, `--depth`, `--timeout-ms` (immediate only). |
 | `remote-command` | MCP | Rejects local projects before confirm; explicit user auth for `--confirm true`; ignores `--serial`. |
 | `report` | `report-prepare` -> `report-upload` | Always prompts interactively even under `--console=json` (Enter/`y`/`yes` uploads; else/EOF keeps ZIP; no `--yes`; ignores `--serial`). |
 

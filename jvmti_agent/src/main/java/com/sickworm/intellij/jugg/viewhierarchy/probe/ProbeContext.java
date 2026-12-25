@@ -31,6 +31,9 @@ public final class ProbeContext {
     private final Application app;
     private final DragonflyHierarchySource hierarchySource;
     private final boolean allowWrite;
+    private final Object self;
+    private final Map<String, Object> locals;
+    private final String hitLocation;
     private volatile boolean mutated;
 
     public ProbeContext(
@@ -38,14 +41,50 @@ public final class ProbeContext {
         DragonflyHierarchySource hierarchySource,
         boolean allowWrite
     ) {
+        this(app, hierarchySource, allowWrite, null, null, null);
+    }
+
+    public ProbeContext(
+        Application app,
+        DragonflyHierarchySource hierarchySource,
+        boolean allowWrite,
+        Object self,
+        Map<String, Object> locals,
+        String hitLocation
+    ) {
         this.app = app;
         this.hierarchySource = hierarchySource;
         this.allowWrite = allowWrite;
+        this.self = self;
+        this.locals = locals == null || locals.isEmpty()
+            ? Collections.emptyMap()
+            : Collections.unmodifiableMap(new LinkedHashMap<>(locals));
+        this.hitLocation = hitLocation;
     }
 
     /** Current Application instance. */
     public Application getApp() {
         return app;
+    }
+
+    /** Target method receiver (`this`) for non-static breakpoint hits, or null in static/immediate mode. */
+    public Object getSelf() {
+        return self;
+    }
+
+    /** Unmodifiable map of captured in-scope local variables and parameters at a breakpoint hit. */
+    public Map<String, Object> getLocals() {
+        return locals;
+    }
+
+    /** Returns one captured local variable/parameter by name, or null when absent. */
+    public Object local(String name) {
+        return name == null ? null : locals.get(name);
+    }
+
+    /** Formatted breakpoint hit location including full JVM method signature, or null in immediate mode. */
+    public String getHitLocation() {
+        return hitLocation;
     }
 
     /** Top resumed Activity, falling back to the top active Activity when available. */

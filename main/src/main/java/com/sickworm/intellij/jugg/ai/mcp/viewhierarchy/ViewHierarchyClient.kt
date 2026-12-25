@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.ai.mcp.viewhierarchy
 
 import com.google.gson.Gson
+import com.google.gson.GsonBuilder
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
@@ -27,6 +28,8 @@ open class ViewHierarchyClient(
     private val packageName: String,
 ) {
     private val gson = Gson()
+    private val preserveNullsGson = GsonBuilder().serializeNulls().create()
+    private val activeRequestTimeoutMs = ThreadLocal<Int?>()
 
     /**
      * Execute one compiled single-DEX probe in the target app process via LocalSocket.
@@ -79,7 +82,7 @@ open class ViewHierarchyClient(
         }
 
         val resultElement = data?.get("result")
-        val resultJson = if (resultElement == null || resultElement.isJsonNull) null else gson.toJson(resultElement)
+        val resultJson = if (resultElement == null || resultElement.isJsonNull) null else preserveNullsGson.toJson(resultElement)
         return ExecDexResult(
             ok = true,
             resultJson = resultJson,
@@ -89,6 +92,158 @@ open class ViewHierarchyClient(
             thread = resolvedThread,
             allowWrite = resolvedAllowWrite,
             processMutated = processMutated,
+            serverVersion = response.version,
+        )
+    }
+
+    /** Query JVMTI breakpoint probe readiness, process ABI, PID, and active/pending probe counts. */
+    fun probeStatus(pinnedPid: Int? = null, requestTimeoutMs: Int? = null): ProbeStatusResult? {
+        val response = sendRequest(
+            request = ViewHierarchyRequest(action = "probe_status"),
+            stopAfterDispatch = pinnedPid != null,
+            pinnedPid = pinnedPid,
+            requestTimeoutMs = requestTimeoutMs,
+        ) ?: return null
+        val data = response.data
+        if (!response.isOk()) {
+            return ProbeStatusResult(
+                ok = false,
+                errorMessage = response.message ?: "probe_status failed",
+                serverVersion = response.version,
+            )
+        }
+        return ProbeStatusResult(
+            ok = true,
+            jvmtiReady = data?.get("jvmtiReady")?.runCatching { asBoolean }?.getOrDefault(false) ?: false,
+            abi = data?.optStringOrNull("abi") ?: "unknown",
+            pid = data?.optIntOrNull("pid") ?: 0,
+            packageName = data?.optStringOrNull("packageName"),
+            activeProbes = data?.optIntOrNull("activeProbes") ?: 0,
+            pendingProbes = data?.optIntOrNull("pendingProbes") ?: 0,
+            totalProbes = data?.optIntOrNull("totalProbes") ?: 0,
+            processMutated = data?.get("processMutated")?.runCatching { asBoolean }?.getOrDefault(false) ?: false,
+            serverVersion = response.version,
+        )
+    }
+
+    /** Install one breakpoint probe (Mode 2 snapshot or Mode 3 compiled DEX snippet). */
+    fun probeInstall(params: Map<String, Any?>, pinnedPid: Int? = null): ProbeInstallResult? {
+        val response = sendRequest(
+            request = ViewHierarchyRequest(action = "probe_install", params = params),
+            stopAfterDispatch = true,
+            pinnedPid = pinnedPid,
+        ) ?: return null
+        val data = response.data
+        if (!response.isOk()) {
+            return ProbeInstallResult(
+                ok = false,
+                errorMessage = response.message ?: "probe_install failed",
+                serverVersion = response.version,
+            )
+        }
+        return ProbeInstallResult(
+            ok = true,
+            probeId = data?.optStringOrNull("probeId"),
+            status = data?.optStringOrNull("status"),
+            at = data?.optStringOrNull("at"),
+            mode = data?.optStringOrNull("mode"),
+            resolvedLocations = parseStringList(data?.optJsonArray("resolvedLocations")),
+            hitCount = data?.optIntOrNull("hitCount") ?: 0,
+            maxHits = data?.optIntOrNull("maxHits") ?: 0,
+            createdAtMs = data?.get("createdAtMs")?.runCatching { asLong }?.getOrDefault(0L) ?: 0L,
+            processMutated = data?.get("processMutated")?.runCatching { asBoolean }?.getOrDefault(false) ?: false,
+            serverVersion = response.version,
+        )
+    }
+
+    /** Idempotently poll captured hits for one registered breakpoint probe. */
+    fun probePoll(probeId: String, pinnedPid: Int? = null): ProbePollResult? {
+        val response = sendRequest(
+            request = ViewHierarchyRequest(
+                action = "probe_poll",
+                params = mapOf("probeId" to probeId),
+            ),
+            stopAfterDispatch = pinnedPid != null,
+            pinnedPid = pinnedPid,
+        ) ?: return null
+        val data = response.data
+        if (!response.isOk()) {
+            return ProbePollResult(
+                ok = false,
+                errorMessage = response.message ?: "probe_poll failed",
+                serverVersion = response.version,
+            )
+        }
+        val hitsElement = data?.get("hits")
+        val hitsJson = if (hitsElement == null || hitsElement.isJsonNull) "[]" else preserveNullsGson.toJson(hitsElement)
+        return ProbePollResult(
+            ok = true,
+            probeId = data?.optStringOrNull("probeId") ?: probeId,
+            status = data?.optStringOrNull("status"),
+            at = data?.optStringOrNull("at"),
+            mode = data?.optStringOrNull("mode"),
+            resolvedLocations = parseStringList(data?.optJsonArray("resolvedLocations")),
+            hitCount = data?.optIntOrNull("hitCount") ?: 0,
+            maxHits = data?.optIntOrNull("maxHits") ?: 0,
+            createdAtMs = data?.get("createdAtMs")?.runCatching { asLong }?.getOrDefault(0L) ?: 0L,
+            lastHitAtMs = data?.get("lastHitAtMs")?.runCatching { asLong }?.getOrDefault(0L) ?: 0L,
+            hitsJson = hitsJson,
+            error = data?.optStringOrNull("error"),
+            memoryBudgetExceeded = data?.get("memoryBudgetExceeded")?.runCatching { asBoolean }?.getOrDefault(false) ?: false,
+            processMutated = data?.get("processMutated")?.runCatching { asBoolean }?.getOrDefault(false) ?: false,
+            serverVersion = response.version,
+        )
+    }
+
+    /** List all registered breakpoint probes in the running app process. */
+    fun probeList(pinnedPid: Int? = null): ProbeListResult? {
+        val response = sendRequest(
+            request = ViewHierarchyRequest(action = "probe_list"),
+            stopAfterDispatch = pinnedPid != null,
+            pinnedPid = pinnedPid,
+        ) ?: return null
+        val data = response.data
+        if (!response.isOk()) {
+            return ProbeListResult(
+                ok = false,
+                errorMessage = response.message ?: "probe_list failed",
+                serverVersion = response.version,
+            )
+        }
+        val probesElement = data?.get("probes")
+        val probesJson = if (probesElement == null || probesElement.isJsonNull) "[]" else preserveNullsGson.toJson(probesElement)
+        return ProbeListResult(
+            ok = true,
+            jvmtiReady = data?.get("jvmtiReady")?.runCatching { asBoolean }?.getOrDefault(false) ?: false,
+            pid = data?.optIntOrNull("pid") ?: 0,
+            probesJson = probesJson,
+            processMutated = data?.get("processMutated")?.runCatching { asBoolean }?.getOrDefault(false) ?: false,
+            serverVersion = response.version,
+        )
+    }
+
+    /** Clear one probe by probeId or clear all registered probes when probeId is null/"all". */
+    fun probeClear(probeId: String?, pinnedPid: Int? = null): ProbeClearResult? {
+        val params = if (probeId.isNullOrBlank()) emptyMap<String, Any?>() else mapOf("probeId" to probeId)
+        val response = sendRequest(
+            request = ViewHierarchyRequest(action = "probe_clear", params = params),
+            stopAfterDispatch = true,
+            pinnedPid = pinnedPid,
+        ) ?: return null
+        val data = response.data
+        if (!response.isOk()) {
+            return ProbeClearResult(
+                ok = false,
+                errorMessage = response.message ?: "probe_clear failed",
+                serverVersion = response.version,
+            )
+        }
+        return ProbeClearResult(
+            ok = true,
+            probeId = data?.optStringOrNull("probeId") ?: (probeId ?: "all"),
+            pid = data?.optIntOrNull("pid") ?: 0,
+            cleared = data?.optIntOrNull("cleared") ?: 0,
+            remainingProbes = data?.optIntOrNull("remainingProbes") ?: 0,
             serverVersion = response.version,
         )
     }
@@ -400,7 +555,10 @@ open class ViewHierarchyClient(
     }
 
     private fun parseWarnings(data: JsonObject?): List<String> =
-        data?.optJsonArray("warnings")?.mapNotNull { it.runCatching { asString }.getOrNull() }.orEmpty()
+        parseStringList(data?.optJsonArray("warnings"))
+
+    private fun parseStringList(array: JsonArray?): List<String> =
+        array?.mapNotNull { it.runCatching { asString }.getOrNull() }.orEmpty()
 
     private fun parseMatchedElement(element: JsonObject?): MatchedElementData? {
         if (element == null) {
@@ -456,24 +614,35 @@ open class ViewHierarchyClient(
     private fun sendRequest(
         request: ViewHierarchyRequest,
         stopAfterDispatch: Boolean = false,
+        pinnedPid: Int? = null,
+        requestTimeoutMs: Int? = null,
     ): ViewHierarchyResponse? {
-        val socketNames = resolveSocketCandidates()
+        val socketNames = if (pinnedPid != null) {
+            listOf("jugg_vh_$pinnedPid")
+        } else {
+            resolveSocketCandidates()
+        }
         if (socketNames.isEmpty()) {
             return null
         }
 
         val runtimeRequest = request.copy(params = runtimeSelectorParams(request.params))
-        for (socketName in socketNames) {
-            val attempt = sendRequestAttemptToSocket(socketName, runtimeRequest)
-            if (attempt.response != null) {
-                checkServerVersion(attempt.response.version)
-                return attempt.response
+        activeRequestTimeoutMs.set(requestTimeoutMs)
+        try {
+            for (socketName in socketNames) {
+                val attempt = sendRequestAttemptToSocket(socketName, runtimeRequest)
+                if (attempt.response != null) {
+                    checkServerVersion(attempt.response.version)
+                    return attempt.response
+                }
+                if (stopAfterDispatch && attempt.requestDispatched) {
+                    return null
+                }
             }
-            if (stopAfterDispatch && attempt.requestDispatched) {
-                return null
-            }
+            return null
+        } finally {
+            activeRequestTimeoutMs.remove()
         }
-        return null
     }
 
     /** Expand only selector IDs, leaving text and getter expression values unchanged. */
@@ -566,10 +735,7 @@ open class ViewHierarchyClient(
                 val tokens = line.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
                 val pid = tokens.firstOrNull { token -> token.length >= 2 && token.all { it.isDigit() } } ?: return@forEach
                 val processName = tokens.lastOrNull() ?: return@forEach
-                if (!processName.contains(packageName)) {
-                    return@forEach
-                }
-                if (processName.contains("grep")) {
+                if (processName != packageName && !processName.startsWith("$packageName:")) {
                     return@forEach
                 }
                 if (pid !in result) {
@@ -599,15 +765,29 @@ open class ViewHierarchyClient(
 
     protected open fun sendRequestToSocket(socketName: String, request: ViewHierarchyRequest): ViewHierarchyResponse? {
         lastRequestDispatched = false
+        val budgetMs = activeRequestTimeoutMs.get()
+        val deadlineNanos = budgetMs?.let { System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it.toLong()) }
+        fun remainingMsOr(defaultMs: Int): Int {
+            if (deadlineNanos == null) return defaultMs
+            val rem = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()).toInt()
+            return rem.coerceAtMost(defaultMs)
+        }
+
+        val forwardTimeoutMs = remainingMsOr(1_000)
+        if (forwardTimeoutMs <= 0) return null
         val localPort = reserveLocalPort() ?: return null
-        if (!createForward(localPort, socketName)) {
+        if (!createForward(localPort, socketName, forwardTimeoutMs.toLong())) {
             return null
         }
 
         return try {
+            val connectTimeoutMs = remainingMsOr(CONNECT_TIMEOUT_MS)
+            if (connectTimeoutMs <= 0) return null
             Socket().use { socket ->
-                socket.connect(InetSocketAddress("127.0.0.1", localPort), CONNECT_TIMEOUT_MS)
-                socket.soTimeout = REQUEST_TIMEOUT_MS
+                socket.connect(InetSocketAddress("127.0.0.1", localPort), connectTimeoutMs)
+                val readTimeoutMs = remainingMsOr(REQUEST_TIMEOUT_MS)
+                if (readTimeoutMs <= 0) return null
+                socket.soTimeout = readTimeoutMs
 
                 val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
@@ -623,7 +803,19 @@ open class ViewHierarchyClient(
         } catch (_: Exception) {
             null
         } finally {
-            removeForward(localPort)
+            if (deadlineNanos == null) {
+                removeForward(localPort, 3_000L)
+            } else {
+                val remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (remMs > 0L) {
+                    removeForward(localPort, minOf(3_000L, remMs))
+                } else {
+                    // Clean up adb forward asynchronously so an already-expired deadline is never overrun.
+                    val cleanupThread = Thread({ removeForward(localPort, 1_000L) }, "jugg-adb-forward-cleanup")
+                    cleanupThread.isDaemon = true
+                    cleanupThread.start()
+                }
+            }
         }
     }
 
@@ -677,7 +869,7 @@ open class ViewHierarchyClient(
         }
     }
 
-    private fun createForward(localPort: Int, socketName: String): Boolean {
+    private fun createForward(localPort: Int, socketName: String, timeoutMs: Long = 1_000L): Boolean {
         val command = listOf(
             adb.adbExecutablePath ?: AdbCmdHelper.findAdbExecutablePath(),
             "-s",
@@ -686,11 +878,11 @@ open class ViewHierarchyClient(
             "tcp:$localPort",
             "localabstract:$socketName",
         )
-        val result = runHostCommand(command, timeoutSec = 1)
+        val result = runHostCommand(command, timeoutMs = timeoutMs)
         return result.exitCode == 0
     }
 
-    private fun removeForward(localPort: Int) {
+    private fun removeForward(localPort: Int, timeoutMs: Long = 3_000L) {
         val command = listOf(
             adb.adbExecutablePath ?: AdbCmdHelper.findAdbExecutablePath(),
             "-s",
@@ -699,16 +891,16 @@ open class ViewHierarchyClient(
             "--remove",
             "tcp:$localPort",
         )
-        runHostCommand(command, timeoutSec = 3)
+        runHostCommand(command, timeoutMs = timeoutMs)
     }
 
-    private fun runHostCommand(command: List<String>, timeoutSec: Long): HostCommandResult {
+    private fun runHostCommand(command: List<String>, timeoutMs: Long): HostCommandResult {
         return try {
             val process = ProcessBuilder(command)
                 .redirectErrorStream(false)
                 .start()
 
-            val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
+            val finished = process.waitFor(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
             if (!finished) {
                 process.destroyForcibly()
                 return HostCommandResult(exitCode = 124, stdout = "", stderr = "timeout")
@@ -782,7 +974,7 @@ open class ViewHierarchyClient(
 
     companion object {
         private val logger = JuggLogger.getGlobalLogger("ViewHierarchyClient")
-        private const val VIEW_HIERARCHY_PROTOCOL_VERSION = "1.2"
+        private const val VIEW_HIERARCHY_PROTOCOL_VERSION = "1.3"
         private val PACKAGE_NAME_PATTERN = Regex("^[A-Za-z0-9_.]+$")
         private val WHITESPACE_REGEX = Regex("\\s+")
         private const val CONNECT_TIMEOUT_MS = 500

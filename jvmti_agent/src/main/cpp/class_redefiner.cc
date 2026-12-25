@@ -255,62 +255,6 @@ jobjectArray CreateDexByteArrays(JNIEnv* jni,
   return static_cast<jobjectArray>(jni->PopLocalFrame(dex_bytes));
 }
 
-/** Returns the Application ClassLoader through the same native path as Apply Changes. */
-jobject GetApplicationClassLoader(JNIEnv* jni, std::string* error) {
-  jclass activity_thread = jni->FindClass("android/app/ActivityThread");
-  if (ConsumeJniException(jni, "finding ActivityThread failed", error) ||
-      activity_thread == nullptr) {
-    return nullptr;
-  }
-  jmethodID current_application = jni->GetStaticMethodID(
-      activity_thread, "currentApplication", "()Landroid/app/Application;");
-  if (ConsumeJniException(
-          jni, "finding ActivityThread.currentApplication failed", error) ||
-      current_application == nullptr) {
-    return nullptr;
-  }
-  jobject application = jni->CallStaticObjectMethod(
-      activity_thread, current_application);
-  if (ConsumeJniException(jni, "getting current application failed", error)) {
-    return nullptr;
-  }
-  if (application == nullptr) {
-    *error = "current application unavailable";
-    return nullptr;
-  }
-  jclass application_class = jni->GetObjectClass(application);
-  jfieldID loaded_apk_field = application_class == nullptr ? nullptr :
-      jni->GetFieldID(
-          application_class, "mLoadedApk", "Landroid/app/LoadedApk;");
-  if (ConsumeJniException(jni, "finding Application.mLoadedApk failed", error) ||
-      loaded_apk_field == nullptr) {
-    return nullptr;
-  }
-  jobject loaded_apk = jni->GetObjectField(application, loaded_apk_field);
-  if (loaded_apk == nullptr) {
-    *error = "Application.mLoadedApk unavailable";
-    return nullptr;
-  }
-  jclass loaded_apk_class = loaded_apk == nullptr ? nullptr :
-      jni->GetObjectClass(loaded_apk);
-  jmethodID get_class_loader = loaded_apk_class == nullptr ? nullptr :
-      jni->GetMethodID(
-          loaded_apk_class, "getClassLoader", "()Ljava/lang/ClassLoader;");
-  if (ConsumeJniException(jni, "finding LoadedApk.getClassLoader failed", error) ||
-      get_class_loader == nullptr) {
-    return nullptr;
-  }
-  jobject class_loader = jni->CallObjectMethod(loaded_apk, get_class_loader);
-  if (ConsumeJniException(jni, "getting application class loader failed", error)) {
-    return nullptr;
-  }
-  if (class_loader == nullptr) {
-    *error = "application class loader unavailable";
-    return nullptr;
-  }
-  return class_loader;
-}
-
 /** Appends new in-memory DEX elements to the Application ClassLoader. */
 bool AppendNewDexElements(JNIEnv* jni, jobject class_loader,
                           jobjectArray dex_bytes, std::string* error) {
@@ -450,6 +394,61 @@ void ReleaseLoadedClasses(jvmtiEnv* jvmti, JNIEnv* jni, jint count,
 }
 
 }  // namespace
+
+jobject GetApplicationClassLoader(JNIEnv* jni, std::string* error) {
+  jclass activity_thread = jni->FindClass("android/app/ActivityThread");
+  if (ConsumeJniException(jni, "finding ActivityThread failed", error) ||
+      activity_thread == nullptr) {
+    return nullptr;
+  }
+  jmethodID current_application = jni->GetStaticMethodID(
+      activity_thread, "currentApplication", "()Landroid/app/Application;");
+  if (ConsumeJniException(
+          jni, "finding ActivityThread.currentApplication failed", error) ||
+      current_application == nullptr) {
+    return nullptr;
+  }
+  jobject application = jni->CallStaticObjectMethod(
+      activity_thread, current_application);
+  if (ConsumeJniException(jni, "getting current application failed", error)) {
+    return nullptr;
+  }
+  if (application == nullptr) {
+    *error = "current application unavailable";
+    return nullptr;
+  }
+  jclass application_class = jni->GetObjectClass(application);
+  jfieldID loaded_apk_field = application_class == nullptr ? nullptr :
+      jni->GetFieldID(
+          application_class, "mLoadedApk", "Landroid/app/LoadedApk;");
+  if (ConsumeJniException(jni, "finding Application.mLoadedApk failed", error) ||
+      loaded_apk_field == nullptr) {
+    return nullptr;
+  }
+  jobject loaded_apk = jni->GetObjectField(application, loaded_apk_field);
+  if (loaded_apk == nullptr) {
+    *error = "Application.mLoadedApk unavailable";
+    return nullptr;
+  }
+  jclass loaded_apk_class = loaded_apk == nullptr ? nullptr :
+      jni->GetObjectClass(loaded_apk);
+  jmethodID get_class_loader = loaded_apk_class == nullptr ? nullptr :
+      jni->GetMethodID(
+          loaded_apk_class, "getClassLoader", "()Ljava/lang/ClassLoader;");
+  if (ConsumeJniException(jni, "finding LoadedApk.getClassLoader failed", error) ||
+      get_class_loader == nullptr) {
+    return nullptr;
+  }
+  jobject class_loader = jni->CallObjectMethod(loaded_apk, get_class_loader);
+  if (ConsumeJniException(jni, "getting application class loader failed", error)) {
+    return nullptr;
+  }
+  if (class_loader == nullptr) {
+    *error = "application class loader unavailable";
+    return nullptr;
+  }
+  return class_loader;
+}
 
 jint HandleHotReloadRequest(jvmtiEnv* jvmti, JNIEnv* jni,
                             const std::string& request_dir) {

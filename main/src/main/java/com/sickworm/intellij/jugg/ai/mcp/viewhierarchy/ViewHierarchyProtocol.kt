@@ -161,3 +161,86 @@ data class ExecDexResult(
     val stackTrace: String? = null,
     val serverVersion: String? = null,
 )
+
+/**
+ * ProbeStatusResult models the response from a probe_status request.
+ */
+data class ProbeStatusResult(
+    val ok: Boolean,
+    val jvmtiReady: Boolean = false,
+    val abi: String = "unknown",
+    val pid: Int = 0,
+    val packageName: String? = null,
+    val activeProbes: Int = 0,
+    val pendingProbes: Int = 0,
+    val totalProbes: Int = 0,
+    val processMutated: Boolean = false,
+    val errorMessage: String? = null,
+    val serverVersion: String? = null,
+)
+
+/**
+ * ProbeInstallResult models the response from a probe_install request.
+ */
+data class ProbeInstallResult(
+    val ok: Boolean,
+    val probeId: String? = null,
+    val status: String? = null,
+    val at: String? = null,
+    val mode: String? = null,
+    val resolvedLocations: List<String> = emptyList(),
+    val hitCount: Int = 0,
+    val maxHits: Int = 0,
+    val createdAtMs: Long = 0L,
+    val processMutated: Boolean = false,
+    val errorMessage: String? = null,
+    val serverVersion: String? = null,
+)
+
+/**
+ * ProbePollResult models the response from a probe_poll request.
+ */
+data class ProbePollResult(
+    val ok: Boolean,
+    val probeId: String? = null,
+    val status: String? = null,
+    val at: String? = null,
+    val mode: String? = null,
+    val resolvedLocations: List<String> = emptyList(),
+    val hitCount: Int = 0,
+    val maxHits: Int = 0,
+    val createdAtMs: Long = 0L,
+    val lastHitAtMs: Long = 0L,
+    val hitsJson: String? = null,
+    val error: String? = null,
+    val memoryBudgetExceeded: Boolean = false,
+    val processMutated: Boolean = false,
+    val errorMessage: String? = null,
+    val serverVersion: String? = null,
+)
+
+/**
+ * ProbeListResult models the response from a probe_list request.
+ */
+data class ProbeListResult(
+    val ok: Boolean,
+    val jvmtiReady: Boolean = false,
+    val pid: Int = 0,
+    val probesJson: String? = null,
+    val processMutated: Boolean = false,
+    val errorMessage: String? = null,
+    val serverVersion: String? = null,
+)
+
+/**
+ * ProbeClearResult models the response from a probe_clear request.
+ */
+data class ProbeClearResult(
+    val ok: Boolean,
+    val probeId: String? = null,
+    val pid: Int = 0,
+    val cleared: Int = 0,
+    val remainingProbes: Int = 0,
+    val errorMessage: String? = null,
+    val serverVersion: String? = null,
+)

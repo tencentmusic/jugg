@@ -40,7 +40,7 @@ In `McpToolActionRegistry.defaultActions()` order; query `tools/list` for full s
 | `cache` | Both | Cross-worktree `copy` + bounded snapshots (`save/restore/list/drop`); exclusive args, project lock, quotas, redaction. |
 | `version` | Both | Global; `pluginVersion` (max across projects; `projects` map only on mismatch), `runtimeType`, `runtimeVersion`, capabilities. |
 | `wait-logs` | Both | Java-regex `marker`, exact `tags`, `timeoutMs` `1000..300000` (default `30000`); deploy/restart baseline; ≤ 100 lines + `allLogsPath`. |
-| `exec` | Both | Isolated Kotlin/Java probe compiled over merged non-test classpath (no `--module`, `androidTest` excluded, cross-module `-Xfriend-paths`) and run once via ephemeral `InMemoryDexClassLoader` in `ViewHierarchyServer` (`exec_dex`, protocol `1.2`, `FLAG_DEBUGGABLE` + `SO_PEERCRED` UID gate); slim `ProbeContext`; `allowWrite` defaults `false` (`processMutated`); no auto-retry; inline ≤ 16 KiB else `mcp_fetch/exec/`. |
+| `exec` | Both | Immediate (`code`) + JVMTI `SetBreakpoint` probes (`at` [+ `vars`/`code`], `poll`, `list`, `clear`; exclusive; ARM only; `maxHits` 20, `1..200`). Compiles over non-test classpath (`-Xfriend-paths`), runs via `ViewHierarchyServer` (`exec_dex`/`probe_*`, v`1.3`, `FLAG_DEBUGGABLE` + UID gate, lazy `jugg_probe_init`); `Class#method` matches all non-synthetic/non-bridge overloads; `CLASS_PREPARE` activates pending; idempotent `poll`; no mutating retry; inline ≤ 16 KiB else `mcp_fetch/exec/`. |
 
 Unregistered classes (`layout-verify`, `figma-layout-verify`, `screenshot`, `record-*`, emulator, start-app/activity) are absent from `defaultActions()` and non-public. `stop` and `install-skills` are local CLI commands.
 

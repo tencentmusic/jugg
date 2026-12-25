@@ -423,23 +423,33 @@ COMMAND_HELP: dict[str, CommandHelp] = {
     ),
     "exec": CommandHelp(
         "exec",
-        "Compile and execute an isolated Kotlin/Java probe inside the running Jugg-deployed app.",
-        "jugg exec (--code <snippet> | --file <path> | -) [--lang kotlin|java] [--import <fqcn>] "
-        "[--thread main|background] [--allow-write [true|false]] [--depth <1..5>] [--timeout-ms <100..10000>]",
+        "Execute an isolated Kotlin/Java probe immediately or install/poll/list/clear JVMTI breakpoint probes.",
+        "jugg exec (--code <snippet> | --file <path> | -) [options] | "
+        "jugg exec --at <target> [--vars <a,b> | --code <snippet>] [--max-hits <1..200>] [--depth <1..5>] | "
+        "jugg exec --poll <probeId> | --list | --clear [probeId]",
         (
             OptionHelp(("--code",), "Kotlin or Java snippet body with pre-bound `ctx: ProbeContext`.", "<snippet>", "code"),
             OptionHelp(("--file",), "Read snippet body from a file (or `-` for stdin).", "<path>", "code"),
             OptionHelp(("--lang",), "Snippet language: kotlin (default) or java.", "kotlin|java", "lang"),
             OptionHelp(("--import", "--imports"), "Extra import declaration(s), repeatable or comma-separated.", "<fqcn>", "imports"),
-            OptionHelp(("--thread",), "Execution thread inside app process: main (default) or background.", "main|background", "thread"),
-            OptionHelp(("--allow-write", "--allowWrite"), "Opt in to state mutation (enables ctx.setField and marks processMutated=true).", "true|false", "allowWrite"),
+            OptionHelp(("--thread",), "Execution thread for immediate mode only: main (default) or background.", "main|background", "thread"),
+            OptionHelp(("--allow-write", "--allowWrite"), "Opt in to state mutation (enables ctx.setField and marks processMutated=true; requires --code).", "true|false", "allowWrite"),
             OptionHelp(("--depth",), "Max serialization depth (1..5, default 2).", "<1..5>", "depth"),
-            OptionHelp(("--timeout-ms", "--timeoutMs"), "App-side execution timeout in ms (100..10000, default 5000).", "<ms>", "timeoutMs"),
+            OptionHelp(("--timeout-ms", "--timeoutMs"), "App-side timeout in ms for immediate mode only (100..10000, default 5000).", "<ms>", "timeoutMs"),
+            OptionHelp(("--at",), "Install JVMTI breakpoint probe at Class#method[(desc)] or File.kt:line (ARM only).", "<target>", "at"),
+            OptionHelp(("--vars",), "Comma-separated/repeatable variable names to capture in breakpoint snapshot mode (without --code).", "<a,b>", "vars"),
+            OptionHelp(("--max-hits", "--maxHits"), "Max hits before auto-disabling breakpoint probe (1..200, default 20).", "<1..200>", "maxHits"),
+            OptionHelp(("--poll",), "Idempotently poll captured hits for a registered probeId (keeps hits until --clear).", "<probeId>", "poll"),
+            OptionHelp(("--list",), "List all registered breakpoint probes.", "", "list"),
+            OptionHelp(("--clear",), "Clear one probeId or all probes (default: all).", "[probeId]", "clear"),
         ),
         (
             "jugg exec --code 'ctx.topActivity?.javaClass?.name'",
-            "jugg exec --code 'ctx.viewModels().keys.toList()'",
-            "jugg exec --allow-write --code 'val vm = ctx.viewModels()[\"PayViewModel\"]; ctx.setField(vm, \"debugFlag\", true); \"ok\"'",
+            "jugg exec --at 'com.example.PayViewModel#submit' --vars 'amount,currency'",
+            "jugg exec --at 'MainActivity.kt:42' --code 'mapOf(\"self\" to ctx.self, \"id\" to ctx.local(\"id\"))'",
+            "jugg exec --poll p_12345_a1b2c3_1",
+            "jugg exec --list",
+            "jugg exec --clear all",
         ),
     ),
 }

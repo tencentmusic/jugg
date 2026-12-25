@@ -13,6 +13,7 @@ import android.text.TextUtils;
 import android.view.View;
 
 import com.sickworm.intellij.jugg.hotfix.LogUtils;
+import com.sickworm.intellij.jugg.viewhierarchy.probe.BreakpointProbeManager;
 import com.sickworm.intellij.jugg.viewhierarchy.probe.ProbeDexExecutor;
 import com.sickworm.intellij.jugg.viewhierarchy.probe.ProbeValueSerializer;
 
@@ -39,7 +40,7 @@ public class ViewHierarchyServer {
 
     private static final String TAG = "Jugg#ViewHierarchyServer";
     private static final String SOCKET_PREFIX = "jugg_vh_";
-    private static final String PROTOCOL_VERSION = "1.2";
+    private static final String PROTOCOL_VERSION = "1.3";
     private static final long MAIN_THREAD_TIMEOUT_MS = 10000L;
     private static final long DEFAULT_EXEC_TIMEOUT_MS = 5000L;
     private static final long MIN_EXEC_TIMEOUT_MS = 100L;
@@ -52,12 +53,14 @@ public class ViewHierarchyServer {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final DragonflyHierarchySource hierarchySource = new DragonflyHierarchySource();
     private final ViewTapper viewTapper = new ViewTapper();
+    private final BreakpointProbeManager probeManager;
 
     private volatile boolean running;
     private volatile boolean processMutated;
 
     private ViewHierarchyServer(Context appContext) {
         this.appContext = appContext;
+        this.probeManager = new BreakpointProbeManager(appContext, hierarchySource);
     }
 
     /**
@@ -86,6 +89,7 @@ public class ViewHierarchyServer {
             return;
         }
         running = true;
+        probeManager.attachBridge();
         Thread serverThread = new Thread(this::runServerLoop, "jugg-view-hierarchy-server");
         serverThread.setDaemon(true);
         serverThread.start();
@@ -182,6 +186,12 @@ public class ViewHierarchyServer {
                     return runOnMainThread(() -> doEvalView(finalParamsEval));
                 case "exec_dex":
                     return handleExecDex(params, peerUid);
+                case "probe_status":
+                case "probe_install":
+                case "probe_poll":
+                case "probe_list":
+                case "probe_clear":
+                    return handleProbeAction(action, params, peerUid);
                 default:
                     return error("Unsupported action: " + action, null);
             }
@@ -305,6 +315,7 @@ public class ViewHierarchyServer {
     ) {
         if (allowWrite) {
             processMutated = true;
+            probeManager.markProcessMutated();
         }
         ProbeDexExecutor.ExecutionResult execResult = ProbeDexExecutor.executeDex(
             appContext,
@@ -316,13 +327,18 @@ public class ViewHierarchyServer {
         );
         if (allowWrite || execResult.mutated) {
             processMutated = true;
+            probeManager.markProcessMutated();
+        }
+        boolean mergedMutated = processMutated || probeManager.isProcessMutated();
+        if (mergedMutated) {
+            processMutated = true;
         }
         try {
             JSONObject data = new JSONObject();
             data.put("thread", threadMode);
             data.put("allowWrite", allowWrite);
             data.put("execMs", execResult.execMs);
-            data.put("processMutated", processMutated);
+            data.put("processMutated", mergedMutated);
             if (!execResult.ok) {
                 data.put("errorType", execResult.errorType);
                 data.put("stackTrace", execResult.stackTrace);
@@ -354,6 +370,7 @@ public class ViewHierarchyServer {
             boolean mayStillBeRunning = !cancelledBeforeStart;
             if (mayStillBeRunning && allowWrite) {
                 processMutated = true;
+                probeManager.markProcessMutated();
             }
             String detail = mayStillBeRunning
                 ? " (execution already started and may still be running)."
@@ -368,6 +385,7 @@ public class ViewHierarchyServer {
             boolean mayStillBeRunning = !cancelledBeforeStart;
             if (mayStillBeRunning && allowWrite) {
                 processMutated = true;
+                probeManager.markProcessMutated();
             }
             return error(
                 "exec_dex interrupted on main thread.",
@@ -403,6 +421,7 @@ public class ViewHierarchyServer {
             boolean mayStillBeRunning = !cancelledBeforeStart;
             if (mayStillBeRunning && allowWrite) {
                 processMutated = true;
+                probeManager.markProcessMutated();
             }
             String detail = mayStillBeRunning
                 ? " (execution already started and may still be running)."
@@ -417,6 +436,7 @@ public class ViewHierarchyServer {
             boolean mayStillBeRunning = !cancelledBeforeStart;
             if (mayStillBeRunning && allowWrite) {
                 processMutated = true;
+                probeManager.markProcessMutated();
             }
             return error(
                 "exec_dex interrupted on background thread.",
@@ -439,11 +459,15 @@ public class ViewHierarchyServer {
         boolean timedOut,
         boolean mayStillBeRunning
     ) {
+        boolean mergedMutated = processMutated || probeManager.isProcessMutated();
+        if (mergedMutated) {
+            processMutated = true;
+        }
         try {
             JSONObject data = new JSONObject();
             data.put("thread", threadMode);
             data.put("allowWrite", allowWrite);
-            data.put("processMutated", processMutated);
+            data.put("processMutated", mergedMutated);
             if (timedOut) {
                 data.put("timedOut", true);
             }
@@ -454,6 +478,42 @@ public class ViewHierarchyServer {
         } catch (Throwable ignore) {
             return null;
         }
+    }
+
+    private JSONObject handleProbeAction(String action, JSONObject params, int peerUid) {
+        if (!isDebuggableBuild()) {
+            return error(action + " is only allowed in debuggable builds.", null);
+        }
+        if (!isAllowedPeerUid(peerUid)) {
+            return error(action + " rejected unauthorized peer uid: " + peerUid, null);
+        }
+        if (processMutated) {
+            probeManager.markProcessMutated();
+        }
+        BreakpointProbeManager.ActionOutcome outcome;
+        switch (action) {
+            case "probe_status":
+                outcome = probeManager.getStatus();
+                break;
+            case "probe_install":
+                outcome = probeManager.installProbe(params);
+                break;
+            case "probe_poll":
+                outcome = probeManager.pollProbe(optString(params, "probeId"));
+                break;
+            case "probe_list":
+                outcome = probeManager.listProbes();
+                break;
+            case "probe_clear":
+                outcome = probeManager.clearProbe(optString(params, "probeId"));
+                break;
+            default:
+                return error("Unsupported action: " + action, null);
+        }
+        if (probeManager.isProcessMutated()) {
+            processMutated = true;
+        }
+        return outcome.ok ? ok(outcome.data) : error(outcome.errorMessage, outcome.data);
     }
 
     private boolean isDebuggableBuild() {

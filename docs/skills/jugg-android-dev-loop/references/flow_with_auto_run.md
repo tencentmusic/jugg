@@ -48,7 +48,7 @@ Each step: **entry gate → action → exit checkpoint**. No advance until check
   | Method | Tool | When to Use |
   |--------|------|-------------|
   | UI verification | `view-locate`, `view-inspect`, `layout-dump` | UI changes visible on screen |
-  | Live heap / state probe | `exec` | On-demand Activity/Fragment/ViewModel/singleton state inspection or opt-in state injection without restarting |
+  | Live heap / breakpoint probe | `exec` | On-demand heap inspection (`--code`), non-blocking JVMTI method/line probes (`--at`/`--poll`/`--clear`), or opt-in state injection without restarting |
   | Log verification | `wait-logs` (fallback: `adb logcat`) | Logic changes, data validation, auto-run output |
 
   **UI Verification Sub-flow**:

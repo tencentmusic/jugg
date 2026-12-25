@@ -72,6 +72,26 @@ class ViewHierarchyClientTest {
     }
 
     @Test
+    fun testResolveSocketCandidatesFallbackToPsIgnoresPrefixCollisionPackages() {
+        val adb = FakeDeviceAdb(
+            shellOutputs = mapOf(
+                "pidof com.example.app 2>/dev/null" to "",
+                "ps | grep \"com.example.app\"" to """
+                    u0_a123      123   100  0  0 ?  00:00:00 com.example.app.debug
+                    u0_a123      345   100  0  0 ?  00:00:00 com.example.app
+                    u0_a123      456   100  0  0 ?  00:00:00 com.example.app:remote
+                    u0_a123      789   100  0  0 ?  00:00:00 com.example.app2
+                """.trimIndent(),
+            ),
+        )
+        val client = StubViewHierarchyClient(adb, "com.example.app")
+
+        val sockets = client.socketCandidates()
+
+        Assert.assertEquals(listOf("jugg_vh_345", "jugg_vh_456", "jugg_vh"), sockets)
+    }
+
+    @Test
     fun testResolveSocketCandidatesFallbackToPsWhenPidofEmpty() {
         val adb = FakeDeviceAdb(
             shellOutputs = mapOf(
@@ -159,7 +179,7 @@ class ViewHierarchyClientTest {
             packageName = "com.example.app",
             socketCandidates = listOf("jugg_vh"),
             responsesBySocket = mapOf(
-                "jugg_vh" to okResponse(version = "1.2"),
+                "jugg_vh" to okResponse(version = "1.3"),
             ),
         )
 
@@ -233,6 +253,103 @@ class ViewHierarchyClientTest {
         val result = client.execDex(byteArrayOf('d'.code.toByte(), 'e'.code.toByte(), 'x'.code.toByte(), '\n'.code.toByte()), "Test")
         Assert.assertNull(result)
         Assert.assertEquals(listOf("jugg_vh_222"), client.attemptedSockets)
+    }
+
+    @Test
+    fun testProbeActionsRoundTripAndStopAfterDispatchOnMutations() {
+        val statusClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh"),
+            responsesBySocket = mapOf(
+                "jugg_vh" to ViewHierarchyResponse(
+                    "ok",
+                    null,
+                    jsonObject("""{"jvmtiReady":true,"abi":"arm64-v8a","pid":4321,"packageName":"com.example.app","activeProbes":1,"pendingProbes":0,"totalProbes":1,"processMutated":false}"""),
+                    "1.3",
+                ),
+            ),
+        )
+        val status = statusClient.probeStatus()
+        Assert.assertNotNull(status)
+        Assert.assertTrue(status!!.ok)
+        Assert.assertTrue(status.jvmtiReady)
+        Assert.assertEquals("arm64-v8a", status.abi)
+        Assert.assertEquals(4321, status.pid)
+        Assert.assertEquals("com.example.app", status.packageName)
+        Assert.assertEquals("probe_status", statusClient.requests.single().action)
+
+        val installClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh_222", "jugg_vh_111"),
+            responsesBySocket = mapOf(
+                "jugg_vh_222" to null,
+                "jugg_vh_111" to ViewHierarchyResponse("ok", null, jsonObject("""{"probeId":"p_1"}"""), "1.3"),
+            ),
+            dispatchedSockets = setOf("jugg_vh_222"),
+        )
+        Assert.assertNull(installClient.probeInstall(mapOf("at" to "com.example.Foo#bar")))
+        Assert.assertEquals(listOf("jugg_vh_222"), installClient.attemptedSockets)
+
+        val pollClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh"),
+            responsesBySocket = mapOf(
+                "jugg_vh" to ViewHierarchyResponse(
+                    "ok",
+                    null,
+                    jsonObject("""{"probeId":"p_1","status":"active","at":"com.example.Foo#bar","mode":"snapshot","resolvedLocations":["com.example.Foo#bar()V"],"hitCount":1,"maxHits":20,"createdAtMs":100,"lastHitAtMs":200,"hits":[{"hitIndex":1}],"processMutated":false}"""),
+                    "1.3",
+                ),
+            ),
+        )
+        val poll = pollClient.probePoll("p_1")
+        Assert.assertNotNull(poll)
+        Assert.assertTrue(poll!!.ok)
+        Assert.assertEquals(1, poll.hitCount)
+        Assert.assertEquals(listOf("com.example.Foo#bar()V"), poll.resolvedLocations)
+        Assert.assertEquals("""[{"hitIndex":1}]""", poll.hitsJson)
+
+        val listClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh"),
+            responsesBySocket = mapOf(
+                "jugg_vh" to ViewHierarchyResponse(
+                    "ok",
+                    null,
+                    jsonObject("""{"jvmtiReady":true,"pid":4321,"probes":[{"probeId":"p_1"}],"processMutated":true}"""),
+                    "1.3",
+                ),
+            ),
+        )
+        val list = listClient.probeList()
+        Assert.assertNotNull(list)
+        Assert.assertTrue(list!!.ok)
+        Assert.assertEquals(4321, list.pid)
+        Assert.assertTrue(list.processMutated)
+        Assert.assertEquals("""[{"probeId":"p_1"}]""", list.probesJson)
+
+        val clearOkClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh"),
+            responsesBySocket = mapOf(
+                "jugg_vh" to ViewHierarchyResponse(
+                    "ok",
+                    null,
+                    jsonObject("""{"probeId":"all","pid":4321,"cleared":2,"remainingProbes":0}"""),
+                    "1.3",
+                ),
+            ),
+        )
+        val clearOk = clearOkClient.probeClear("all")
+        Assert.assertNotNull(clearOk)
+        Assert.assertTrue(clearOk!!.ok)
+        Assert.assertEquals(4321, clearOk.pid)
+        Assert.assertEquals(2, clearOk.cleared)
 
         val timeoutExecClient = StubViewHierarchyClient(
             adb = FakeDeviceAdb(emptyMap()),
@@ -243,7 +360,7 @@ class ViewHierarchyClientTest {
                     "error",
                     "exec_dex timed out on background thread after 100ms (execution already started and may still be running).",
                     jsonObject("""{"thread":"background","allowWrite":true,"processMutated":true,"timedOut":true,"mayStillBeRunning":true}"""),
-                    "1.2",
+                    "1.3",
                 ),
             ),
         )
@@ -259,6 +376,52 @@ class ViewHierarchyClientTest {
         Assert.assertTrue(timedOutExec.processMutated)
         Assert.assertTrue(timedOutExec.timedOut)
         Assert.assertTrue(timedOutExec.mayStillBeRunning)
+
+        val clearClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh_222", "jugg_vh_111"),
+            responsesBySocket = mapOf(
+                "jugg_vh_222" to null,
+                "jugg_vh_111" to ViewHierarchyResponse("ok", null, jsonObject("""{"cleared":1}"""), "1.3"),
+            ),
+            dispatchedSockets = setOf("jugg_vh_222"),
+        )
+        Assert.assertNull(clearClient.probeClear("p_1"))
+        Assert.assertEquals(listOf("jugg_vh_222"), clearClient.attemptedSockets)
+
+        // Pinned PID targets ONLY jugg_vh_<pid> and preserves explicit null fields in hitsJson.
+        val pinnedClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh_999", "jugg_vh_4321"),
+            responsesBySocket = mapOf(
+                "jugg_vh_4321" to ViewHierarchyResponse(
+                    "ok",
+                    null,
+                    jsonObject("""{"probeId":"p_4321_abc123_1","status":"active","at":"Foo#bar","mode":"snapshot","resolvedLocations":[],"hitCount":1,"maxHits":20,"createdAtMs":1,"lastHitAtMs":2,"hits":[{"self":null,"locals":{"x":null,"id":9007199254740993}}],"processMutated":false}"""),
+                    "1.3",
+                ),
+            ),
+        )
+        val pinnedPoll = pinnedClient.probePoll("p_4321_abc123_1", pinnedPid = 4321)
+        Assert.assertNotNull(pinnedPoll)
+        Assert.assertEquals(listOf("jugg_vh_4321"), pinnedClient.attemptedSockets)
+        Assert.assertTrue(pinnedPoll!!.hitsJson!!.contains("\"self\":null"))
+        Assert.assertTrue(pinnedPoll.hitsJson!!.contains("\"x\":null"))
+        Assert.assertTrue(pinnedPoll.hitsJson!!.contains("9007199254740993"))
+
+        // When pinned socket is unreachable, never falls back to other sockets.
+        val missingPinnedClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh_999"),
+            responsesBySocket = mapOf(
+                "jugg_vh_999" to ViewHierarchyResponse("ok", null, jsonObject("""{"probeId":"p_4321_abc123_1"}"""), "1.3"),
+            ),
+        )
+        Assert.assertNull(missingPinnedClient.probePoll("p_4321_abc123_1", pinnedPid = 4321))
+        Assert.assertEquals(listOf("jugg_vh_4321"), missingPinnedClient.attemptedSockets)
     }
 
     @Test

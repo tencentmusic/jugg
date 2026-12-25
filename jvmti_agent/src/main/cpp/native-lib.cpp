@@ -10,6 +10,7 @@
 #include "instrumenter.h"
 #include "capabilities.h"
 #include "class_redefiner.h"
+#include "probe_manager.h"
 #include "jni/jni_class.h"
 
 using namespace dex;
@@ -111,6 +112,10 @@ extern "C" JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options,
             jvmti, jni, agent_options.substr(std::string("jugg_hot_reload:").size()));
         jvmti->DisposeEnvironment();
         return result;
+    }
+
+    if (agent_options == "jugg_probe_init") {
+        return HandleProbeInit(jvmti, jni);
     }
 
     // refer from Apply Changes agent.cc

@@ -54,6 +54,7 @@ add_library( # Sets the name of the library.
         src/main/cpp/class_redefiner.cc
         src/main/cpp/instrumenter.cc
         src/main/cpp/native_callbacks.cc
+        src/main/cpp/probe_manager.cc
 )
 # it's unable to add " in build.gradle cppFlags ( " will be removed at macro definition), so wrap it here
 add_definitions(-DAGENT_VERSION="${AGENT_VERSION_ARG}")

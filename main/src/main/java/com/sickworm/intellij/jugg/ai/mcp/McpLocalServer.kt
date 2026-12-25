@@ -379,13 +379,13 @@ object McpLocalServer {
                 }
 
                 val response = PlatformApi.invokeMcp(request)
-                val isSettingsToolCall = request.method == McpJsonRpc.Method.ToolsCall &&
-                    (request.params as? Map<*, *>)?.get("name") == McpToolActionRegistry.ToolNames.SETTINGS
+                val toolName = (request.params as? Map<*, *>)?.get("name") as? String
+                val preserveNulls = shouldPreserveNulls(request.method, toolName)
                 sendJsonResponse(
                     exchange,
                     200,
                     response,
-                    includeNulls = isSettingsToolCall && response.error == null,
+                    includeNulls = preserveNulls && response.error == null,
                     allowedOrigin = allowedOrigin,
                 )
             } catch (e: JsonSyntaxException) {
@@ -446,7 +446,7 @@ object McpLocalServer {
             includeNulls: Boolean = false,
             allowedOrigin: String? = null,
         ) {
-            val responseJson = (if (includeNulls) settingsGson else gson).toJson(response)
+            val responseJson = serializeResponse(response, includeNulls)
             logger.debug("[MCP][OUT][${statusCode}] $responseJson")
             val responseBytes = responseJson.toByteArray(Charsets.UTF_8)
 
@@ -534,6 +534,16 @@ object McpLocalServer {
             val port = portStr.toIntOrNull() ?: return false
             return port in 1..65535
         }
+    }
+
+    internal fun shouldPreserveNulls(method: String?, toolName: String?): Boolean {
+        return method == McpJsonRpc.Method.ToolsCall &&
+            (toolName == McpToolActionRegistry.ToolNames.SETTINGS ||
+                toolName == McpToolActionRegistry.ToolNames.EXEC)
+    }
+
+    internal fun serializeResponse(response: McpJsonRpcResponse, includeNulls: Boolean): String {
+        return (if (includeNulls) settingsGson else gson).toJson(response)
     }
 
     internal fun redactRequestForLog(jsonObject: JsonObject, rawBody: String): String {

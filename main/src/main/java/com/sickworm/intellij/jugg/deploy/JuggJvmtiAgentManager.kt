@@ -152,6 +152,51 @@ class JuggJvmtiAgentManager(private val adb: IDeviceAdb, loggerArg: Logger) : IJ
         )
     }
 
+    /**
+     * Prepares the ABI-matched JVMTI agent under `code_cache/jugg_probe/` (isolated from `startup_agents/`)
+     * for on-demand breakpoint probe dynamic attach.
+     */
+    @Synchronized
+    fun prepareProbeAgent(
+        packageName: String,
+        sandboxExecutor: AppSandboxExecutor? = null,
+        appArch: String? = null,
+    ): String? {
+        if (!isAgentBundlePushed() && !pushAgentBundle()) {
+            logger.warn("Push JVMTI agent bundle for probe failed: $lastError")
+            return null
+        }
+        val arch = appArch ?: adb.getArch(packageName)
+        val is32Bit = arch == "ARCH_32_BIT"
+        val sourceFileName = if (is32Bit) "jugg_jvmti_agent_alt.so" else "jugg_jvmti_agent.so"
+        val destSuffix = if (is32Bit) "_alt.so" else ".so"
+        val probeDir = "code_cache/jugg_probe"
+        val destination = "$probeDir/${AGENT_SO_NAME_PREFIX}$destSuffix"
+        val sandbox = sandboxExecutor ?: AppSandboxExecutor(adb, packageName, logger)
+        val output = sandbox.exec(
+            "mkdir -p $probeDir && " +
+                "(if [ -f $destination ]; then chmod 0700 $destination; else " +
+                "tmp=$destination.\$\$.tmp && cp $agentDirPathOnDevice/$sourceFileName \"\$tmp\" && " +
+                "chmod 0700 \"\$tmp\" && mv -f \"\$tmp\" $destination || (rm -f \"\$tmp\"; false); fi) && " +
+                "echo success || echo failed",
+            repairCodeCache = true,
+        )
+        if (!parseSuccess(output)) {
+            logger.warn("Prepare JVMTI probe agent failed: $lastError")
+            return null
+        }
+        return sandbox.absolutePath(destination)
+    }
+
+    /**
+     * Dynamically attaches the Jugg JVMTI probe agent to a running app PID.
+     */
+    fun attachProbeAgent(pid: Int, agentPath: String): Boolean {
+        return execAdbShellCmd(
+            "am attach-agent $pid $agentPath=jugg_probe_init && echo success || echo failed",
+        )
+    }
+
     private fun isAgentBundlePushed(): Boolean {
         val cmd = "[ -d $agentDirPathOnDevice ] && [ \$(find $agentDirPathOnDevice -maxdepth 1 -type f -printf '.' | wc -c) -eq 4 ] && echo success || echo failed"
         return execAdbShellCmd(cmd)
