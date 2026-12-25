@@ -337,6 +337,7 @@ DEVICE_TARGET_TOOLS = {
     "tap",
     "status",
     "wait-logs",
+    "exec",
     "report-prepare",
 }
 PROJECT_REGISTRATION_REJECTED_ERRORS = {

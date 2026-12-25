@@ -38,6 +38,7 @@ class JavaCompilerInvoker {
         val dependencies: List<String> = emptyList(),
         val processorNames: List<String> = emptyList(),
         val generatedSourceDir: File? = null,
+        val copyOutputsToModule: Boolean = true,
     )
 
     fun compile(
@@ -250,7 +251,7 @@ class JavaCompilerInvoker {
             // Checking JavaCompiler: it does "it.file.copyToBaseDir(task.outputDir, javaClassPath)" inside doModuleCompile.
             // To be consistent with "Invoker" doing the work:
             val javaClassPath = module.buildPathInfo.javaClassPath
-            if (options.generatedSourceDir == null) {
+            if (options.copyOutputsToModule && options.generatedSourceDir == null) {
                 outputs.forEach { it.file.copyToBaseDir(task.outputDir, javaClassPath) }
             }
             val generatedOutputs = options.generatedSourceDir?.let { root ->

@@ -112,7 +112,7 @@ internal class StandaloneProjectServices(
         juggServer,
         logger,
     ).also { manager -> resources.register(manager::close) }
-    private val compileContextManager = CompileContextManager(
+    internal val compileContextManager = CompileContextManager(
         pathManager, GradleProjectModelSource(pathManager, logger), deployFileManager, deployHistoryManager,
         customCompilerManager, compileEnvironmentSource, ICompileContext.Scene.IDE, logger,
     )

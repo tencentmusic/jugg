@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.viewhierarchy;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.res.Resources;
 import android.os.Handler;
 import android.text.TextUtils;
@@ -8,6 +9,7 @@ import android.util.DisplayMetrics;
 import android.view.View;
 
 import com.sickworm.intellij.jugg.internal.dragonfly.node.HierarchyNode;
+import com.sickworm.intellij.jugg.viewhierarchy.probe.ProbeDexExecutor;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -24,6 +26,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,11 +40,13 @@ public class ViewHierarchyServerTest {
     private MockedStatic<TextUtils> textUtilsMock;
     private MockedStatic<Resources> resourcesMock;
 
+    private Context appContext;
     private Handler mainHandler;
     private DragonflyHierarchySource hierarchySource;
     private ViewTapper viewTapper;
     private ViewHierarchyServer server;
     private Method dispatchRequestMethod;
+    private Method dispatchRequestWithPeerMethod;
 
     @Before
     public void setUp() throws Exception {
@@ -90,7 +95,8 @@ public class ViewHierarchyServerTest {
         Constructor<ViewHierarchyServer> ctor =
             ViewHierarchyServer.class.getDeclaredConstructor(Context.class);
         ctor.setAccessible(true);
-        server = ctor.newInstance(Mockito.mock(Context.class));
+        appContext = Mockito.mock(Context.class);
+        server = ctor.newInstance(appContext);
         setPrivateField(server, "mainHandler", mainHandler);
         setPrivateField(server, "hierarchySource", hierarchySource);
         setPrivateField(server, "viewTapper", viewTapper);
@@ -98,6 +104,9 @@ public class ViewHierarchyServerTest {
         dispatchRequestMethod =
             ViewHierarchyServer.class.getDeclaredMethod("dispatchRequest", String.class);
         dispatchRequestMethod.setAccessible(true);
+        dispatchRequestWithPeerMethod =
+            ViewHierarchyServer.class.getDeclaredMethod("dispatchRequest", String.class, int.class);
+        dispatchRequestWithPeerMethod.setAccessible(true);
     }
 
     @After
@@ -114,7 +123,7 @@ public class ViewHierarchyServerTest {
     public void dispatchRequest_rejectsEmptyMalformedAndUnsupportedActions() throws Exception {
         JSONObject emptyResp = dispatch("");
         Assert.assertEquals("error", emptyResp.getString("status"));
-        Assert.assertEquals("1.1", emptyResp.getString("version"));
+        Assert.assertEquals("1.2", emptyResp.getString("version"));
         Assert.assertEquals("Empty request.", emptyResp.getString("message"));
 
         JSONObject nullResp = dispatch(null);
@@ -138,7 +147,7 @@ public class ViewHierarchyServerTest {
         JSONObject resp = dispatch("{\"action\":\"layout_dump\"}");
 
         Assert.assertEquals("ok", resp.getString("status"));
-        Assert.assertEquals("1.1", resp.getString("version"));
+        Assert.assertEquals("1.2", resp.getString("version"));
         Assert.assertSame(dumpPayload, resp.getJSONObject("data"));
         Mockito.verify(hierarchySource).dumpWindowsJson(null, false, true);
     }
@@ -471,8 +480,118 @@ public class ViewHierarchyServerTest {
         Mockito.verify(composeRoot).removeCallbacks(Mockito.any(Runnable.class));
     }
 
+    @Test
+    public void execDex_enforcesDebuggableFlagPeerUidAndPayloadGuards() throws Exception {
+        ApplicationInfo releaseInfo = new ApplicationInfo();
+        releaseInfo.flags = 0;
+        Mockito.when(appContext.getApplicationInfo()).thenReturn(releaseInfo);
+
+        JSONObject nonDebuggable = dispatchWithPeer(
+            "{\"action\":\"exec_dex\",\"params\":{\"dexBase64\":\"ZGV4Cg==\",\"className\":\"Test\"}}",
+            2000
+        );
+        Assert.assertEquals("error", nonDebuggable.getString("status"));
+        Assert.assertTrue(nonDebuggable.getString("message").contains("debuggable"));
+
+        ApplicationInfo debugInfo = new ApplicationInfo();
+        debugInfo.flags = ApplicationInfo.FLAG_DEBUGGABLE;
+        Mockito.when(appContext.getApplicationInfo()).thenReturn(debugInfo);
+
+        JSONObject unauthorizedPeer = dispatchWithPeer(
+            "{\"action\":\"exec_dex\",\"params\":{\"dexBase64\":\"ZGV4Cg==\",\"className\":\"Test\"}}",
+            10123
+        );
+        Assert.assertEquals("error", unauthorizedPeer.getString("status"));
+        Assert.assertTrue(unauthorizedPeer.getString("message").contains("unauthorized peer uid"));
+
+        JSONObject badThread = dispatchWithPeer(
+            "{\"action\":\"exec_dex\",\"params\":{\"dexBase64\":\"ZGV4Cg==\",\"className\":\"Test\",\"thread\":\"io\"}}",
+            2000
+        );
+        Assert.assertEquals("error", badThread.getString("status"));
+        Assert.assertTrue(badThread.getString("message").contains("invalid thread mode"));
+
+        String oversized = Base64.getEncoder().encodeToString(new byte[ProbeDexExecutor.MAX_DEX_BYTES + 1]);
+        JSONObject tooLarge = dispatchWithPeer(
+            "{\"action\":\"exec_dex\",\"params\":{\"dexBase64\":\"" + oversized + "\",\"className\":\"Test\"}}",
+            2000
+        );
+        Assert.assertEquals("error", tooLarge.getString("status"));
+        Assert.assertTrue(tooLarge.getString("message").contains("exceeds limit"));
+
+        JSONObject invalidMagic = dispatchWithPeer(
+            "{\"action\":\"exec_dex\",\"params\":{\"dexBase64\":\""
+                + Base64.getEncoder().encodeToString(new byte[] {1, 2, 3, 4})
+                + "\",\"className\":\"Test\"}}",
+            2000
+        );
+        Assert.assertEquals("error", invalidMagic.getString("status"));
+        Assert.assertTrue(invalidMagic.getString("message").contains("Invalid DEX magic"));
+    }
+
+    @Test
+    public void execDex_timeoutReportsRunningAndMutationStateAccurately() throws Exception {
+        ApplicationInfo debugInfo = new ApplicationInfo();
+        debugInfo.flags = ApplicationInfo.FLAG_DEBUGGABLE;
+        Mockito.when(appContext.getApplicationInfo()).thenReturn(debugInfo);
+
+        String validMagicBase64 = Base64.getEncoder().encodeToString(new byte[] {'d', 'e', 'x', '\n', '0', '3', '5', 0});
+
+        // 1. Queued main-thread task that never starts before timeout is not marked mutated or running.
+        Mockito.when(mainHandler.post(Mockito.any(Runnable.class))).thenReturn(true);
+        JSONObject neverStarted = dispatchWithPeer(
+            "{\"action\":\"exec_dex\",\"params\":{\"dexBase64\":\"" + validMagicBase64
+                + "\",\"className\":\"Test\",\"thread\":\"main\",\"allowWrite\":true,\"timeoutMs\":100}}",
+            2000
+        );
+        Assert.assertEquals("error", neverStarted.getString("status"));
+        Assert.assertTrue(neverStarted.getString("message").contains("did not start"));
+        JSONObject neverStartedData = neverStarted.getJSONObject("data");
+        Assert.assertTrue(neverStartedData.getBoolean("timedOut"));
+        Assert.assertFalse(neverStartedData.optBoolean("mayStillBeRunning", false));
+        Assert.assertFalse(neverStartedData.getBoolean("processMutated"));
+
+        // 2. Background task that starts and blocks past timeout marks processMutated=true for allowWrite=true.
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Mockito.when(appContext.getClassLoader()).thenAnswer(invocation -> {
+            entered.countDown();
+            release.await(2, TimeUnit.SECONDS);
+            return ViewHierarchyServerTest.class.getClassLoader();
+        });
+        try {
+            JSONObject startedTimeout = dispatchWithPeer(
+                "{\"action\":\"exec_dex\",\"params\":{\"dexBase64\":\"" + validMagicBase64
+                    + "\",\"className\":\"Test\",\"thread\":\"background\",\"allowWrite\":true,\"timeoutMs\":100}}",
+                2000
+            );
+            Assert.assertTrue(entered.await(2, TimeUnit.SECONDS));
+            Assert.assertEquals("error", startedTimeout.getString("status"));
+            Assert.assertTrue(startedTimeout.getString("message").contains("may still be running"));
+            JSONObject startedData = startedTimeout.getJSONObject("data");
+            Assert.assertTrue(startedData.getBoolean("timedOut"));
+            Assert.assertTrue(startedData.getBoolean("mayStillBeRunning"));
+            Assert.assertTrue(startedData.getBoolean("processMutated"));
+
+            // 3. Subsequent read-only timeout still reports processMutated=true instead of false.
+            JSONObject subsequentReadTimeout = dispatchWithPeer(
+                "{\"action\":\"exec_dex\",\"params\":{\"dexBase64\":\"" + validMagicBase64
+                    + "\",\"className\":\"Test\",\"thread\":\"main\",\"allowWrite\":false,\"timeoutMs\":100}}",
+                2000
+            );
+            Assert.assertEquals("error", subsequentReadTimeout.getString("status"));
+            Assert.assertTrue(subsequentReadTimeout.getJSONObject("data").getBoolean("processMutated"));
+        } finally {
+            release.countDown();
+        }
+    }
+
     private JSONObject dispatch(String requestLine) throws Exception {
         return (JSONObject) dispatchRequestMethod.invoke(server, requestLine);
+    }
+
+    private JSONObject dispatchWithPeer(String requestLine, int peerUid) throws Exception {
+        return (JSONObject) dispatchRequestWithPeerMethod.invoke(server, requestLine, peerUid);
     }
 
     private static void setPrivateField(Object target, String fieldName, Object value) throws Exception {

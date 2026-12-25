@@ -122,6 +122,10 @@ class KotlinCompilerInvoker {
         val commonSourceFiles: List<File> = emptyList(),
         val isNeedComplementaryFiles: Boolean = false,
         val expectActualSourceFiles: List<File> = emptyList(),
+        // Isolated compilation writes outputs to a dedicated directory without touching module baselines.
+        val isolatedOutputDir: File? = null,
+        val overrideDependencies: List<String>? = null,
+        val extraFriendPaths: List<String> = emptyList(),
     )
 
     fun readComplementaryFiles(
@@ -364,7 +368,12 @@ class KotlinCompilerInvoker {
                 }
             owner?.buildPathInfo?.kotlinClassPath?.let { friendPaths.add(it.absolutePath) }
         }
-        val outputDir = if (options.isEnableKapt) {
+        friendPaths.addAll(options.extraFriendPaths)
+        val isolatedOutputDir = options.isolatedOutputDir
+        val outputDir = if (isolatedOutputDir != null) {
+            isolatedOutputDir.mkdirs()
+            isolatedOutputDir
+        } else if (options.isEnableKapt) {
             kaptOutputDir
         } else {
             // we have to set output dir to kotlin compiled class path to resolve
@@ -398,13 +407,14 @@ class KotlinCompilerInvoker {
         }
 
         var classPathArgs = listOf<String>()
-        val dependencies = context.getModuleDependencies(module, task).map {
+        val rawDependencies = options.overrideDependencies ?: context.getModuleDependencies(module, task)
+        val dependencies = rawDependencies.map {
             if (isolatedBaseline != null && File(it).absoluteFile.normalize() == kotlinClassPath.absoluteFile.normalize()) {
                 isolatedBaseline.path
             } else {
                 it
             }
-        }
+        }.distinct()
         if (dependencies.isNotEmpty()) {
             classPathArgs = listOf(
                 "-cp", dependencies.joinToString(File.pathSeparator)
@@ -427,12 +437,17 @@ class KotlinCompilerInvoker {
         logCompileCommand(command, context.projectDir, logger)
 
         // resolve kotlin extension function unresolved reference
-        val merger = KmModuleMergerForCompilation(kotlinClassPath, logger)
-        try {
-            merger.loadAndMerge()
-        } catch (e: Exception) {
-            logger.debug("loadAndMerge .kotlin_module failed", e)
-            logger.warn("Load and merge .kotlin_module failed, it may cause compile time error. Detail: ${e.message}")
+        val merger = if (isolatedOutputDir == null) {
+            KmModuleMergerForCompilation(kotlinClassPath, logger).also {
+                try {
+                    it.loadAndMerge()
+                } catch (e: Exception) {
+                    logger.debug("loadAndMerge .kotlin_module failed", e)
+                    logger.warn("Load and merge .kotlin_module failed, it may cause compile time error. Detail: ${e.message}")
+                }
+            }
+        } else {
+            null
         }
 
         val outputParser = KotlinCompilerOutputParser(
@@ -517,7 +532,7 @@ class KotlinCompilerInvoker {
         }
 
         // retry strategy
-        if (options.isCanAutoRetry && !hasRetryCompile && handleMetadataError(outputParser, logger)) {
+        if (options.isolatedOutputDir == null && options.isCanAutoRetry && !hasRetryCompile && handleMetadataError(outputParser, logger)) {
             hasRetryCompile = true
             logger.info("Kotlin compile failed with metadata error, retry once.")
             return retryCompile(options)
@@ -635,12 +650,14 @@ class KotlinCompilerInvoker {
             }
         }
 
-        try {
-            merger.loadAndMerge()
-            merger.save()
-        } catch (e: Exception) {
-            logger.debug("loadAndMerge .kotlin_module after compile failed", e)
-            logger.warn("Load and merge .kotlin_module after compile failed, it may cause compile time error later. Detail: ${e.message}")
+        if (merger != null) {
+            try {
+                merger.loadAndMerge()
+                merger.save()
+            } catch (e: Exception) {
+                logger.debug("loadAndMerge .kotlin_module after compile failed", e)
+                logger.warn("Load and merge .kotlin_module after compile failed, it may cause compile time error later. Detail: ${e.message}")
+            }
         }
 
         if (exitCode != ExitCode.OK) {
@@ -662,11 +679,16 @@ class KotlinCompilerInvoker {
         }
 
         // copy outputs to task.outputDir
+        val outputBaseDir = isolatedOutputDir ?: kotlinClassPath
         val compileOutputs = outputParser.outputs.mapNotNull {
             if (it.extension == "kotlin_module") return@mapNotNull null
 
-            val targetFile = if (it.isChild(kotlinClassPath)) {
-                it.copyToBaseDir(kotlinClassPath, task.outputDir)
+            val targetFile = if (it.isChild(outputBaseDir)) {
+                if (outputBaseDir.canonicalFile == task.outputDir.canonicalFile) {
+                    it
+                } else {
+                    it.copyToBaseDir(outputBaseDir, task.outputDir)
+                }
             } else if (it.isChild(kaptSourceDir)) {
                 it.copyToBaseDir(kaptSourceDir, task.outputDir)
             } else {

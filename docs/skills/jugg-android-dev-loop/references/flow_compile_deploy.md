@@ -146,6 +146,7 @@ When triggered, agent uses the read-only / low-interaction tools below for a sin
 | Confirm current page matches the changed one | `activity-stack` |
 | Check a control's position / existence | `view-locate` |
 | Read a control's property (`text` / `visibility` / `width` / `textSize` …) | `view-inspect` |
+| Inspect live Activity/Fragment/ViewModel/singleton memory state without restarting | `exec` |
 | Need a full UI tree when previous tools miss the target | `layout-dump` |
 | Need one simple hop to reach the target page | `tap` (Element → Coordinate → Percent) |
 

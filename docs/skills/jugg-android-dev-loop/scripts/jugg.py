@@ -70,6 +70,7 @@ COMMANDS = {
     "devices":         ("cmd_devices",         "cmd_devices"),
     "wait-logs":       ("cmd_wait_logs",       "cmd_wait_logs"),
     "activity-stack":  ("cmd_activity_stack",  "cmd_activity_stack"),
+    "exec":            ("cmd_exec",            "cmd_exec"),
     "settings":        ("cmd_settings",        "cmd_settings"),
     "run-config":      ("cmd_run_config",      "cmd_run_config"),
     "install-skills":  ("cmd_install_skills",  "cmd_install_skills"),
@@ -109,6 +110,7 @@ COMMAND_GROUPS = (
             "devices",
             "wait-logs",
             "activity-stack",
+            "exec",
         ),
     ),
     (

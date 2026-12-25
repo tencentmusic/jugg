@@ -39,6 +39,15 @@ Schema: `id, stage(compile|deploy|runtime|observe), signature{includes,regex}, d
   confidence_hint: 0.95
   auto_apply: false
 
+- id: EXEC_RUNTIME_OUTDATED
+  stage: observe
+  signature: {includes: ["without exec_dex support", "Unsupported action: exec_dex"]}
+  diagnosis: installed APK embeds an older jugg-runtime.jar (pre-1.2) that does not support exec_dex
+  fix_strategy: run jugg gradle-build or clean-reinstall once with the updated Jugg plugin to refresh the embedded jugg-runtime.jar
+  fix_scope: low
+  confidence_hint: 0.98
+  auto_apply: false
+
 - id: NO_DEVICE
   stage: deploy
   signature: {includes: ["NO_DEVICE", "no device"]}

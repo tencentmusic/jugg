@@ -1,6 +1,6 @@
 ---
 name: jugg-android-dev-loop
-version: 1.0.68
+version: 1.0.69
 date: 2026-12-25
 description: >-
   Use when editing source files (Java/Kotlin/XML/layout/AndroidManifest/Gradle)
@@ -138,6 +138,7 @@ python3 {SKILL_DIR}/scripts/jugg.py version              # show CLI, plugin/runt
 python3 {SKILL_DIR}/scripts/jugg.py settings [list|get|set|reset]  # inspect or update global ~/.jugg/settings.json
 python3 {SKILL_DIR}/scripts/jugg.py run-config [list|get|fields|select|create|set|delete]  # manage project run configs & remote compile (never ask for plaintext SSH passwords in chat)
 python3 {SKILL_DIR}/scripts/jugg.py activity-stack       # show current Activity stack
+python3 {SKILL_DIR}/scripts/jugg.py exec --code 'ctx.topActivity?.javaClass?.name'  # run isolated Kotlin/Java probe in the running Jugg-deployed app (no auto-retry)
 python3 {SKILL_DIR}/scripts/jugg.py devices              # list connected devices
 python3 {SKILL_DIR}/scripts/jugg.py report               # prepare and show the exact diagnostics archive, then upload only after explicit confirmation
 python3 {SKILL_DIR}/scripts/jugg.py wait-logs --marker '\[JUGG_AR\] DONE'  # --marker: Java Pattern regex matched against log message; block until marker/crash/timeout

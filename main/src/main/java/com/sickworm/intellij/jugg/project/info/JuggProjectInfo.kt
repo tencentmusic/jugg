@@ -399,6 +399,13 @@ data class ModuleBuildPathInfo(
     /** kotlin classpath for Kotlin Multiplatform JVM target */
     private val kmpJvmKotlinClassPath get() = File(buildDir, "classes/kotlin/jvm/main")
 
+    /** Existing Kotlin class output directories that can serve as -Xfriend-paths entries. */
+    val kotlinFriendClassPaths get() = listOf(
+        kotlinClassPath,
+        kotlinClassPathForJavaLibrary,
+        kmpJvmKotlinClassPath
+    ).filter(File::exists).distinctByAbsolutePath()
+
     // compatible with AGP 3.x 4.x
     private val oldLibraryMergedManifestDir get() = File(buildDir, "intermediates/library_manifest/$buildVariant")
     private val libraryMergedManifestDir get() = File(buildDir, "intermediates/merged_manifest/$buildVariant")

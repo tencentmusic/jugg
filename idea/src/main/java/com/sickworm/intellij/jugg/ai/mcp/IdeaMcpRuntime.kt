@@ -2,7 +2,9 @@ package com.sickworm.intellij.jugg.ai.mcp
 
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
+import com.sickworm.intellij.jugg.compiler.ICompileContext
 import com.sickworm.intellij.jugg.compiler.IIncrementalCompileFallbackChecker
+import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
@@ -32,7 +34,13 @@ class IdeaMcpRuntime(
     private val recoverAfterRuntimeOwnerChange: () -> Boolean,
     override val runConfigManager: IRunConfigManager? = null,
     override val cacheManager: ICompileCacheManager? = null,
+    private val compileContextManager: CompileContextManager? = null,
 ) : IMcpRuntime {
+
+    override val compileContext: ICompileContext?
+        get() = runCatching { compileContextManager?.compileContext }
+            .onFailure { logger.debug("compileContext unavailable: ${it.message}") }
+            .getOrNull()
 
     override val compileLatestLogPath: String = File(JuggPathManager(File(projectDir)).logDir, "compile_latest.log").absolutePath
 

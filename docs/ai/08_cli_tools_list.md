@@ -1,6 +1,6 @@
 # Jugg CLI Commands and MCP Mapping
 
-> Last verified: 2026-12-19
+> Last verified: 2026-12-25
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Scope and Source Owners
@@ -11,7 +11,7 @@
 
 - `[Owners]` `docs/skills/jugg-android-dev-loop/scripts/{jugg.py,py/help_registry.py,py/jugglib.py,py/jugg_paths.py,py/cmd/cmd_*.py}`; `docs/skills/hooks/{hook_common,edit,command,stop}.py`; `JuggCliAutoUpdater.kt` + `SKILL.md`.
 
-## 2. Public Command Index (22 Commands)
+## 2. Public Command Index (23 Commands)
 
 Run `jugg --help` / `jugg <cmd> --help` (`help_registry.py`, offline) for flags. Kebab-case accepts camelCase where defined; omitted flags are omitted from MCP payloads. MCP semantics live in `08_mcp_tools_list.md`.
 
@@ -31,6 +31,7 @@ Run `jugg --help` / `jugg <cmd> --help` (`help_registry.py`, offline) for flags.
 | `layout-dump` | MCP | Sparse JSON (`interaction` default, `ui` full tree), inline ≤ 16 KiB (`08_mcp_layout_verify_design.md`). |
 | `tap` | MCP | Absolute `--x`/`--y` **require explicit `--unit dp\|px`** (`--unit` alone fails); use `dp` for `view-locate` or dump `units.bounds`. |
 | `view-locate`, `view-inspect`, `devices`, `activity-stack`, `wait-logs` | MCP | Direct wrappers (`view-inspect`: positional `expressions[]`; `wait-logs`: Java regex `--marker`). |
+| `exec` | MCP | Isolated probe runner (`--code` / `--file` / `-` stdin; preserves raw code without `normalize_args` mangling); optional `--lang`, `--import`, `--thread`, `--allow-write`, `--depth`, `--timeout-ms`. |
 | `remote-command` | MCP | Rejects local projects before confirm; explicit user auth for `--confirm true`; ignores `--serial`. |
 | `report` | `report-prepare` -> `report-upload` | Always prompts interactively even under `--console=json` (Enter/`y`/`yes` uploads; else/EOF keeps ZIP; no `--yes`; ignores `--serial`). |
 
@@ -44,7 +45,7 @@ Run `jugg --help` / `jugg <cmd> --help` (`help_registry.py`, offline) for flags.
 - `[Discovery & port scan]` Parallel probe `12320..12329` (`version` + `list-projects`), capping `jugglib._scan_ports` threads at `min(len(port_list), 32)` for wide `portRange`; 1 retry on timeout/5xx (not ECONNREFUSED). `cmd_remote_command` passes `timeout = timeoutSeconds + 60` so CLI HTTP outlives the server watchdog.
 - `[Launch lock]` `<globalRoot>/locks/standalone.launch.lock` (`JUGG_STANDALONE_LAUNCH_LOCK`; 75s lock / 60s launch / 60s init; launcher `<globalRoot>/standalone/bin/jugg-standalone(.bat)` via `JUGG_STANDALONE_LAUNCHER`).
 - `[Paths & hook gate]` `jugg_paths.py` resolves `~/.juggdir` (fallback `~/.jugg`). Log: `build/jugg/log/standlone_cli/standalone_startup.log`. `JUGG_CALLER=hook` launches/registers only if `build/jugg/database/compile_context.db/complete_flag` exists.
-- `[--serial & targetDevices]` Injected only into the 13 device tools + `report-prepare`; overrides IDEA selection or `ANDROID_SERIAL` for this call only; resolved targets appear in `targetDevices` (`[{serial, name, api}]`).
+- `[--serial & targetDevices]` Injected only into the 14 device tools + `report-prepare`; overrides IDEA selection or `ANDROID_SERIAL` for this call only; resolved targets appear in `targetDevices` (`[{serial, name, api}]`).
 - `[Polling & downgrade]` `--if-compiling wait` (default, CLI-only) polls `status.isCompiling` every 5s; `interrupt` triggers immediately. Triggers send `_meta.softTimeoutMs=1000`, poll `get-compile-status(jobId, waitTimeoutMs=5000)` keeping `logPath`. Check `isCompileSuccess`, `isDeploySuccess`, `data.status`. Downgrade auto-authorizes uninstall+reinstall (clears data; no `adb install -d`). Ctrl-C exits `130`.
 - `[Structured fields vs detail]` **Never drop structured fields (`runResult`, `isCompileSuccess`, `isDeploySuccess`, `targetDevices`) when omitting `detail` on success**: success emits `message`/`logPath` + structured fields without `detail`; only failure/cancel with diagnostics emits `detail`/`detailLength`/`detailTruncated`.
 - `[Hook discovery]` `hook_common.discover_available_projects` uses `compile_context.db/complete_flag` as sole Jugg marker (pruning children on root match, else scanning <= 2 non-hidden levels); `read_status_snapshot` passes `--full-info true` so 20-file truncation cannot fool Stop hook.

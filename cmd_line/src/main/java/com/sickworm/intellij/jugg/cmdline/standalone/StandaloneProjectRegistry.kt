@@ -187,6 +187,7 @@ class StandaloneProjectRegistry(
             McpToolActionRegistry.ToolNames.VIEW_INSPECT,
             McpToolActionRegistry.ToolNames.ACTIVITY_STACK,
             McpToolActionRegistry.ToolNames.WAIT_LOGS,
+            McpToolActionRegistry.ToolNames.EXEC,
             McpToolActionRegistry.ToolNames.REINSTALL,
         )
     }

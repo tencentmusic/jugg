@@ -190,7 +190,7 @@ public class DragonflyHierarchySource {
     /**
      * Enumerate roots with the legacy ActivityThread and WindowManagerGlobal best-effort paths.
      */
-    private List<View> getFallbackRootViews() {
+    public List<View> getFallbackRootViews() {
         List<View> roots = new ArrayList<>();
         IdentityHashMap<View, Boolean> dedup = new IdentityHashMap<>();
         Activity activity = getTopResumedActivity();
@@ -203,6 +203,48 @@ public class DragonflyHierarchySource {
             addRoot(roots, dedup, root);
         }
         return roots;
+    }
+
+    /** Returns the top resumed Activity, falling back to the top non-destroyed Activity when all are paused. */
+    public Activity getTopActivityBestEffort() {
+        Activity resumed = getTopResumedActivity();
+        if (resumed != null) {
+            return resumed;
+        }
+        try {
+            Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
+            Method currentActivityThread = activityThreadClass.getDeclaredMethod("currentActivityThread");
+            currentActivityThread.setAccessible(true);
+            Object activityThread = currentActivityThread.invoke(null);
+            if (activityThread == null) {
+                return null;
+            }
+            Field activitiesField = activityThreadClass.getDeclaredField("mActivities");
+            activitiesField.setAccessible(true);
+            Object activities = activitiesField.get(activityThread);
+            if (!(activities instanceof Map)) {
+                return null;
+            }
+            Activity fallback = null;
+            for (Object record : ((Map<?, ?>) activities).values()) {
+                if (record == null) {
+                    continue;
+                }
+                Field activityField = record.getClass().getDeclaredField("activity");
+                activityField.setAccessible(true);
+                Object candidate = activityField.get(record);
+                if (candidate instanceof Activity) {
+                    Activity act = (Activity) candidate;
+                    if (!act.isDestroyed() && !act.isFinishing()) {
+                        fallback = act;
+                    }
+                }
+            }
+            return fallback;
+        } catch (Throwable throwable) {
+            LogUtils.w(TAG, "Fallback Activity enumeration failed: " + throwable);
+            return null;
+        }
     }
 
     private void addRoot(List<View> roots, IdentityHashMap<View, Boolean> dedup, View root) {

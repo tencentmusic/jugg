@@ -16,7 +16,7 @@ class ViewHierarchyClientTest {
             "matchedElement":{"resourceId":"_vir_id_1","bounds":[0,0,20,20],"centerX":10,"centerY":10},
             "elements":[{"resourceId":"_vir_id_1","bounds":[0,0,20,20],"centerX":10,"centerY":10}]}""")
         val client = StubViewHierarchyClient(FakeDeviceAdb(emptyMap()), "com.example.app", listOf("jugg_vh"),
-            mapOf("jugg_vh" to ViewHierarchyResponse("ok", null, data, "1.1")))
+            mapOf("jugg_vh" to ViewHierarchyResponse("ok", null, data, "1.2")))
         client.dumpLayout("_vid_1")
         Assert.assertEquals("_vir_id_1", client.requests.last().params["rootLayout"])
         val found = client.findElements("_vid_literal", "_vid_1", null, null, true, 10)
@@ -159,7 +159,7 @@ class ViewHierarchyClientTest {
             packageName = "com.example.app",
             socketCandidates = listOf("jugg_vh"),
             responsesBySocket = mapOf(
-                "jugg_vh" to okResponse(version = "1.1"),
+                "jugg_vh" to okResponse(version = "1.2"),
             ),
         )
 
@@ -167,6 +167,98 @@ class ViewHierarchyClientTest {
 
         Assert.assertNotNull(result)
         Assert.assertTrue(client.versionWarnings.isEmpty())
+    }
+
+    @Test
+    fun testExecDexSendsEncodedPayloadAndParsesResultAndUnsupportedAction() {
+        val okData = jsonObject(
+            """{"result":{"count":3},"resultType":"java.util.LinkedHashMap","truncated":false,"execMs":12,"thread":"main","allowWrite":true,"processMutated":true}"""
+        )
+        val okClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh"),
+            responsesBySocket = mapOf("jugg_vh" to ViewHierarchyResponse("ok", null, okData, "1.2")),
+        )
+
+        val okResult = okClient.execDex(
+            dexBytes = byteArrayOf('d'.code.toByte(), 'e'.code.toByte(), 'x'.code.toByte(), '\n'.code.toByte()),
+            className = "com.sickworm.intellij.jugg.probe.generated.JuggProbe_1",
+            thread = "main",
+            allowWrite = true,
+            maxDepth = 3,
+            timeoutMs = 4000,
+        )
+
+        Assert.assertNotNull(okResult)
+        Assert.assertTrue(okResult!!.ok)
+        Assert.assertEquals("""{"count":3}""", okResult.resultJson)
+        Assert.assertEquals("java.util.LinkedHashMap", okResult.resultType)
+        Assert.assertEquals(12L, okResult.execMs)
+        Assert.assertTrue(okResult.processMutated)
+        val sent = okClient.requests.single()
+        Assert.assertEquals("exec_dex", sent.action)
+        Assert.assertEquals("ZGV4Cg==", sent.params["dexBase64"])
+        Assert.assertEquals("com.sickworm.intellij.jugg.probe.generated.JuggProbe_1", sent.params["className"])
+        Assert.assertEquals(true, sent.params["allowWrite"])
+        Assert.assertEquals(3, sent.params["maxDepth"])
+        Assert.assertEquals(4000, sent.params["timeoutMs"])
+
+        val oldClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh"),
+            responsesBySocket = mapOf("jugg_vh" to ViewHierarchyResponse("error", "Unsupported action: exec_dex", null, "1.1")),
+        )
+        val oldResult = oldClient.execDex(byteArrayOf(1, 2, 3, 4), "Test")
+        Assert.assertNotNull(oldResult)
+        Assert.assertFalse(oldResult!!.ok)
+        Assert.assertEquals("Unsupported action: exec_dex", oldResult.errorMessage)
+        Assert.assertEquals("1.1", oldResult.serverVersion)
+    }
+
+    @Test
+    fun testExecDexStopsAfterDispatchedSocketFailureWithoutRetryingSecondaryProcesses() {
+        val client = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh_222", "jugg_vh_111", "jugg_vh"),
+            responsesBySocket = mapOf(
+                "jugg_vh_222" to null,
+                "jugg_vh_111" to ViewHierarchyResponse("ok", null, jsonObject("""{"execMs":1}"""), "1.2"),
+            ),
+            dispatchedSockets = setOf("jugg_vh_222"),
+        )
+
+        val result = client.execDex(byteArrayOf('d'.code.toByte(), 'e'.code.toByte(), 'x'.code.toByte(), '\n'.code.toByte()), "Test")
+        Assert.assertNull(result)
+        Assert.assertEquals(listOf("jugg_vh_222"), client.attemptedSockets)
+
+        val timeoutExecClient = StubViewHierarchyClient(
+            adb = FakeDeviceAdb(emptyMap()),
+            packageName = "com.example.app",
+            socketCandidates = listOf("jugg_vh"),
+            responsesBySocket = mapOf(
+                "jugg_vh" to ViewHierarchyResponse(
+                    "error",
+                    "exec_dex timed out on background thread after 100ms (execution already started and may still be running).",
+                    jsonObject("""{"thread":"background","allowWrite":true,"processMutated":true,"timedOut":true,"mayStillBeRunning":true}"""),
+                    "1.2",
+                ),
+            ),
+        )
+        val timedOutExec = timeoutExecClient.execDex(
+            byteArrayOf('d'.code.toByte(), 'e'.code.toByte(), 'x'.code.toByte(), '\n'.code.toByte()),
+            "Test",
+            thread = "background",
+            allowWrite = true,
+            timeoutMs = 100,
+        )
+        Assert.assertNotNull(timedOutExec)
+        Assert.assertFalse(timedOutExec!!.ok)
+        Assert.assertTrue(timedOutExec.processMutated)
+        Assert.assertTrue(timedOutExec.timedOut)
+        Assert.assertTrue(timedOutExec.mayStillBeRunning)
     }
 
     @Test
@@ -323,6 +415,7 @@ class ViewHierarchyClientTest {
         packageName: String,
         private val socketCandidates: List<String>? = null,
         private val responsesBySocket: Map<String, ViewHierarchyResponse?> = emptyMap(),
+        private val dispatchedSockets: Set<String> = emptySet(),
     ) : ViewHierarchyClient(adb, packageName) {
         val attemptedSockets = mutableListOf<String>()
         val requests = mutableListOf<ViewHierarchyRequest>()
@@ -334,6 +427,14 @@ class ViewHierarchyClientTest {
 
         override fun resolveSocketCandidates(): List<String> {
             return socketCandidates ?: super.resolveSocketCandidates()
+        }
+
+        override fun sendRequestAttemptToSocket(
+            socketName: String,
+            request: ViewHierarchyRequest,
+        ): SocketAttemptResult {
+            val response = sendRequestToSocket(socketName, request)
+            return SocketAttemptResult(response, requestDispatched = socketName in dispatchedSockets)
         }
 
         override fun sendRequestToSocket(

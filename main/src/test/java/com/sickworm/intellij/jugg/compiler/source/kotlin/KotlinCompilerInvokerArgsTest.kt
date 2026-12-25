@@ -1,13 +1,23 @@
 package com.sickworm.intellij.jugg.compiler.source.kotlin
 
+import com.intellij.openapi.diagnostic.Logger
+import com.sickworm.intellij.jugg.compiler.CompileFile
+import com.sickworm.intellij.jugg.compiler.CompileStatusHolder
+import com.sickworm.intellij.jugg.compiler.CompileTask
+import com.sickworm.intellij.jugg.compiler.ICompileContext
 import com.sickworm.intellij.jugg.org.objectweb.asm.ClassWriter
 import com.sickworm.intellij.jugg.org.objectweb.asm.Opcodes
+import com.sickworm.intellij.jugg.project.info.ModuleBuildPathInfo
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.Mockito
 import java.io.File
+import java.nio.file.Files
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 
@@ -218,6 +228,64 @@ class KotlinCompilerInvokerArgsTest {
             )
         } finally {
             jar.delete()
+        }
+    }
+
+    @Test
+    fun `isolatedOutputDir writes classes outside module baseline and skips kotlin_module merge`() {
+        val root = Files.createTempDirectory("jugg-isolated-kt").toFile()
+        try {
+            val appDir = File(root, "app").apply { mkdirs() }
+            val buildPathInfo = ModuleBuildPathInfo(root, appDir, "debug", buildDirRelativePath = "app/build")
+            val baselineDir = buildPathInfo.kotlinClassPath.apply { mkdirs() }
+            val sentinelBytes = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+            val sentinelModule = File(baselineDir, "META-INF/app_debug.kotlin_module").apply {
+                parentFile.mkdirs()
+                writeBytes(sentinelBytes)
+            }
+            val srcDir = File(root, "probe/src").apply { mkdirs() }
+            val isolatedOut = File(root, "probe/classes").apply { mkdirs() }
+            val ktFile = File(srcDir, "IsolatedProbe.kt").apply {
+                writeText("package probe\nclass IsolatedProbe { fun value(): Int = 42 }\n")
+            }
+            val module = ModuleInfo.virtualModule.copy(
+                name = "app",
+                moduleType = ModuleInfo.Type.Application,
+                projectRootDir = root,
+                moduleRootDir = appDir,
+                buildPathInfo = buildPathInfo,
+            )
+            val context = Mockito.mock(ICompileContext::class.java)
+            Mockito.`when`(context.modules).thenReturn(mapOf(module.name to module))
+            Mockito.`when`(context.projectDir).thenReturn(root)
+            Mockito.`when`(context.tempCompileDir).thenReturn(File(root, "tmp").apply { mkdirs() })
+            Mockito.`when`(context.cmdCompileEnv).thenReturn(emptyList())
+            val stdlibJar = File(Unit::class.java.protectionDomain.codeSource.location.toURI()).absolutePath
+            val task = CompileTask(
+                files = listOf(CompileFile(CompileFile.Type.Kotlin, ktFile, srcDir, module)),
+                outputDir = isolatedOut,
+                compileStatusHolder = CompileStatusHolder.DEFAULT,
+            )
+
+            val result = KotlinCompilerInvoker().compile(
+                context = context,
+                module = module,
+                task = task,
+                logger = Logger.getInstance("KotlinCompilerInvokerArgsTest"),
+                options = KotlinCompilerInvoker.Options(
+                    forceUseEmbeddedKotlinCompiler = true,
+                    javaSourceDirs = emptyList(),
+                    isolatedOutputDir = isolatedOut,
+                    overrideDependencies = listOf(stdlibJar),
+                ),
+            )
+
+            assertTrue("Expected isolated Kotlin compile to succeed", result.isAllSuccess)
+            assertTrue(File(isolatedOut, "probe/IsolatedProbe.class").isFile)
+            assertFalse(File(baselineDir, "probe/IsolatedProbe.class").exists())
+            assertArrayEquals(sentinelBytes, sentinelModule.readBytes())
+        } finally {
+            root.deleteRecursively()
         }
     }
 }

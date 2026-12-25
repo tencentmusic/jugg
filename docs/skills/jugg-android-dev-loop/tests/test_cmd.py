@@ -818,5 +818,84 @@ class InstallSkillsCommandTest(unittest.TestCase):
         self.assertIn("agents", error.getvalue())
 
 
+class ExecCommandTest(unittest.TestCase):
+
+    def setUp(self):
+        from cmd import cmd_exec
+        self.build = cmd_exec.build_params
+
+    def test_build_params_preserves_raw_code_and_parses_options(self):
+        result = self.build([
+            "--code", 'val s = "--not-a-flag"; s',
+            "--lang", "kotlin",
+            "--import", "android.view.View,android.widget.TextView",
+            "--thread", "background",
+            "--allow-write",
+            "--depth", "3",
+            "--timeout-ms", "8000",
+        ])
+        self.assertEqual(result, {
+            "code": 'val s = "--not-a-flag"; s',
+            "lang": "kotlin",
+            "imports": ["android.view.View", "android.widget.TextView"],
+            "thread": "background",
+            "allowWrite": True,
+            "depth": 3,
+            "timeoutMs": 8000,
+        })
+
+    def test_build_params_reads_file_and_rejects_conflicting_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            snippet_file = Path(tmp) / "probe.kt"
+            snippet_file.write_text("ctx.topActivity?.javaClass?.name", encoding="utf-8")
+            result = self.build(["--file", str(snippet_file), "--allow-write=false"])
+            self.assertEqual(result, {
+                "code": "ctx.topActivity?.javaClass?.name",
+                "allowWrite": False,
+            })
+        with self.assertRaises(SystemExit):
+            self.build(["--code", "1", "--file", "/tmp/other.kt"])
+        with self.assertRaises(SystemExit):
+            self.build([])
+
+    def test_cmd_exec_prints_diagnostics_stack_trace_and_mutated_flag_on_error(self):
+        from unittest import mock
+        import jugglib
+        from cmd.cmd_exec import cmd_exec
+
+        error_resp = {
+            "result": {
+                "structuredContent": {
+                    "status": "ERROR",
+                    "message": "exec runtime failed: IllegalStateException: boom",
+                    "data": {
+                        "stage": "execute",
+                        "diagnostics": ["line 2: unresolved reference"],
+                        "errorType": "java.lang.IllegalStateException",
+                        "stackTrace": "java.lang.IllegalStateException: boom\n\tat JuggProbe_1.run(JuggProbe_1.kt:2)",
+                        "processMutated": True,
+                        "targetDevices": [{"serial": "emu-5554", "name": "Pixel", "api": 34}],
+                    },
+                    "artifacts": [],
+                }
+            }
+        }
+        stderr_buf = io.StringIO()
+        with mock.patch.object(jugglib, "json_mode", False), \
+             mock.patch.object(jugglib, "resolve_project_dir", autospec=True, return_value="/tmp/demo"), \
+             mock.patch.object(jugglib, "resolve_port", autospec=True, return_value=12320), \
+             mock.patch.object(jugglib, "raw_call", autospec=True, return_value=error_resp), \
+             mock.patch("sys.stderr", stderr_buf):
+            with self.assertRaises(SystemExit) as raised:
+                cmd_exec(["--code", "1"])
+        self.assertEqual(1, raised.exception.code)
+        err_text = stderr_buf.getvalue()
+        self.assertIn("stage: execute", err_text)
+        self.assertIn("line 2: unresolved reference", err_text)
+        self.assertIn("errorType: java.lang.IllegalStateException", err_text)
+        self.assertIn("stackTrace:", err_text)
+        self.assertIn("processMutated: true", err_text)
+
+
 if __name__ == "__main__":
     unittest.main()

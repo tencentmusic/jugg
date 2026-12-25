@@ -421,6 +421,27 @@ COMMAND_HELP: dict[str, CommandHelp] = {
             OptionHelp(("--timeout-ms", "--timeoutMs"), "Hard timeout in milliseconds.", "<ms>", "timeoutMs"),
         ),
     ),
+    "exec": CommandHelp(
+        "exec",
+        "Compile and execute an isolated Kotlin/Java probe inside the running Jugg-deployed app.",
+        "jugg exec (--code <snippet> | --file <path> | -) [--lang kotlin|java] [--import <fqcn>] "
+        "[--thread main|background] [--allow-write [true|false]] [--depth <1..5>] [--timeout-ms <100..10000>]",
+        (
+            OptionHelp(("--code",), "Kotlin or Java snippet body with pre-bound `ctx: ProbeContext`.", "<snippet>", "code"),
+            OptionHelp(("--file",), "Read snippet body from a file (or `-` for stdin).", "<path>", "code"),
+            OptionHelp(("--lang",), "Snippet language: kotlin (default) or java.", "kotlin|java", "lang"),
+            OptionHelp(("--import", "--imports"), "Extra import declaration(s), repeatable or comma-separated.", "<fqcn>", "imports"),
+            OptionHelp(("--thread",), "Execution thread inside app process: main (default) or background.", "main|background", "thread"),
+            OptionHelp(("--allow-write", "--allowWrite"), "Opt in to state mutation (enables ctx.setField and marks processMutated=true).", "true|false", "allowWrite"),
+            OptionHelp(("--depth",), "Max serialization depth (1..5, default 2).", "<1..5>", "depth"),
+            OptionHelp(("--timeout-ms", "--timeoutMs"), "App-side execution timeout in ms (100..10000, default 5000).", "<ms>", "timeoutMs"),
+        ),
+        (
+            "jugg exec --code 'ctx.topActivity?.javaClass?.name'",
+            "jugg exec --code 'ctx.viewModels().keys.toList()'",
+            "jugg exec --allow-write --code 'val vm = ctx.viewModels()[\"PayViewModel\"]; ctx.setField(vm, \"debugFlag\", true); \"ok\"'",
+        ),
+    ),
 }
 
 DEVICE_TARGET_COMMANDS = {
@@ -437,6 +458,7 @@ DEVICE_TARGET_COMMANDS = {
     "tap",
     "activity-stack",
     "wait-logs",
+    "exec",
 }
 
 

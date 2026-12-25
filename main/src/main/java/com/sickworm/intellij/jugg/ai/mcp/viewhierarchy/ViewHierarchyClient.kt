@@ -16,6 +16,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 /**
@@ -26,6 +27,71 @@ open class ViewHierarchyClient(
     private val packageName: String,
 ) {
     private val gson = Gson()
+
+    /**
+     * Execute one compiled single-DEX probe in the target app process via LocalSocket.
+     */
+    fun execDex(
+        dexBytes: ByteArray,
+        className: String,
+        thread: String = "main",
+        allowWrite: Boolean = false,
+        maxDepth: Int = 2,
+        timeoutMs: Int = 5000,
+    ): ExecDexResult? {
+        val response = sendRequest(
+            request = ViewHierarchyRequest(
+                action = "exec_dex",
+                params = linkedMapOf(
+                    "dexBase64" to Base64.getEncoder().encodeToString(dexBytes),
+                    "className" to className,
+                    "thread" to thread,
+                    "allowWrite" to allowWrite,
+                    "maxDepth" to maxDepth,
+                    "timeoutMs" to timeoutMs,
+                ),
+            ),
+            stopAfterDispatch = true,
+        ) ?: return null
+
+        val data = response.data
+        val execMs = data?.get("execMs")?.runCatching { asLong }?.getOrDefault(0L) ?: 0L
+        val resolvedThread = data?.optStringOrNull("thread") ?: thread
+        val resolvedAllowWrite = data?.get("allowWrite")?.runCatching { asBoolean }?.getOrDefault(allowWrite) ?: allowWrite
+        val processMutated = data?.get("processMutated")?.runCatching { asBoolean }?.getOrDefault(false) ?: false
+        val timedOut = data?.get("timedOut")?.runCatching { asBoolean }?.getOrDefault(false) ?: false
+        val mayStillBeRunning = data?.get("mayStillBeRunning")?.runCatching { asBoolean }?.getOrDefault(false) ?: false
+
+        if (!response.isOk()) {
+            return ExecDexResult(
+                ok = false,
+                execMs = execMs,
+                thread = resolvedThread,
+                allowWrite = resolvedAllowWrite,
+                processMutated = processMutated,
+                timedOut = timedOut,
+                mayStillBeRunning = mayStillBeRunning,
+                errorMessage = response.message ?: "exec_dex failed",
+                errorType = data?.optStringOrNull("errorType"),
+                stackTrace = data?.optStringOrNull("stackTrace"),
+                serverVersion = response.version,
+            )
+        }
+
+        val resultElement = data?.get("result")
+        val resultJson = if (resultElement == null || resultElement.isJsonNull) null else gson.toJson(resultElement)
+        return ExecDexResult(
+            ok = true,
+            resultJson = resultJson,
+            resultType = data?.optStringOrNull("resultType"),
+            truncated = data?.get("truncated")?.runCatching { asBoolean }?.getOrDefault(false) ?: false,
+            execMs = execMs,
+            thread = resolvedThread,
+            allowWrite = resolvedAllowWrite,
+            processMutated = processMutated,
+            serverVersion = response.version,
+        )
+    }
 
     /**
      * Execute a live verify request on the app side.
@@ -387,7 +453,10 @@ open class ViewHierarchyClient(
         return if (file.isNullOrBlank() && line == null) null else SourceLocation(file, line)
     }
 
-    private fun sendRequest(request: ViewHierarchyRequest): ViewHierarchyResponse? {
+    private fun sendRequest(
+        request: ViewHierarchyRequest,
+        stopAfterDispatch: Boolean = false,
+    ): ViewHierarchyResponse? {
         val socketNames = resolveSocketCandidates()
         if (socketNames.isEmpty()) {
             return null
@@ -395,10 +464,13 @@ open class ViewHierarchyClient(
 
         val runtimeRequest = request.copy(params = runtimeSelectorParams(request.params))
         for (socketName in socketNames) {
-            val response = sendRequestToSocket(socketName, runtimeRequest)
-            if (response != null) {
-                checkServerVersion(response.version)
-                return response
+            val attempt = sendRequestAttemptToSocket(socketName, runtimeRequest)
+            if (attempt.response != null) {
+                checkServerVersion(attempt.response.version)
+                return attempt.response
+            }
+            if (stopAfterDispatch && attempt.requestDispatched) {
+                return null
             }
         }
         return null
@@ -515,7 +587,18 @@ open class ViewHierarchyClient(
         }
     }
 
+    protected open fun sendRequestAttemptToSocket(
+        socketName: String,
+        request: ViewHierarchyRequest,
+    ): SocketAttemptResult {
+        return SocketAttemptResult(sendRequestToSocket(socketName, request), requestDispatched = lastRequestDispatched)
+    }
+
+    @Volatile
+    private var lastRequestDispatched: Boolean = false
+
     protected open fun sendRequestToSocket(socketName: String, request: ViewHierarchyRequest): ViewHierarchyResponse? {
+        lastRequestDispatched = false
         val localPort = reserveLocalPort() ?: return null
         if (!createForward(localPort, socketName)) {
             return null
@@ -532,6 +615,7 @@ open class ViewHierarchyClient(
                 writer.write(gson.toJson(request))
                 writer.newLine()
                 writer.flush()
+                lastRequestDispatched = true
 
                 val responseLine = reader.readLine() ?: return null
                 parseResponse(responseLine)
@@ -542,6 +626,11 @@ open class ViewHierarchyClient(
             removeForward(localPort)
         }
     }
+
+    protected data class SocketAttemptResult(
+        val response: ViewHierarchyResponse?,
+        val requestDispatched: Boolean,
+    )
 
     private fun parseResponse(responseLine: String): ViewHierarchyResponse? {
         return try {
@@ -693,7 +782,7 @@ open class ViewHierarchyClient(
 
     companion object {
         private val logger = JuggLogger.getGlobalLogger("ViewHierarchyClient")
-        private const val VIEW_HIERARCHY_PROTOCOL_VERSION = "1.1"
+        private const val VIEW_HIERARCHY_PROTOCOL_VERSION = "1.2"
         private val PACKAGE_NAME_PATTERN = Regex("^[A-Za-z0-9_.]+$")
         private val WHITESPACE_REGEX = Regex("\\s+")
         private const val CONNECT_TIMEOUT_MS = 500

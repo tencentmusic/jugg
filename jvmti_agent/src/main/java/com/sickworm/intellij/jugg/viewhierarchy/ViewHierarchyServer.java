@@ -1,8 +1,11 @@
 package com.sickworm.intellij.jugg.viewhierarchy;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.net.Credentials;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
@@ -10,6 +13,8 @@ import android.text.TextUtils;
 import android.view.View;
 
 import com.sickworm.intellij.jugg.hotfix.LogUtils;
+import com.sickworm.intellij.jugg.viewhierarchy.probe.ProbeDexExecutor;
+import com.sickworm.intellij.jugg.viewhierarchy.probe.ProbeValueSerializer;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -24,6 +29,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -33,8 +39,12 @@ public class ViewHierarchyServer {
 
     private static final String TAG = "Jugg#ViewHierarchyServer";
     private static final String SOCKET_PREFIX = "jugg_vh_";
-    private static final String PROTOCOL_VERSION = "1.1";
+    private static final String PROTOCOL_VERSION = "1.2";
     private static final long MAIN_THREAD_TIMEOUT_MS = 10000L;
+    private static final long DEFAULT_EXEC_TIMEOUT_MS = 5000L;
+    private static final long MIN_EXEC_TIMEOUT_MS = 100L;
+    private static final int SHELL_UID = 2000;
+    private static final int ROOT_UID = 0;
 
     private static volatile ViewHierarchyServer sInstance;
 
@@ -44,6 +54,7 @@ public class ViewHierarchyServer {
     private final ViewTapper viewTapper = new ViewTapper();
 
     private volatile boolean running;
+    private volatile boolean processMutated;
 
     private ViewHierarchyServer(Context appContext) {
         this.appContext = appContext;
@@ -109,8 +120,9 @@ public class ViewHierarchyServer {
             BufferedReader reader = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
             BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8))
         ) {
+            int peerUid = resolvePeerUid(client);
             String requestLine = reader.readLine();
-            JSONObject response = dispatchRequest(requestLine);
+            JSONObject response = dispatchRequest(requestLine, peerUid);
             writer.write(response.toString());
             writer.write('\n');
             writer.flush();
@@ -119,7 +131,21 @@ public class ViewHierarchyServer {
         }
     }
 
+    private int resolvePeerUid(LocalSocket client) {
+        try {
+            Credentials credentials = client.getPeerCredentials();
+            return credentials != null ? credentials.getUid() : -1;
+        } catch (Throwable t) {
+            LogUtils.w(TAG, "Failed to read LocalSocket peer credentials: " + t);
+            return -1;
+        }
+    }
+
     private JSONObject dispatchRequest(String requestLine) {
+        return dispatchRequest(requestLine, -1);
+    }
+
+    private JSONObject dispatchRequest(String requestLine, int peerUid) {
         if (TextUtils.isEmpty(requestLine)) {
             return error("Empty request.", null);
         }
@@ -154,6 +180,8 @@ public class ViewHierarchyServer {
                 case "eval_view":
                     JSONObject finalParamsEval = params;
                     return runOnMainThread(() -> doEvalView(finalParamsEval));
+                case "exec_dex":
+                    return handleExecDex(params, peerUid);
                 default:
                     return error("Unsupported action: " + action, null);
             }
@@ -202,6 +230,240 @@ public class ViewHierarchyServer {
             View root = frameRoot.get();
             if (root != null) root.removeCallbacks(afterFrame);
         }
+    }
+
+    private JSONObject handleExecDex(JSONObject params, int peerUid) {
+        if (!isDebuggableBuild()) {
+            return error("exec_dex is only allowed in debuggable builds.", null);
+        }
+        if (!isAllowedPeerUid(peerUid)) {
+            return error("exec_dex rejected unauthorized peer uid: " + peerUid, null);
+        }
+        if (Build.VERSION.SDK_INT > 0 && Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return error("exec_dex requires Android 8.0+ (API 26) for InMemoryDexClassLoader.", null);
+        }
+
+        String dexBase64 = optString(params, "dexBase64");
+        if (dexBase64 == null) {
+            return error("exec_dex requires 'dexBase64'.", null);
+        }
+        String className = optString(params, "className");
+        if (className == null) {
+            return error("exec_dex requires 'className'.", null);
+        }
+
+        String threadMode = optString(params, "thread");
+        if (threadMode == null) {
+            threadMode = "main";
+        }
+        if (!"main".equals(threadMode) && !"background".equals(threadMode)) {
+            return error("exec_dex invalid thread mode: " + threadMode, null);
+        }
+
+        boolean allowWrite = optBoolean(params, "allowWrite", false);
+        Integer depthParam = optInt(params, "maxDepth");
+        int maxDepth = ProbeValueSerializer.clampDepth(
+            depthParam == null ? ProbeValueSerializer.DEFAULT_MAX_DEPTH : depthParam
+        );
+        Integer timeoutParam = optInt(params, "timeoutMs");
+        long timeoutMs = timeoutParam == null
+            ? DEFAULT_EXEC_TIMEOUT_MS
+            : Math.max(MIN_EXEC_TIMEOUT_MS, Math.min(MAIN_THREAD_TIMEOUT_MS, timeoutParam.longValue()));
+
+        byte[] dexBytes;
+        try {
+            dexBytes = ProbeDexExecutor.decodeBase64(dexBase64);
+        } catch (IllegalArgumentException e) {
+            return error("exec_dex invalid base64 payload: " + e.getMessage(), null);
+        }
+        if (dexBytes.length > ProbeDexExecutor.MAX_DEX_BYTES) {
+            return error(
+                "exec_dex DEX payload exceeds limit (" + ProbeDexExecutor.MAX_DEX_BYTES + " bytes).",
+                null
+            );
+        }
+
+        String finalThreadMode = threadMode;
+        AtomicInteger execState = new AtomicInteger(0);
+        Callable<JSONObject> task = () -> {
+            if (!execState.compareAndSet(0, 1)) {
+                return error("exec_dex cancelled before start.", null);
+            }
+            return executeDexTask(dexBytes, className, allowWrite, maxDepth, finalThreadMode);
+        };
+        return "main".equals(threadMode)
+            ? runDirectOnMainThread(task, timeoutMs, finalThreadMode, allowWrite, execState)
+            : runOnBackgroundThread(task, timeoutMs, finalThreadMode, allowWrite, execState);
+    }
+
+    private JSONObject executeDexTask(
+        byte[] dexBytes,
+        String className,
+        boolean allowWrite,
+        int maxDepth,
+        String threadMode
+    ) {
+        if (allowWrite) {
+            processMutated = true;
+        }
+        ProbeDexExecutor.ExecutionResult execResult = ProbeDexExecutor.executeDex(
+            appContext,
+            hierarchySource,
+            dexBytes,
+            className,
+            allowWrite,
+            maxDepth
+        );
+        if (allowWrite || execResult.mutated) {
+            processMutated = true;
+        }
+        try {
+            JSONObject data = new JSONObject();
+            data.put("thread", threadMode);
+            data.put("allowWrite", allowWrite);
+            data.put("execMs", execResult.execMs);
+            data.put("processMutated", processMutated);
+            if (!execResult.ok) {
+                data.put("errorType", execResult.errorType);
+                data.put("stackTrace", execResult.stackTrace);
+                return error(execResult.errorMessage, data);
+            }
+            data.put("result", execResult.jsonValue == null ? JSONObject.NULL : execResult.jsonValue);
+            data.put("resultType", execResult.resultType);
+            data.put("truncated", execResult.truncated);
+            return ok(data);
+        } catch (Throwable t) {
+            LogUtils.e(TAG, "executeDexTask response build failed", t);
+            return error("exec_dex failed: " + t.getMessage(), null);
+        }
+    }
+
+    private JSONObject runDirectOnMainThread(
+        Callable<JSONObject> task,
+        long timeoutMs,
+        String threadMode,
+        boolean allowWrite,
+        AtomicInteger execState
+    ) {
+        FutureTask<JSONObject> request = new FutureTask<>(task);
+        mainHandler.post(request);
+        try {
+            return request.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            boolean cancelledBeforeStart = execState.compareAndSet(0, 2);
+            boolean mayStillBeRunning = !cancelledBeforeStart;
+            if (mayStillBeRunning && allowWrite) {
+                processMutated = true;
+            }
+            String detail = mayStillBeRunning
+                ? " (execution already started and may still be running)."
+                : " (task did not start before timeout).";
+            return error(
+                "exec_dex timed out on main thread after " + timeoutMs + "ms" + detail,
+                buildExecErrorData(threadMode, allowWrite, true, mayStillBeRunning)
+            );
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            boolean cancelledBeforeStart = execState.compareAndSet(0, 2);
+            boolean mayStillBeRunning = !cancelledBeforeStart;
+            if (mayStillBeRunning && allowWrite) {
+                processMutated = true;
+            }
+            return error(
+                "exec_dex interrupted on main thread.",
+                buildExecErrorData(threadMode, allowWrite, false, mayStillBeRunning)
+            );
+        } catch (Exception e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            return error(
+                "exec_dex failed on main thread: " + cause,
+                buildExecErrorData(threadMode, allowWrite, false, false)
+            );
+        } finally {
+            request.cancel(false);
+            mainHandler.removeCallbacks(request);
+        }
+    }
+
+    private JSONObject runOnBackgroundThread(
+        Callable<JSONObject> task,
+        long timeoutMs,
+        String threadMode,
+        boolean allowWrite,
+        AtomicInteger execState
+    ) {
+        FutureTask<JSONObject> request = new FutureTask<>(task);
+        Thread worker = new Thread(request, "jugg-probe-exec");
+        worker.setDaemon(true);
+        worker.start();
+        try {
+            return request.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            boolean cancelledBeforeStart = execState.compareAndSet(0, 2);
+            boolean mayStillBeRunning = !cancelledBeforeStart;
+            if (mayStillBeRunning && allowWrite) {
+                processMutated = true;
+            }
+            String detail = mayStillBeRunning
+                ? " (execution already started and may still be running)."
+                : " (task did not start before timeout).";
+            return error(
+                "exec_dex timed out on background thread after " + timeoutMs + "ms" + detail,
+                buildExecErrorData(threadMode, allowWrite, true, mayStillBeRunning)
+            );
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            boolean cancelledBeforeStart = execState.compareAndSet(0, 2);
+            boolean mayStillBeRunning = !cancelledBeforeStart;
+            if (mayStillBeRunning && allowWrite) {
+                processMutated = true;
+            }
+            return error(
+                "exec_dex interrupted on background thread.",
+                buildExecErrorData(threadMode, allowWrite, false, mayStillBeRunning)
+            );
+        } catch (Exception e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            return error(
+                "exec_dex failed on background thread: " + cause,
+                buildExecErrorData(threadMode, allowWrite, false, false)
+            );
+        } finally {
+            request.cancel(true);
+        }
+    }
+
+    private JSONObject buildExecErrorData(
+        String threadMode,
+        boolean allowWrite,
+        boolean timedOut,
+        boolean mayStillBeRunning
+    ) {
+        try {
+            JSONObject data = new JSONObject();
+            data.put("thread", threadMode);
+            data.put("allowWrite", allowWrite);
+            data.put("processMutated", processMutated);
+            if (timedOut) {
+                data.put("timedOut", true);
+            }
+            if (mayStillBeRunning) {
+                data.put("mayStillBeRunning", true);
+            }
+            return data;
+        } catch (Throwable ignore) {
+            return null;
+        }
+    }
+
+    private boolean isDebuggableBuild() {
+        ApplicationInfo info = appContext == null ? null : appContext.getApplicationInfo();
+        return info != null && (info.flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
+    private boolean isAllowedPeerUid(int peerUid) {
+        return peerUid >= 0
+            && (peerUid == Process.myUid() || peerUid == SHELL_UID || peerUid == ROOT_UID);
     }
 
     private JSONObject doLayoutDump(JSONObject params) {

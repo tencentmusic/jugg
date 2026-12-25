@@ -167,7 +167,7 @@ class StandaloneRuntimeTest {
             "version", "settings", "run-config", "cache", "list-projects", "compile", "deploy", "instrument", "gradle-build",
             "get-compile-status", "remote-command", "status",
             "restart", "report-prepare", "report-upload", "devices", "tap", "layout-dump", "view-locate",
-            "view-inspect", "activity-stack", "wait-logs", "clean-reinstall",
+            "view-inspect", "activity-stack", "wait-logs", "exec", "clean-reinstall",
         )
         assertEquals(expectedCapabilities, version.data()["capabilities"])
 

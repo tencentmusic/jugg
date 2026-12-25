@@ -8,6 +8,7 @@ import com.sickworm.intellij.jugg.ai.mcp.McpJsonRpcResponse
 import com.sickworm.intellij.jugg.ai.mcp.McpToolInvoker
 import com.sickworm.intellij.jugg.ai.mcp.McpToolRegistry
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
+import com.sickworm.intellij.jugg.compiler.ICompileContext
 import com.sickworm.intellij.jugg.compiler.IIncrementalCompileFallbackChecker
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
@@ -51,6 +52,10 @@ class StandaloneProjectRuntime internal constructor(
     override val incrementalCompileFallbackChecker: IIncrementalCompileFallbackChecker = services.compilerHelper
     override val runConfigManager: IRunConfigManager = StandaloneRunConfigManager(services) { configurationRunner.isCompiling }
     override val cacheManager: ICompileCacheManager = services.cacheSnapshotStore
+    override val compileContext: ICompileContext?
+        get() = runCatching { services.compileContextManager.compileContext }
+            .onFailure { logger.debug("compileContext unavailable: ${it.message}") }
+            .getOrNull()
     val ownerChange: RuntimeOwnerChangeEvent? = services.ownerChange
 
     override fun ensureProjectInitializedForCacheCopy(): CacheCopyInitResult {

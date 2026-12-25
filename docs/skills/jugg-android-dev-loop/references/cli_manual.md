@@ -5,7 +5,7 @@ Flags accept kebab-case and camelCase, e.g. `--resource-id` / `--resourceId`.
 
 The CLI scans IDEA and standalone MCP runtimes in parallel and prefers an IDEA Runtime that owns the target project. Parallel probing bounds one scan by the slowest port instead of accumulating timeout delays from every unused Windows port. It selects an owning standalone Runtime only when no matching IDEA Runtime exists. Use `--runtime idea|standalone` to override automatic selection. A command keeps the selected Runtime for its full lifetime, including compile status polling, and does not migrate when ownership changes or another Runtime appears. If no Runtime owns the project, the CLI reuses any running standalone Runtime and automatically registers the project on its first valid request. Only when no standalone exists does it acquire the global `~/.jugg/locks/standalone.launch.lock` and start `~/.jugg/standalone/bin/jugg-standalone` or `JUGG_STANDALONE_LAUNCHER`; `JUGG_STANDALONE_LAUNCH_LOCK` can override the lock path. Standalone startup and first-project registration each have a 60-second hard timeout. Before reporting a startup timeout for a still-running daemon, the CLI performs one final Runtime discovery. If ping succeeds but `version` or `list-projects` discovery fails, the failure output includes the handshake details. After 10 seconds, the CLI prints the latest structured entry from the target project's `build/jugg/log/standlone_cli/compile_latest.log` every 10 seconds so slow database recovery and file-monitor initialization remain observable. Missing runtime logs do not interrupt startup, and displayed entries are truncated to 500 characters. Hook subprocesses set `JUGG_CALLER=hook` and only start or register standalone when `build/jugg/database/compile_context.db/complete_flag` exists. Standalone build commands initialize the current build profile on demand. The standalone-only `stop` command is local to the CLI and launcher; it does not use MCP or start a Runtime and stops all standalone projects together.
 
-Use global `--serial <adbSerial>` or `--serial=<adbSerial>` with device-related commands to override IDEA selection or standalone `ANDROID_SERIAL` for that request. The value is injected into `deploy`, `gradle-build`, `clean-reinstall`, `restart`, `instrument`, `status`, `devices`, `layout-dump`, `view-locate`, `view-inspect`, `tap`, `activity-stack`, `wait-logs`, and the `report-prepare` phase of `report`; it is not sent to non-device tools. Explicit serial matching is exact and online-only, with no fallback to another device. Reports retain the parameter for compatibility but ignore it and collect logs from all target devices. Device-targeting commands (excluding `devices` and `report`) return resolved targets in `targetDevices` (`[{serial, name, api}]`) so callers can confirm which device(s) ran.
+Use global `--serial <adbSerial>` or `--serial=<adbSerial>` with device-related commands to override IDEA selection or standalone `ANDROID_SERIAL` for that request. The value is injected into `deploy`, `gradle-build`, `clean-reinstall`, `restart`, `instrument`, `status`, `devices`, `layout-dump`, `view-locate`, `view-inspect`, `tap`, `activity-stack`, `wait-logs`, `exec`, and the `report-prepare` phase of `report`; it is not sent to non-device tools. Explicit serial matching is exact and online-only, with no fallback to another device. Reports retain the parameter for compatibility but ignore it and collect logs from all target devices. Device-targeting commands (excluding `devices` and `report`) return resolved targets in `targetDevices` (`[{serial, name, api}]`) so callers can confirm which device(s) ran.
 
 ### CLI Output Format
 
@@ -317,7 +317,21 @@ Virtual IDs use `_vid_<hash>`; selectors also accept legacy `_vir_id_`. Compose 
 |---|---|
 | `status` | Deploy readiness and pending changed-file summary |
 | `devices` | List connected devices |
+| `exec` | Compile an isolated Kotlin/Java snippet and execute it once inside the running Jugg-deployed app (heap/ViewModel inspection or opt-in state injection) |
 | `remote-command` | Execute one non-interactive command in the remote project directory without exposing SSH credentials; **requires explicit user authorization (`--confirm true`)** |
+
+### `exec`
+
+```
+python3 {SKILL_DIR}/scripts/jugg.py exec --code 'ctx.topActivity?.javaClass?.name'
+python3 {SKILL_DIR}/scripts/jugg.py exec --code 'ctx.viewModels().keys.toList()'
+python3 {SKILL_DIR}/scripts/jugg.py exec --allow-write --code 'val vm = ctx.viewModels()["PayViewModel"]; ctx.setField(vm, "debugFlag", true); "ok"'
+```
+
+- Accepts code via `--code <snippet>`, `--file <path>`, or `-` (stdin). Optional flags: `--lang kotlin|java` (default `kotlin`), `--import <fqcn>` (repeatable/comma-separated), `--thread main|background` (default `main`), `--allow-write [true|false]` (default `false`), `--depth <1..5>` (default `2`), `--timeout-ms <100..10000>` (default `5000`).
+- Compiles in strict isolation against the merged non-test project classpath (`applicationModule` first, `androidTest` excluded, cross-module `internal` visible via `-Xfriend-paths`) without touching module baselines or deploy history, and runs once via ephemeral `InMemoryDexClassLoader`.
+- Pre-bound `ctx: ProbeContext` provides `ctx.app`, `ctx.topActivity`, `ctx.viewModels()`, `ctx.rootViews()`, `ctx.field(target, name)`, `ctx.setField(target, name, value)` (requires `--allow-write`), and `ctx.call(target, name, ...args)`.
+- Never auto-retries after sending to the device. Results ≤ 16 KiB return inline in `data.result`; larger results write to `data.file`. Requires a Jugg-deployed debuggable APK embedding runtime protocol `1.2`.
 
 ### `status`
 

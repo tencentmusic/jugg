@@ -1,11 +1,11 @@
 # MCP UI Layout Verification Design
 
-> Last verified: 2026-12-19
+> Last verified: 2026-12-25
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Public Tool Boundary and Evidence Chain
 
-Verify connected Runtime capabilities via `tools/list` (`McpToolRegistry` gates both listing and dispatch). Both IDEA and Standalone currently expose all 23 registered actions, including UI observation and interaction tools. **Internal `layout-verify`, `figma-layout-verify`, and `screenshot` remain absent from `McpToolActionRegistry.defaultActions()` and are not callable public MCP tools.**
+Verify connected Runtime capabilities via `tools/list` (`McpToolRegistry` gates both listing and dispatch). Both IDEA and Standalone currently expose all 24 registered actions, including UI observation/interaction tools and on-demand `exec`. **Internal `layout-verify`, `figma-layout-verify`, and `screenshot` remain absent from `McpToolActionRegistry.defaultActions()` and are not callable public MCP tools.**
 
 Evidence chain (requires `projectDir` and one exact device; multiple implicit targets return `MULTIPLE_DEVICE`):
 
@@ -25,7 +25,7 @@ Design expectations come from Figma or another recorded source; internal `figma-
 
 ## 2. ViewHierarchy and Dragonfly Boundaries
 
-- `[ViewHierarchyClient]` `layout-dump`, `view-locate`, `view-inspect`, and element-mode `tap` query the in-app LocalSocket `ViewHierarchyServer` (main PID -> other PIDs -> legacy `jugg_vh`). **There is no `uiautomator` fallback.** Client socket read timeout is 12s for the App's 10s main-thread deadline.
+- `[ViewHierarchyClient]` `layout-dump`, `view-locate`, `view-inspect`, element-mode `tap`, and `exec` (`exec_dex`, protocol `1.2`) query the in-app LocalSocket `ViewHierarchyServer` (main PID -> other PIDs -> legacy `jugg_vh`). **There is no `uiautomator` fallback.** Client socket read timeout is 12s for the App's 10s main-thread deadline. `exec_dex` additionally requires `FLAG_DEBUGGABLE`, peer UID in `{myUid, 2000, 0}`, and `<= 1 MiB` DEX loaded into an ephemeral `InMemoryDexClassLoader(dex, appClassLoader)`.
 - `[DragonflyHierarchySource]` Sole node source for View and supported Compose nodes (relocated with private Kotlin/coroutines into Jugg's namespace; works in pure Java apps). If window enumeration fails/empties, reflected `ActivityThread`/`WindowManagerGlobal` roots provide a best-effort window list. Snapshot caps traversal at **60 levels and 5,000 nodes**; raw extraction failure invalidates `truncated`.
 - `[ComposeSemantics]` Joins host merged semantics to Dragonfly nodes by layout semantics ID before dump/selector snapshots (read-only; never invokes Compose actions). Adds clickability, first nonempty merged description, disabled state, and fallback text (`EditableText` > space-joined `Text`). Failed/ambiguous joins keep Dragonfly nodes usable.
 - `[Compose init & relocation]` First Compose enable yields one frame asynchronously via callback without blocking the main thread (expired requests cancel). A descriptor containing private `internal.dragonfly.runtime.kotlin.jvm.functions.Function3` indicates a relocation error, **not** a missing host Compose method.

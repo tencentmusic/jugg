@@ -141,3 +141,23 @@ data class EvalViewValue(
     val type: String,
     val error: String? = null,
 )
+
+/**
+ * ExecDexResult models the response from an exec_dex request.
+ */
+data class ExecDexResult(
+    val ok: Boolean,
+    val resultJson: String? = null,
+    val resultType: String? = null,
+    val truncated: Boolean = false,
+    val execMs: Long = 0L,
+    val thread: String = "main",
+    val allowWrite: Boolean = false,
+    val processMutated: Boolean = false,
+    val timedOut: Boolean = false,
+    val mayStillBeRunning: Boolean = false,
+    val errorMessage: String? = null,
+    val errorType: String? = null,
+    val stackTrace: String? = null,
+    val serverVersion: String? = null,
+)

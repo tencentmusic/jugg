@@ -39,6 +39,7 @@ class McpToolActionRegistry(
         const val RUN_CONFIG = "run-config"
         const val CACHE = "cache"
         const val WAIT_LOGS = "wait-logs"
+        const val EXEC = "exec"
     }
 
     private val actionByName: Map<String, McpToolAction> = actions.associateBy { it.toolName }
@@ -93,6 +94,7 @@ class McpToolActionRegistry(
                 RunConfigMcpToolAction(),
                 CacheMcpToolAction(),
                 WaitLogsMcpToolAction(),
+                ExecMcpToolAction(),
             )
         }
     }

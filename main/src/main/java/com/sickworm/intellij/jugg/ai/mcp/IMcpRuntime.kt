@@ -2,6 +2,7 @@ package com.sickworm.intellij.jugg.ai.mcp
 
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
+import com.sickworm.intellij.jugg.compiler.ICompileContext
 import com.sickworm.intellij.jugg.compiler.IIncrementalCompileFallbackChecker
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
@@ -35,6 +36,9 @@ interface IMcpRuntime {
 
     /** Project-scoped compilation cache manager for copy, save, restore, list, and drop operations. */
     val cacheManager: ICompileCacheManager? get() = null
+
+    /** Read-only project compile context for isolated runtime probe compilation. */
+    val compileContext: ICompileContext? get() = null
 
     /** Ensures the target project run configuration is initialized before a cross-worktree cache copy. */
     fun ensureProjectInitializedForCacheCopy(): CacheCopyInitResult = CacheCopyInitResult()
