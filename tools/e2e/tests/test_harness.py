@@ -287,6 +287,31 @@ class TestJUnitXmlAndArtifacts(unittest.TestCase):
         self.assertTrue(out_dir.is_dir())
         self.assertEqual((out_dir / "cli_stdout.txt").read_text(encoding="utf-8"), "hello world\n")
 
+    def test_artifact_collector_captures_device_diagnostics_and_standalone_log(self) -> None:
+        proj = self.tmp_dir / "demo_proj"
+        standalone_log = proj / "build" / "jugg" / "log" / "standlone_cli" / "compile_latest.log"
+        standalone_log.parent.mkdir(parents=True, exist_ok=True)
+        standalone_log.write_text("standalone compile log\n", encoding="utf-8")
+
+        class _FakeDevice:
+            def capture_diagnostics(self) -> str:
+                return "mCurrentFocus=Window{123 McpTestActivity}\n"
+
+        collector = ArtifactCollector(self.tmp_dir / "artifacts")
+        out_dir = collector.collect(
+            "tools.e2e.tests.Suite.test_device_diag",
+            project_dir=proj,
+            device=_FakeDevice(),
+        )
+        self.assertEqual(
+            (out_dir / "project_compile_latest.log").read_text(encoding="utf-8"),
+            "standalone compile log\n",
+        )
+        self.assertIn(
+            "mCurrentFocus=Window{123 McpTestActivity}",
+            (out_dir / "device_diagnostics.txt").read_text(encoding="utf-8"),
+        )
+
     def test_recording_result_captures_subtest_failures_errors_and_nonzero_exit(self) -> None:
         class _SubTestSample(unittest.TestCase):
             def test_with_failing_subtest(self) -> None:
@@ -1222,6 +1247,90 @@ class TestDevicePoolSharding(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertEqual(observed_handlers, [run_e2e._handle_sigterm])
         self.assertEqual(signal.getsignal(signal.SIGTERM), original_handler)
+
+    def test_select_shard_cases_preserves_classes_and_handles_empty_shard(self) -> None:
+        class _AlphaSuite(unittest.TestCase):
+            def test_1(self) -> None:
+                pass
+
+            def test_2(self) -> None:
+                pass
+
+            def test_3(self) -> None:
+                pass
+
+        class _BetaSuite(unittest.TestCase):
+            def test_a(self) -> None:
+                pass
+
+            def test_b(self) -> None:
+                pass
+
+        class _GammaSuite(unittest.TestCase):
+            def test_x(self) -> None:
+                pass
+
+        all_cases = [
+            _AlphaSuite("test_1"),
+            _AlphaSuite("test_2"),
+            _AlphaSuite("test_3"),
+            _BetaSuite("test_a"),
+            _BetaSuite("test_b"),
+            _GammaSuite("test_x"),
+        ]
+        shard0 = run_e2e.select_shard_cases(all_cases, shard_index=0, shard_count=2)
+        shard1 = run_e2e.select_shard_cases(all_cases, shard_index=1, shard_count=2)
+        ids0 = [c.id() for c in shard0]
+        ids1 = [c.id() for c in shard1]
+
+        # Disjoint union covers every test and keeps every class intact.
+        self.assertEqual(set(ids0) & set(ids1), set())
+        self.assertEqual(set(ids0) | set(ids1), {c.id() for c in all_cases})
+        for cls_name in ("_AlphaSuite", "_BetaSuite", "_GammaSuite"):
+            in0 = any(cls_name in tid for tid in ids0)
+            in1 = any(cls_name in tid for tid in ids1)
+            self.assertNotEqual(in0, in1, f"Class {cls_name} split across shards: {ids0} vs {ids1}")
+
+        # An empty shard exits 0 cleanly instead of failing with exit code 2.
+        xml_path = Path(tempfile.mkdtemp(prefix="jugg-e2e-empty-shard-")) / "empty.xml"
+        self.addCleanup(lambda: shutil.rmtree(str(xml_path.parent), ignore_errors=True))
+        with mock.patch.object(run_e2e, "discover_tests", return_value=[_GammaSuite("test_x")]), \
+                mock.patch("sys.stderr", io.StringIO()):
+            rc = run_e2e.main([
+                "--tier", "harness",
+                "--shard-index", "1",
+                "--shard-count", "2",
+                "--junit-xml", str(xml_path),
+            ])
+        self.assertEqual(rc, 0)
+        self.assertTrue(xml_path.is_file())
+        self.assertEqual(ET.parse(str(xml_path)).getroot().attrib["tests"], "0")
+
+    def test_wake_and_unlock_omits_keycode_menu(self) -> None:
+        dev = AdbDevice("emulator-5554", adb_path="/fake/adb")
+        sent: list[object] = []
+        with mock.patch.object(dev, "shell", side_effect=lambda cmd, **_kw: sent.append(cmd)):
+            dev.wake_and_unlock()
+        self.assertIn("input keyevent KEYCODE_WAKEUP", sent)
+        self.assertIn("wm dismiss-keyguard", sent)
+        self.assertFalse(any("82" in str(c) or "MENU" in str(c) for c in sent))
+
+    def test_from_demo_project_enables_gradle_build_cache_cleanly(self) -> None:
+        import subprocess as _subprocess
+
+        ws = ProjectWorkspace.from_demo_project(repo_root=run_e2e.REPO_ROOT)
+        self.addCleanup(ws.close)
+        props = ws.read_text("gradle.properties")
+        self.assertIn("org.gradle.caching=true", props)
+        # Injected before initial commit so git working tree starts clean.
+        status = _subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(ws.project_dir),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(status.stdout.strip(), "")
 
 
 class TestRealProcessStandaloneSmoke(E2eTestCase):

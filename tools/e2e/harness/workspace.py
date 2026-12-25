@@ -115,6 +115,7 @@ class ProjectWorkspace:
         init_git: bool = True,
         keep_dir: bool = False,
         base_dir: Optional[Path] = None,
+        enable_gradle_build_cache: bool = True,
     ) -> ProjectWorkspace:
         """Create an isolated copy of ``android_demo_project`` ready for E2E runs."""
         root = DEFAULT_REPO_ROOT if repo_root is None else Path(repo_root).resolve()
@@ -136,6 +137,20 @@ class ProjectWorkspace:
             gradlew = project_dir / "gradlew"
             if gradlew.is_file() and sys.platform != "win32":
                 gradlew.chmod(gradlew.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+            if enable_gradle_build_cache:
+                gradle_props = project_dir / "gradle.properties"
+                if gradle_props.is_file():
+                    props_text = gradle_props.read_text(encoding="utf-8", errors="replace")
+                    if "org.gradle.caching=" not in props_text:
+                        suffix = "" if props_text.endswith("\n") else "\n"
+                        gradle_props.write_text(
+                            props_text
+                            + suffix
+                            + "\n# Reuse local Gradle build cache across isolated E2E workspaces.\n"
+                            + "org.gradle.caching=true\n",
+                            encoding="utf-8",
+                        )
 
             sdk_dir = _resolve_android_sdk_dir(root)
             if sdk_dir:

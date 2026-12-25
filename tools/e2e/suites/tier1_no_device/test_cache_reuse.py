@@ -84,13 +84,10 @@ def _replace_in_file(path: Path, old: str, new: str) -> None:
     path.write_text(content.replace(old, new, 1), encoding="utf-8")
 
 
-class TestCacheReuse(E2eTestCase):
-    """Tier 1 (no-device) E2E suite for cross-worktree cache copy and branch snapshot recovery.
+class _CacheReuseBase(E2eTestCase):
+    """Shared clean full-Gradle baseline and worktree helpers for Tier 1 cache reuse classes."""
 
-    Shares one clean full-Gradle baseline in ``cls.workspace`` across the class so each test
-    seeds isolated linked worktrees in seconds instead of paying full Gradle startup per case.
-    """
-
+    _worker_prefix: str = "tier1_cache_reuse"
     workspace: ProjectWorkspace
     worker: IsolatedWorker
     client: JuggClient
@@ -107,7 +104,7 @@ class TestCacheReuse(E2eTestCase):
                 repo_root=ctx.repo_root,
                 keep_dir=ctx.keep_artifacts,
             )
-            cls.worker = IsolatedWorker(ctx=ctx, name="tier1_cache_reuse")
+            cls.worker = IsolatedWorker(ctx=ctx, name=cls._worker_prefix)
             cls.client = JuggClient(cls.worker, project_dir=cls.workspace.project_dir)
 
             cls.baseline_result = cls.client.compile(
@@ -120,7 +117,7 @@ class TestCacheReuse(E2eTestCase):
                 or cls.baseline_result.data.get("runResult", {}).get("isGradleCompile") is not True
             ):
                 raise RuntimeError(
-                    "Baseline full compile failed in TestCacheReuse.setUpClass: "
+                    f"Baseline full compile failed in {cls.__name__}.setUpClass: "
                     f"rc={cls.baseline_result.returncode}, "
                     f"message={cls.baseline_result.message!r}\n"
                     f"STDOUT:\n{cls.baseline_result.stdout}\n"
@@ -213,6 +210,12 @@ class TestCacheReuse(E2eTestCase):
         self.assert_cli_ok(copy_res, f"cache copy ({label})")
         self.assertEqual(copy_res.data.get("outcome"), "copied", copy_res.stdout)
         return wt_client
+
+
+class TestCacheReuseWorktreeCopy(_CacheReuseBase):
+    """Tier 1 (no-device) E2E suite for cross-worktree cache copy and safety boundaries."""
+
+    _worker_prefix = "tier1_cache_copy"
 
     def test_01_clean_main_worktree_copy_and_independent_incremental_compile(self) -> None:
         """T1-01: Clean main A -> copy into worktrees B & C -> independent incremental compiles after removing A/build."""
@@ -368,6 +371,12 @@ class TestCacheReuse(E2eTestCase):
                     shutil.rmtree(dirty_wt_parent, ignore_errors=True)
             else:
                 shutil.rmtree(dirty_wt_parent, ignore_errors=True)
+
+
+class TestCacheReuseBranchSnapshots(_CacheReuseBase):
+    """Tier 1 (no-device) E2E suite for branch snapshots, quotas, and rejection boundaries."""
+
+    _worker_prefix = "tier1_cache_snaps"
 
     def test_03_clean_main_save_auto_recover_drop_and_hot_tx_recovery(self) -> None:
         """T1-03: Save snapshot, wipe active cache, verify status stays read-only, auto-recover, drop, and hot tx replay."""
@@ -791,15 +800,20 @@ class TestCacheReuse(E2eTestCase):
         finally:
             self._remove_linked_worktrees(wt_parent, created)
 
+
+class TestCacheReuseVariantsAndCommands(E2eTestCase):
+    """Tier 1 (no-device) E2E suite for same-branch multi-command slots and multi-flavor auto-recovery."""
+
     def test_07_same_branch_multi_command_slots_targeted_restore_and_no_cli_auto_backup(self) -> None:
         """T1-07: Same-variant distinct compile commands keep separate default slots, no-arg restore targets current config, and CLI never auto-backs up."""
+        base_ws = self.create_demo_workspace()
         wt_parent = Path(tempfile.mkdtemp(prefix="jugg_e2e_t107_"))
-        created: List[Tuple[Path, str]] = []
+        wt_dir = wt_parent / "wt_t107"
         iso_worker = self.create_worker(name="t107_multi_cmd_slots")
         gradlew = "gradlew.bat" if sys.platform == "win32" else "./gradlew"
         try:
-            wt = self._create_linked_worktree(wt_parent, "wt_t107", "e2e/t107-multi-cmd")
-            created.append((wt, "e2e/t107-multi-cmd"))
+            _run_git(base_ws.project_dir, "worktree", "add", "-b", "e2e/t107-multi-cmd", str(wt_dir))
+            wt = wt_dir
             wt_client = JuggClient(iso_worker, project_dir=wt)
 
             # Invalid policy value must be rejected without mutating settings.
@@ -892,7 +906,9 @@ class TestCacheReuse(E2eTestCase):
             _, java_bytes = _read_compiled_class_bytes(wt, "E2eJavaProbe.class")
             self.assertIn(b"java_t107_env1_after_restore", java_bytes)
         finally:
-            self._remove_linked_worktrees(wt_parent, created)
+            _run_git(base_ws.project_dir, "worktree", "remove", "--force", str(wt_dir), check=False)
+            _run_git(base_ws.project_dir, "branch", "-D", "e2e/t107-multi-cmd", check=False)
+            shutil.rmtree(wt_parent, ignore_errors=True)
 
     def test_08_multi_flavor_roundtrip_auto_recovery_and_isolation(self) -> None:
         """T1-08: Multi-flavor (freeDebug <-> proDebug) cache snapshots auto-recover on compile without Gradle or leakage."""

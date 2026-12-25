@@ -257,12 +257,61 @@ class AdbDevice:
         for command in (
             "input keyevent KEYCODE_WAKEUP",
             "wm dismiss-keyguard",
-            "input keyevent 82",
         ):
             try:
                 self.shell(command, timeout=10, check=False)
             except (OSError, subprocess.SubprocessError):
                 pass
+
+    def capture_diagnostics(self, *, logcat_lines: int = 250) -> str:
+        """Capture lightweight device-side failure diagnostics (focus, top activity, logcat)."""
+        sections: list[str] = [f"serial: {self.serial}"]
+
+        def _capture_filtered(
+            title: str,
+            cmd: Sequence[str],
+            keywords: tuple[str, ...],
+            max_lines: int = 40,
+        ) -> None:
+            try:
+                proc = self.shell(cmd, timeout=10, check=False)
+                raw = proc.stdout or ""
+                matched = [
+                    line.strip()
+                    for line in raw.splitlines()
+                    if any(key in line for key in keywords)
+                ]
+                if not matched and proc.stderr:
+                    matched = [f"stderr: {proc.stderr.strip()}"]
+                sections.append(f"=== {title} (rc={proc.returncode}) ===")
+                sections.append("\n".join(matched[:max_lines]) if matched else "(no matching lines)")
+            except (OSError, subprocess.SubprocessError) as exc:
+                sections.append(f"=== {title} ===\nerror: {exc}")
+
+        _capture_filtered(
+            "dumpsys window focus",
+            ["dumpsys", "window", "windows"],
+            (
+                "mCurrentFocus",
+                "mFocusedApp",
+                "mHoldScreenWindow",
+                "mObscuringWindow",
+                "isStatusBarKeyguard",
+            ),
+        )
+        _capture_filtered(
+            "dumpsys activity top",
+            ["dumpsys", "activity", "activities"],
+            ("topResumedActivity", "mResumedActivity", "mFocusedActivity"),
+        )
+        try:
+            logcat_text = self.logcat_dump(lines=logcat_lines, timeout=10)
+            sections.append(f"=== logcat tail ({logcat_lines} lines) ===")
+            sections.append(logcat_text.rstrip() if logcat_text else "(empty)")
+        except (OSError, subprocess.SubprocessError) as exc:
+            sections.append(f"=== logcat tail ===\nerror: {exc}")
+
+        return "\n".join(sections) + "\n"
 
     def wait_boot_completed(
         self,

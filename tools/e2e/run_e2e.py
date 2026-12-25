@@ -532,6 +532,36 @@ def _pack_groups_into_buckets(
     return [bucket for bucket in buckets if bucket]
 
 
+def select_shard_cases(
+    cases: Sequence[unittest.TestCase],
+    *,
+    shard_index: int,
+    shard_count: int,
+) -> List[unittest.TestCase]:
+    """Select one deterministic class-preserving static shard from ``cases``.
+
+    Uses greedy LPT packing over test classes so every class keeps its shared baseline
+    together and newly added suites are automatically distributed across CI matrix shards.
+    """
+    if shard_count < 1:
+        raise ValueError(f"shard_count must be >= 1, got {shard_count}")
+    if shard_index < 0 or shard_index >= shard_count:
+        raise ValueError(
+            f"shard_index must be in [0, {shard_count - 1}], got {shard_index}"
+        )
+    if shard_count == 1:
+        return list(cases)
+
+    class_groups = group_cases_by_class(cases)
+    buckets: List[List[str]] = [[] for _ in range(shard_count)]
+    ordered = sorted(class_groups.items(), key=lambda item: (-len(item[1]), item[0]))
+    for _, test_ids in ordered:
+        smallest = min(buckets, key=len)
+        smallest.extend(test_ids)
+    selected_ids = set(buckets[shard_index])
+    return [case for case in cases if case.id() in selected_ids]
+
+
 def plan_execution_stages(
     class_groups: Mapping[str, Sequence[str]],
     *,
@@ -851,6 +881,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Number of parallel test shard workers (default: 1).",
     )
     parser.add_argument(
+        "--shard-index",
+        type=int,
+        default=None,
+        help="0-based static shard index for cross-runner CI sharding (requires --shard-count).",
+    )
+    parser.add_argument(
+        "--shard-count",
+        type=int,
+        default=1,
+        help="Total number of static cross-runner shards (default: 1).",
+    )
+    parser.add_argument(
         "--serial",
         action="append",
         default=[],
@@ -906,6 +948,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.workers < 1:
             print("ERROR: --workers must be >= 1", file=sys.stderr)
             return 2
+        if args.shard_count < 1:
+            print("ERROR: --shard-count must be >= 1", file=sys.stderr)
+            return 2
+        if args.shard_count > 1 and args.shard_index is None:
+            print("ERROR: --shard-index is required when --shard-count > 1", file=sys.stderr)
+            return 2
+        if args.shard_index is not None and not (0 <= args.shard_index < args.shard_count):
+            print(
+                f"ERROR: --shard-index must be in [0, {args.shard_count - 1}], got {args.shard_index}",
+                file=sys.stderr,
+            )
+            return 2
 
         suites = parse_suites(args.suite)
         args.suite = suites
@@ -927,6 +981,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 file=sys.stderr,
             )
             return 2
+
+        if args.shard_count > 1 and not args._test_ids_file:
+            assert args.shard_index is not None
+            total_before_shard = len(cases)
+            cases = select_shard_cases(
+                cases,
+                shard_index=args.shard_index,
+                shard_count=args.shard_count,
+            )
+            if not cases:
+                if args.junit_xml:
+                    write_junit_xml(Path(args.junit_xml), [], suite_name=f"jugg-e2e-{args.tier}")
+                print(
+                    f"[e2e] Shard {args.shard_index + 1}/{args.shard_count}: "
+                    f"0 of {total_before_shard} test(s) assigned; skipping.",
+                    file=sys.stderr,
+                )
+                return 0
 
         if args.list:
             stages = plan_execution_stages(
@@ -953,6 +1025,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         set_runtime_context(ctx)
 
+        run_started = time.monotonic()
         if args._test_ids_file or args.workers == 1 or len(cases) <= 1:
             records = _run_in_process(cases, verbose=args.verbose)
         else:
@@ -966,6 +1039,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 records = _run_in_process(cases, verbose=args.verbose)
             else:
                 records = _run_execution_stages(stages, args)
+        wall_time = max(0.0, time.monotonic() - run_started)
 
         if args._records_json:
             out_records = Path(args._records_json)
@@ -987,7 +1061,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not args._records_json:
             print(
                 f"[e2e] Summary: total={len(records)} passed={passed} "
-                f"failures={failures} errors={errors} skipped={skipped} time={total_time:.2f}s",
+                f"failures={failures} errors={errors} skipped={skipped} "
+                f"time={total_time:.2f}s wall={wall_time:.2f}s",
                 file=sys.stderr,
             )
 

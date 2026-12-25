@@ -62,6 +62,7 @@ class E2eTestCase(unittest.TestCase):
         self.e2e_ctx: E2eRuntimeContext = get_runtime_context()
         self._e2e_workers: list[IsolatedWorker] = []
         self._e2e_workspaces: list[ProjectWorkspace] = []
+        self._e2e_devices: list[Any] = []
         self._e2e_extra_texts: dict[str, str] = {}
         self._e2e_artifacts_collected = False
 
@@ -184,11 +185,15 @@ class E2eTestCase(unittest.TestCase):
         collector = ArtifactCollector(self.e2e_ctx.artifacts_dir)
         test_id = self.id()
         primary_project = self._e2e_workspaces[0].project_dir if self._e2e_workspaces else None
+        primary_device = self._e2e_devices[0] if self._e2e_devices else getattr(self, "device", None)
+        if primary_device is not None and not hasattr(primary_device, "capture_diagnostics"):
+            primary_device = None
         if not self._e2e_workers:
-            if primary_project is not None or self._e2e_extra_texts:
+            if primary_project is not None or primary_device is not None or self._e2e_extra_texts:
                 collector.collect(
                     test_id,
                     project_dir=primary_project,
+                    device=primary_device,
                     extra_texts=self._e2e_extra_texts or None,
                 )
             return
@@ -198,6 +203,7 @@ class E2eTestCase(unittest.TestCase):
                 test_id,
                 worker=worker,
                 project_dir=primary_project,
+                device=primary_device if idx == 0 else None,
                 extra_texts=self._e2e_extra_texts if idx == 0 else None,
                 subdir_suffix=suffix,
             )

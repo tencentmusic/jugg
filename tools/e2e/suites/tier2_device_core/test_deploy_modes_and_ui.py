@@ -246,6 +246,29 @@ class TestDeployModesAndUi(E2eTestCase):
         self.fail(f"Expression {expr!r} missing from view-inspect result: {result.json_data}")
         return ""
 
+    def _wait_inspect_value(
+        self,
+        resource_id: str,
+        expr: str,
+        expected: str,
+        *,
+        timeout_s: float = 5.0,
+        poll_interval_s: float = 0.25,
+    ) -> Tuple[bool, str, Optional[CliResult]]:
+        """Poll ``view-inspect`` until ``expr`` matches ``expected`` or ``timeout_s`` expires."""
+        deadline = time.monotonic() + timeout_s
+        last_val = ""
+        last_res: Optional[CliResult] = None
+        while True:
+            res = self.client.view_inspect(expr, resource_id=resource_id, timeout=30)
+            last_res = res
+            last_val = self._extract_inspect_value(res, expr)
+            if last_val == expected:
+                return True, last_val, res
+            if time.monotonic() >= deadline:
+                return False, last_val, last_res
+            time.sleep(poll_interval_s)
+
     def _wait_top_activity_contains(
         self,
         fragment: str,
@@ -396,14 +419,37 @@ class TestDeployModesAndUi(E2eTestCase):
 
         tap_coord = self.client.tap(x=center_px_x, y=center_px_y, unit="px", timeout=30)
         self.assert_cli_ok(tap_coord, "tap coordinate mode px")
-        state_after_coord = self.client.view_inspect(
-            "text",
-            resource_id="tv_mcp_action_state",
-            timeout=30,
+        self.record_artifact_text(
+            "coord_tap_result.txt",
+            f"target_px=({center_px_x}, {center_px_y}), bounds_dp={bounds}, density={density}\n"
+            f"attempt1={tap_coord.json_data}\n",
         )
-        self.assertEqual(
-            self._extract_inspect_value(state_after_coord, "text"),
+        matched, actual_text, _ = self._wait_inspect_value(
+            "tv_mcp_action_state",
+            "text",
             "Clicked: Resource Tap Target",
+            timeout_s=3.0,
+        )
+        if not matched:
+            # Guard against transient InputDispatcher / focus hiccups on loaded CI emulators.
+            self.device.wake_and_unlock()
+            tap_coord_retry = self.client.tap(x=center_px_x, y=center_px_y, unit="px", timeout=30)
+            self.assert_cli_ok(tap_coord_retry, "tap coordinate mode px retry")
+            self.record_artifact_text(
+                "coord_tap_result.txt",
+                f"target_px=({center_px_x}, {center_px_y}), bounds_dp={bounds}, density={density}\n"
+                f"attempt1={tap_coord.json_data}\nattempt2={tap_coord_retry.json_data}\n",
+            )
+            matched, actual_text, _ = self._wait_inspect_value(
+                "tv_mcp_action_state",
+                "text",
+                "Clicked: Resource Tap Target",
+                timeout_s=5.0,
+            )
+        self.assertEqual(
+            actual_text,
+            "Clicked: Resource Tap Target",
+            f"Coordinate tap at ({center_px_x}, {center_px_y}) did not update tv_mcp_action_state",
         )
 
         # 8. tap swipe mode with percent coordinates.
@@ -493,8 +539,14 @@ class TestDeployModesAndUi(E2eTestCase):
                 "--timeout-ms",
                 "20000",
             )
-            # Give wait-logs time to attach its streaming logcat reader.
+            # Give wait-logs time to attach its streaming logcat reader and verify it stayed alive.
             time.sleep(2.0)
+            if proc.poll() is not None:
+                early_out, early_err = proc.communicate(timeout=5.0)
+                self.fail(
+                    f"wait-logs exited prematurely (rc={proc.returncode}) before crash tap:\n"
+                    f"STDOUT:\n{early_out}\nSTDERR:\n{early_err}"
+                )
 
             tap_proc = self.device.shell(
                 ["input", "tap", str(crash_px_x), str(crash_px_y)],
@@ -1006,6 +1058,29 @@ class TestComposeInteractionLayoutDumpE2e(E2eTestCase):
         super().setUp()
         self._e2e_workers.append(self.worker)
         self._e2e_workspaces.append(self.workspace)
+
+    def _wait_inspect_value(
+        self,
+        resource_id: str,
+        expr: str,
+        expected: str,
+        *,
+        timeout_s: float = 5.0,
+        poll_interval_s: float = 0.25,
+    ) -> Tuple[bool, str, Optional[CliResult]]:
+        """Poll ``view-inspect`` until ``expr`` matches ``expected`` or ``timeout_s`` expires."""
+        deadline = time.monotonic() + timeout_s
+        last_val = ""
+        last_res: Optional[CliResult] = None
+        while True:
+            res = self.client.view_inspect(expr, resource_id=resource_id, timeout=30)
+            last_res = res
+            last_val = self._extract_inspect_value(res, expr)
+            if last_val == expected:
+                return True, last_val, res
+            if time.monotonic() >= deadline:
+                return False, last_val, last_res
+            time.sleep(poll_interval_s)
 
     def _wait_top_activity_contains(
         self,

@@ -26,11 +26,12 @@ Entry points (`98_code_map.md`): `jugg.py`, `jugglib.py` (`CliConfig`, `load_con
 
 ### Standalone Runner (`tools/e2e/run_e2e.py`)
 
-Python 3.7+ stdlib (`--list` dry discovery). Tiers: `harness` (`tools/e2e/tests/`), `1` (`tier1_no_device/`), `2` (`tier2_device_core/`: deploy, DataBinding, Git recovery, instrumentation, minify, custom sign, `report`), `3` (`tier3_extended/`: Unicode/flavors/SO, KMP Compose, Hilt/splits, multi-device, Kotlin/AGP, hooks/remote, fault/idle), `all`.
+Python 3.7+ stdlib (`--list` dry discovery). Tiers: `harness` (`tools/e2e/tests/`), `1` (`tier1_no_device/`: compile/CLI, settings, lifecycle, bundle, file changes, cache reuse, `report`), `2` (`tier2_device_core/`: deploy, DataBinding, Git recovery, instrumentation, minify, custom sign), `3` (`tier3_extended/`: Unicode/flavors/SO, KMP Compose, Hilt/splits, multi-device, Kotlin/AGP, hooks/remote, fault/idle), `all`.
 
-- **Lane sharding (`--workers N`)**: Keeps classes intact (baseline reuse), runs 3 sequential lanes, merges JUnit XML: `no_device` (`min(workers, classCount)`), `single_device` (`min(workers, max(1, len(serials)), classCount)`, disjoint `--serial`/worker), `exclusive_multi_device` (`test_multi_device` alone last with all `--serial`).
+- **Lane & static sharding (`--workers N`, `--shard-index K --shard-count M`)**: Keeps classes intact (baseline reuse). Static shards (`select_shard_cases`) split classes across CI runners via LPT packing (empty shards exit 0). Within a runner, `--workers N` runs 3 sequential lanes and merges JUnit XML: `no_device` (`min(workers, classCount)`), `single_device` (`min(workers, max(1, len(serials)), classCount)`, disjoint `--serial`), `exclusive_multi_device` (`test_multi_device` alone last with all `--serial`).
+- **Workspace cache & failure diagnostics**: `ProjectWorkspace.from_demo_project` enables local `org.gradle.caching=true` before initial commit; `ArtifactCollector` captures `device_diagnostics.txt` (`mCurrentFocus`, top activity, `logcat`) on device failures.
 - **Hooks & Gradle/CI**: Idle shutdown: `jugg.daemon.idle.{timeout,recheck}.ms` / `JUGG_DAEMON_IDLE_{TIMEOUT,RECHECK}_MS` (prop > env; overrides 4h). Tier 3 flags: `-PjuggFlavorFixture` (`free`/`pro`), `-PjuggNativeFixture` (`-PjuggNdkVersion`/`-PjuggCmakeVersion`).
-  - `cmd_line/build.gradle`: `:cmd_line:e2e{Harness,Tier1,Tier2,Tier3,All}` (decoupled from `test`/`check`; `e2eTier1`/`e2eAll`/`-Pe2eMode=bundle` depend on `:cmd_line:standaloneBundle`), `-Pe2e{Python,Workers,Serial,Filter,Suite,Mode,JunitXml,Verbose}`. CI (`e2e-standalone.yml`): PR (`harness`+T1), nightly (T1+T2), `workflow_dispatch`.
+  - `cmd_line/build.gradle`: `:cmd_line:e2e{Harness,Tier1,Tier2,Tier3,All}` (decoupled from `test`/`check`; `e2eTier1`/`e2eAll`/`-Pe2eMode=bundle` depend on `:cmd_line:standaloneBundle`), `-Pe2e{Python,Workers,Serial,Filter,Suite,Mode,JunitXml,Verbose}`. CI (`e2e-standalone.yml`): PR (`harness`+T1), nightly (T1 + 2-shard `aosp_atd` T2 matrix), `workflow_dispatch`.
 
 ## 3. IDE Lightweight E2E (`IdeE2eServer`)
 

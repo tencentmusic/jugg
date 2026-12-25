@@ -9,6 +9,9 @@ on:
       - "docs/skills/jugg-android-dev-loop/**"
       - "docs/skills/hooks/**"
       - "main/src/main/java/com/sickworm/intellij/jugg/ai/mcp/**"
+      - "main/src/main/java/com/sickworm/intellij/jugg/project/runtime/**"
+      - "main/src/main/java/com/sickworm/intellij/jugg/compiler/**"
+      - "main/src/main/java/com/sickworm/intellij/jugg/deploy/**"
   schedule:
     - cron: "0 20 * * *"
   workflow_dispatch:
@@ -178,12 +181,16 @@ jobs:
           retention-days: 14
 
   e2e-device:
-    name: Standalone E2E (Android Emulator)
+    name: Standalone E2E (Android Emulator, shard ${{ matrix.shard }})
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && (inputs.tier == '2' || inputs.tier == '3' || inputs.tier == 'all'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(github.event_name == 'schedule' && '[0, 1]' || '[0]') }}
 
     steps:
       - name: Check out repository
@@ -239,13 +246,15 @@ jobs:
         env:
           E2E_TIER: ${{ github.event_name == 'workflow_dispatch' && inputs.tier || '2' }}
           E2E_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'dist' }}
-          E2E_WORKERS: ${{ github.event_name == 'workflow_dispatch' && inputs.workers || '2' }}
+          E2E_WORKERS: ${{ github.event_name == 'workflow_dispatch' && inputs.workers || '1' }}
+          E2E_SHARD_INDEX: ${{ matrix.shard }}
+          E2E_SHARD_COUNT: ${{ github.event_name == 'schedule' && '2' || '1' }}
           E2E_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.suite || '' }}
           E2E_FILTER: ${{ github.event_name == 'workflow_dispatch' && inputs.filter || '' }}
         with:
           api-level: 33
           arch: x86_64
-          target: google_apis
+          target: aosp_atd
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
@@ -256,8 +265,10 @@ jobs:
             --tier "$E2E_TIER"
             --mode "$E2E_MODE"
             --workers "$E2E_WORKERS"
-            --junit-xml "cmd_line/build/test-results/e2e/device-tier-${E2E_TIER}.xml"
-            --artifacts-dir "cmd_line/build/e2e-artifacts/device-tier-${E2E_TIER}"
+            --shard-index "$E2E_SHARD_INDEX"
+            --shard-count "$E2E_SHARD_COUNT"
+            --junit-xml "cmd_line/build/test-results/e2e/device-tier-${E2E_TIER}-shard-${E2E_SHARD_INDEX}.xml"
+            --artifacts-dir "cmd_line/build/e2e-artifacts/device-tier-${E2E_TIER}-shard-${E2E_SHARD_INDEX}"
             --verbose
             --suite="$E2E_SUITE"
             --filter="$E2E_FILTER"
@@ -266,7 +277,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-device-junit
+          name: e2e-device-junit-shard-${{ matrix.shard }}
           path: cmd_line/build/test-results/e2e/*.xml
           if-no-files-found: ignore
           retention-days: 14
@@ -275,7 +286,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-device-failure-artifacts
+          name: e2e-device-failure-artifacts-shard-${{ matrix.shard }}
           path: cmd_line/build/e2e-artifacts
           if-no-files-found: ignore
           retention-days: 14

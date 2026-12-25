@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 import shutil
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 from .worker import IsolatedWorker
 
@@ -44,6 +44,7 @@ class ArtifactCollector:
         *,
         worker: Optional[IsolatedWorker] = None,
         project_dir: Optional[Union[Path, str]] = None,
+        device: Optional[Any] = None,
         extra_texts: Optional[dict[str, str]] = None,
         extra_files: Optional[dict[str, Union[Path, str]]] = None,
         subdir_suffix: Optional[str] = None,
@@ -83,14 +84,29 @@ class ArtifactCollector:
 
         if project_dir is not None:
             proj = Path(project_dir)
-            _copy_if_file(
-                proj / "build" / "jugg" / "log" / "compile_latest.log",
+            if not _copy_if_file(
+                proj / "build" / "jugg" / "log" / "standlone_cli" / "compile_latest.log",
                 out_dir / "project_compile_latest.log",
-            )
+            ):
+                _copy_if_file(
+                    proj / "build" / "jugg" / "log" / "compile_latest.log",
+                    out_dir / "project_compile_latest.log",
+                )
             _copy_if_file(
                 proj / "build" / "jugg" / "config" / "current_run_configuration.json",
                 out_dir / "current_run_configuration.json",
             )
+
+        if device is not None and hasattr(device, "capture_diagnostics"):
+            try:
+                diag_text = str(device.capture_diagnostics())
+                (out_dir / "device_diagnostics.txt").write_text(
+                    diag_text,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+            except Exception:
+                pass
 
         if extra_texts:
             for name, content in extra_texts.items():
