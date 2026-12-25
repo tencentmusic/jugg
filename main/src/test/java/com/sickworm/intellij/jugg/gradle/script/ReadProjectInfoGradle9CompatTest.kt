@@ -805,6 +805,212 @@ class ReadProjectInfoGradle9CompatTest : ReadProjectInfoGradleCompatTestBase() {
         }
     }
 
+    @Test
+    fun generatedScript_shouldCollectSubprojectDependenciesUnderParallelExecutionFromAppTerminalTask() {
+        val fixtureDir = Files.createTempDirectory("jugg_gradle_fixture_9_2_1_parallel_lock").toFile()
+        try {
+            val localRepo = File(fixtureDir, "local-repo")
+            val processorJar = File(localRepo, "com/example/fake-processor/1.0.0/fake-processor-1.0.0.jar")
+            createMinimalJar(processorJar)
+            writeFile(
+                File(localRepo, "com/example/fake-processor/1.0.0/fake-processor-1.0.0.pom"),
+                """
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example</groupId>
+                  <artifactId>fake-processor</artifactId>
+                  <version>1.0.0</version>
+                </project>
+                """.trimIndent(),
+            )
+            createMinimalJar(File(fixtureDir, "core_ui/libs/core_ui.jar"))
+            writeFile(
+                File(fixtureDir, "settings.gradle"),
+                """
+                rootProject.name = 'gradle9-parallel-lock-fixture'
+                include ':app', ':core_ui', ':core_base'
+                """.trimIndent(),
+            )
+            writeFile(
+                File(fixtureDir, "gradle.properties"),
+                "org.gradle.parallel=true\n",
+            )
+            writeFile(
+                File(fixtureDir, "build.gradle"),
+                """
+                subprojects {
+                    apply plugin: 'java-library'
+                    repositories {
+                        maven { url = uri(rootProject.file('local-repo')) }
+                    }
+                    java {
+                        sourceCompatibility = JavaVersion.VERSION_11
+                        targetCompatibility = JavaVersion.VERSION_11
+                    }
+                }
+                """.trimIndent(),
+            )
+            writeFile(File(fixtureDir, "core_base/build.gradle"), "")
+            writeFile(
+                File(fixtureDir, "core_ui/build.gradle"),
+                """
+                dependencies {
+                    implementation project(':core_base')
+                    implementation files('libs/core_ui.jar')
+                    annotationProcessor 'com.example:fake-processor:1.0.0'
+                }
+                """.trimIndent(),
+            )
+            writeFile(
+                File(fixtureDir, "app/build.gradle"),
+                """
+                dependencies {
+                    implementation project(':core_ui')
+                }
+                tasks.register('demoAppTask') {
+                    doLast {
+                        println 'demo-app-done'
+                    }
+                }
+                """.trimIndent(),
+            )
+            writeWrapper(fixtureDir, gradleVersion)
+            val initScript = copyGeneratedInitScript(fixtureDir)
+
+            val result = runGradle(
+                fixtureDir,
+                ":app:demoAppTask",
+                "-I", initScript.absolutePath,
+                "--parallel",
+                "--console=plain",
+                "--no-daemon",
+            )
+
+            assertEquals(0, result.exitCode, "Gradle $gradleVersion parallel build failed.\n${result.output}")
+            assertFalse(
+                result.output.contains("without an exclusive lock"),
+                "readProjectInfo must not resolve subproject configurations without an exclusive lock.\n${result.output}",
+            )
+            assertFalse(
+                result.output.contains("Jugg: WARNING:"),
+                "Parallel subproject dependency collection must complete without partial failure warnings.\n${result.output}",
+            )
+            val outputFile = JuggPathManager(fixtureDir).gradleProjectInfoFile
+            val projectInfo = ProjectInfoSerializer(outputFile, mock(Logger::class.java)).load(isSkipVersionCheck = true)
+            assertNotNull(projectInfo, result.output)
+            val coreUi = projectInfo.modules.getValue("core_ui")
+            assertTrue(
+                coreUi.moduleDependencies.any { it.moduleName == "core_base" },
+                "core_ui must retain module dependency core_base: ${coreUi.moduleDependencies}\n${result.output}",
+            )
+            assertTrue(
+                coreUi.libraryDependencies.any { it.file.name == "core_ui.jar" },
+                "core_ui must retain library dependency core_ui.jar: ${coreUi.libraryDependencies}\n${result.output}",
+            )
+            assertTrue(
+                coreUi.annotationProcessorDependencies.any { it.file.name == "fake-processor-1.0.0.jar" },
+                "core_ui must retain annotationProcessor dependency: ${coreUi.annotationProcessorDependencies}\n${result.output}",
+            )
+            assertTrue(
+                coreUi.runtimeLibraryDependencies.any { it.file.name == "core_ui.jar" },
+                "core_ui must retain runtime library dependency: ${coreUi.runtimeLibraryDependencies}\n${result.output}",
+            )
+        } finally {
+            fixtureDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun generatedScript_shouldRetainCompileDependenciesWhenAnnotationProcessorResolutionFails() {
+        val fixtureDir = Files.createTempDirectory("jugg_gradle_fixture_9_2_1_ap_isolation").toFile()
+        try {
+            createMinimalJar(File(fixtureDir, "core_ui/libs/core_ui.jar"))
+            writeFile(
+                File(fixtureDir, "settings.gradle"),
+                """
+                rootProject.name = 'gradle9-ap-isolation-fixture'
+                include ':app', ':core_ui', ':core_base'
+                """.trimIndent(),
+            )
+            writeFile(
+                File(fixtureDir, "build.gradle"),
+                """
+                subprojects {
+                    apply plugin: 'java-library'
+                    java {
+                        sourceCompatibility = JavaVersion.VERSION_11
+                        targetCompatibility = JavaVersion.VERSION_11
+                    }
+                }
+                """.trimIndent(),
+            )
+            writeFile(File(fixtureDir, "core_base/build.gradle"), "")
+            writeFile(
+                File(fixtureDir, "core_ui/build.gradle"),
+                """
+                dependencies {
+                    implementation project(':core_base')
+                    implementation files('libs/core_ui.jar')
+                    annotationProcessor files('libs/core_ui.jar')
+                }
+                configurations.named('annotationProcessor') {
+                    incoming.beforeResolve {
+                        throw new GradleException('simulated annotationProcessor resolution failure')
+                    }
+                }
+                """.trimIndent(),
+            )
+            writeFile(
+                File(fixtureDir, "app/build.gradle"),
+                """
+                dependencies {
+                    implementation project(':core_ui')
+                }
+                tasks.register('demoAppTask') {
+                    doLast {
+                        println 'demo-app-done'
+                    }
+                }
+                """.trimIndent(),
+            )
+            writeWrapper(fixtureDir, gradleVersion)
+            val initScript = copyGeneratedInitScript(fixtureDir)
+
+            val result = runGradle(
+                fixtureDir,
+                ":app:demoAppTask",
+                "-I", initScript.absolutePath,
+                "--console=plain",
+                "--no-daemon",
+            )
+
+            assertEquals(0, result.exitCode, "Gradle $gradleVersion build failed.\n${result.output}")
+            val outputFile = JuggPathManager(fixtureDir).gradleProjectInfoFile
+            val projectInfo = ProjectInfoSerializer(outputFile, mock(Logger::class.java)).load(isSkipVersionCheck = true)
+            assertNotNull(projectInfo, result.output)
+            val coreUi = projectInfo.modules.getValue("core_ui")
+            assertTrue(
+                coreUi.moduleDependencies.any { it.moduleName == "core_base" },
+                "core_ui must retain module dependency core_base even if annotationProcessor fails: ${coreUi.moduleDependencies}\n${result.output}",
+            )
+            assertTrue(
+                coreUi.libraryDependencies.any { it.file.name == "core_ui.jar" },
+                "core_ui must retain library dependency core_ui.jar even if annotationProcessor fails: ${coreUi.libraryDependencies}\n${result.output}",
+            )
+            assertTrue(
+                coreUi.runtimeLibraryDependencies.any { it.file.name == "core_ui.jar" },
+                "core_ui must retain runtime library dependency even if annotationProcessor fails: ${coreUi.runtimeLibraryDependencies}\n${result.output}",
+            )
+            assertTrue(
+                result.output.contains("Jugg: WARNING: get annotationProcessor dependencies for core_ui failed:") &&
+                    result.output.contains("Jugg: WARNING: project info collection completed with 1 partial failure(s): core_ui:annotationProcessor dependencies"),
+                "Partial failure should emit both per-section and summary diagnostic warnings.\n${result.output}",
+            )
+        } finally {
+            fixtureDir.deleteRecursively()
+        }
+    }
+
     /** The native fixture needs the pinned NDK and a CMake installation next to the Android SDK. */
     private fun assumeNativeToolchain() {
         val sdkDir = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")

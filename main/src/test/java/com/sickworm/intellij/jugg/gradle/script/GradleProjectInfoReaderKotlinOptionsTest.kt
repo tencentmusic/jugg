@@ -28,6 +28,29 @@ import java.io.File
 class GradleProjectInfoReaderKotlinOptionsTest {
 
     @Test
+    fun `failing kotlin pluginClasspath still retains Android module metadata`() {
+        val mainJava = File("/project/app/src/main/java")
+        val sourceSets = SourceSets(
+            mapOf("main" to AndroidSourceSetStub("main", javaDirs = listOf(mainJava))),
+        )
+        val brokenPluginClasspath = mock<org.gradle.api.file.FileCollection>()
+        whenever(brokenPluginClasspath.iterator()).thenThrow(
+            IllegalStateException("Resolution of the configuration ':app:kotlinCompilerPluginClasspath' was attempted without an exclusive lock."),
+        )
+        val module = createReader(
+            kotlinTask = kotlinTask(pluginClasspath = brokenPluginClasspath),
+            kotlinTaskName = "compileDebugKotlin",
+            hasLegacyKotlinPlugin = true,
+            androidExt = AndroidExtension(sourceSets = sourceSets),
+        ).getProjectInfo(false).modules.getValue("app")
+
+        assertEquals("36", module.compileVersion)
+        assertEquals("com.example.app", module.namespace)
+        assertEquals(listOf(mainJava), module.sourceDirs)
+        assertEquals(null, module.kotlinPlugins)
+    }
+
+    @Test
     fun `KMP JVM target is a Java library and retains its configured build directory`() {
         val module = createReader(kotlinTask(), "compileKotlinJvm", true,
             isAndroidApplication = false,
@@ -396,6 +419,7 @@ class GradleProjectInfoReaderKotlinOptionsTest {
         compilerOptions: CompilerOptions? = null,
         legacyOptions: LegacyKotlinOptions? = null,
         pluginOptions: List<String> = emptyList(),
+        pluginClasspath: org.gradle.api.file.FileCollection? = null,
     ): Task {
         val task = Mockito.mock(
             Task::class.java,
@@ -404,6 +428,7 @@ class GradleProjectInfoReaderKotlinOptionsTest {
         val model = task as KotlinTaskModel
         whenever(model.compilerOptions).thenReturn(compilerOptions)
         whenever(model.kotlinOptions).thenReturn(legacyOptions)
+        whenever(model.pluginClasspath).thenReturn(pluginClasspath)
         val pluginData = mock<Provider<KotlinPluginData>>()
         whenever(pluginData.orNull).thenReturn(KotlinPluginData(KotlinPluginOptions(pluginOptions)))
         whenever(model.`getKotlinPluginData$kotlin_gradle_plugin_common`()).thenReturn(pluginData)
@@ -413,6 +438,7 @@ class GradleProjectInfoReaderKotlinOptionsTest {
     interface KotlinTaskModel {
         val compilerOptions: CompilerOptions?
         val kotlinOptions: LegacyKotlinOptions?
+        val pluginClasspath: org.gradle.api.file.FileCollection?
         fun `getKotlinPluginData$kotlin_gradle_plugin_common`(): Provider<KotlinPluginData>?
     }
 
