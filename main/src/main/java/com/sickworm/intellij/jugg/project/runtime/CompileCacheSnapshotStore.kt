@@ -6,9 +6,10 @@ import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.BuildTarget
 import com.sickworm.intellij.jugg.compiler.CacheProgressReporter
 import com.sickworm.intellij.jugg.compiler.CacheSwitchBackupPromptInfo
+import com.sickworm.intellij.jugg.compiler.isMac
+import com.sickworm.intellij.jugg.compiler.isWindows
 import com.sickworm.intellij.jugg.git.GitManager
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
-import com.sickworm.intellij.jugg.project.info.ProjectInfoRelocator.isSameOrChild
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel
@@ -83,6 +84,16 @@ class CompileCacheSnapshotStore(
             return dir?.let { d ->
                 runCatching { d.canonicalPath }.getOrElse { d.absolutePath }
             }.orEmpty()
+        }
+
+        private fun sameCanonicalPath(pathA: String, pathB: String): Boolean {
+            if (pathA.isBlank() || pathB.isBlank()) return false
+            val fileA = canonicalOrNormalizedFile(File(pathA))
+            val fileB = canonicalOrNormalizedFile(File(pathB))
+            if (fileA == fileB) return true
+            val normA = fileA.path.replace('\\', '/').trimEnd('/')
+            val normB = fileB.path.replace('\\', '/').trimEnd('/')
+            return normA.equals(normB, ignoreCase = isWindows || isMac)
         }
 
         internal fun computeDirectoryProjectKey(canonicalProjectDir: File, gitCommonDir: File?): String {
@@ -255,8 +266,7 @@ class CompileCacheSnapshotStore(
         }
 
         val canonicalProject = canonicalProjectDir()
-        val gitManager = GitManager.createGitManagerAndTrySearchParent(canonicalProject) as? GitManager
-        val keyResolution = resolveProjectKeys(canonicalProject, gitManager)
+        val keyResolution = resolveProjectKeys(canonicalProject, inspection.gitManager)
         val primaryProjectKey = keyResolution.primaryKey
         val projectFamilyKeys = keyResolution.familyKeys
         val slotKey = computeDefaultSlotKey(
@@ -418,8 +428,7 @@ class CompileCacheSnapshotStore(
         }
 
         val canonicalProject = canonicalProjectDir()
-        val gitManager = GitManager.createGitManagerAndTrySearchParent(canonicalProject) as? GitManager
-        val keyResolution = resolveProjectKeys(canonicalProject, gitManager)
+        val keyResolution = resolveProjectKeys(canonicalProject, inspection.gitManager)
         val primaryProjectKey = keyResolution.primaryKey
         val projectFamilyKeys = keyResolution.familyKeys
         val isNamed = normalizedName != null
@@ -1138,7 +1147,7 @@ class CompileCacheSnapshotStore(
                             .filter { it.projectKey in readableProjectKeys && it.slotKey == slotKey }
                             .sortedWith(
                                 compareByDescending<SnapshotIndexEntry> { it.projectKey in familyKeys }
-                                    .thenByDescending { it.projectDir == canonicalProject.path }
+                                    .thenByDescending { sameCanonicalPath(it.projectDir, canonicalProject.path) }
                                     .thenByDescending { it.savedAt },
                             )
                             .firstOrNull()
@@ -1155,7 +1164,7 @@ class CompileCacheSnapshotStore(
                         pool.sortedWith(
                             compareByDescending<SnapshotIndexEntry> { initialHead != null && it.headCommit == initialHead }
                                 .thenByDescending { it.projectKey in familyKeys }
-                                .thenByDescending { it.projectDir == canonicalProject.path }
+                                .thenByDescending { sameCanonicalPath(it.projectDir, canonicalProject.path) }
                                 .thenByDescending { currentBranch != null && it.branchName == currentBranch }
                                 .thenByDescending { it.savedAt },
                         ).firstOrNull()
@@ -1606,7 +1615,7 @@ class CompileCacheSnapshotStore(
                 .sortedWith(
                     compareByDescending<SnapshotIndexEntry> { it.headCommit == currentHead }
                         .thenByDescending { it.projectKey in familyKeys }
-                        .thenByDescending { it.projectDir == canonicalProject.path }
+                        .thenByDescending { sameCanonicalPath(it.projectDir, canonicalProject.path) }
                         .thenByDescending { currentBranch != null && it.branchName == currentBranch }
                         .thenByDescending { it.savedAt },
                 )
@@ -2181,7 +2190,7 @@ class CompileCacheSnapshotStore(
             val canonicalSibling = canonicalOrNormalizedFile(siblingProjectDir)
             val siblingGit = GitManager.createGitManagerAndTrySearchParent(canonicalSibling) as? GitManager
             if (siblingGit?.hasInitGit != true) continue
-            val isSameCommonGit = siblingGit.commonGitDir == commonDir
+            val isSameCommonGit = sameCanonicalPath(siblingGit.commonGitDir.path, commonDir.path)
             if (!isSameCommonGit && !includeExternalReadableSiblings) continue
             val siblingPrimaryKey = computeProjectKey(canonicalSibling, siblingGit)
             val siblingLegacyKey = computeDirectoryProjectKey(canonicalSibling, siblingGit.commonGitDir)
@@ -2219,11 +2228,12 @@ class CompileCacheSnapshotStore(
         val targetProject = canonicalProjectDir()
         if (!CompileCacheCopier.isGradleProjectDir(targetProject)) return null
         val sourcePathManager = JuggPathManager(canonicalSource)
-        if (canonicalSource == targetProject ||
-            canonicalSource.isSameOrChild(targetProject) ||
-            targetProject.isSameOrChild(canonicalSource) ||
-            sourcePathManager.juggRootDir.isSameOrChild(host.pathManager.juggRootDir) ||
-            host.pathManager.juggRootDir.isSameOrChild(sourcePathManager.juggRootDir)
+        if (CompileCacheCopier.isOverlappingCheckout(
+                canonicalSource = canonicalSource,
+                targetProjectDir = targetProject,
+                sourceJuggRootDir = sourcePathManager.juggRootDir,
+                targetJuggRootDir = host.pathManager.juggRootDir,
+            )
         ) {
             return null
         }
@@ -2246,7 +2256,7 @@ class CompileCacheSnapshotStore(
                 }
                 .sortedWith(
                     compareByDescending<SnapshotIndexEntry> { targetHead != null && it.headCommit == targetHead }
-                        .thenByDescending { it.projectDir == canonicalSource.path }
+                        .thenByDescending { sameCanonicalPath(it.projectDir, canonicalSource.path) }
                         .thenByDescending { targetBranch != null && it.branchName == targetBranch }
                         .thenByDescending { it.savedAt },
                 )

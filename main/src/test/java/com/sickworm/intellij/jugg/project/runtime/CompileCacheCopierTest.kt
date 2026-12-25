@@ -1061,6 +1061,30 @@ class CompileCacheCopierTest {
         )
     }
 
+    @Test
+    fun `copyProjectCache allows nested linked worktree under main repo while still rejecting same-checkout subproject`() {
+        val mainRepo = initGitAndroidProject("abc-nested-main")
+        seedFullBuildBaseline(mainRepo)
+
+        // Create a linked worktree nested directly inside the main repository (abc/xxx).
+        val nestedWorktree = File(mainRepo, "xxx")
+        runGit(mainRepo, "worktree", "add", "-b", "feature/nested-copy", nestedWorktree.absolutePath)
+
+        val copier = CompileCacheCopier(logger)
+        val nestedResult = copier.copyProjectCache(mainRepo, FakeHostBridge(nestedWorktree))
+        assertTrue(
+            "Copying cache from main repo to nested linked worktree must succeed: $nestedResult",
+            nestedResult.isSuccess,
+        )
+        assertEquals("copied", nestedResult.outcome)
+
+        // Copying from main repo into a Gradle subproject inside the same checkout must still be rejected.
+        val sameCheckoutSubproject = File(mainRepo, "app")
+        val subprojectResult = copier.copyProjectCache(mainRepo, FakeHostBridge(sameCheckoutSubproject))
+        assertFalse(subprojectResult.isSuccess)
+        assertEquals("invalidTarget", subprojectResult.reason)
+    }
+
     private fun initGitAndroidProject(name: String): File {
         val dir = tempFolder.newFolder(name)
         File(dir, "settings.gradle").writeText("include ':app'\n")

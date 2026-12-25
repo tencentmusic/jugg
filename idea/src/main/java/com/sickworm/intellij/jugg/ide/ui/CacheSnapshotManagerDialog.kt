@@ -437,7 +437,7 @@ class CacheSnapshotManagerDialog(
         val projectPart = "This project: $currentProjectCount/$maxSnapshotsPerProject"
 
         val count = snapshots.size
-        val repoCount = snapshots.map { it.projectDir }.toSet().size
+        val repoCount = snapshots.map { it.projectKey }.toSet().size
         val countPart = if (count == 0) {
             "0 snapshots"
         } else {

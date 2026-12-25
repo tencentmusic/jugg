@@ -321,6 +321,37 @@ class CompileCacheCopier(
                     File(dir, "build.gradle.kts").isFile
                 )
         }
+
+        /**
+         * Returns true when source and target represent the same checkout or overlapping cache/project trees.
+         * Nested linked Git worktrees (e.g. `<main-repo>/<worktree>`) are allowed when they have distinct
+         * Git working-tree roots and non-overlapping `build/jugg` directories.
+         */
+        internal fun isOverlappingCheckout(
+            canonicalSource: File,
+            targetProjectDir: File,
+            sourceJuggRootDir: File,
+            targetJuggRootDir: File,
+        ): Boolean {
+            if (canonicalSource == targetProjectDir) return true
+            if (sourceJuggRootDir.isSameOrChild(targetJuggRootDir) ||
+                targetJuggRootDir.isSameOrChild(sourceJuggRootDir)
+            ) {
+                return true
+            }
+            if (!canonicalSource.isSameOrChild(targetProjectDir) &&
+                !targetProjectDir.isSameOrChild(canonicalSource)
+            ) {
+                return false
+            }
+            val sourceGitRoot = (GitManager.createGitManagerAndTrySearchParent(canonicalSource) as? GitManager)
+                ?.takeIf { it.hasInitGit }
+                ?.let { git -> runCatching { git.rootDir.canonicalFile }.getOrElse { git.rootDir.absoluteFile.normalize() } }
+            val targetGitRoot = (GitManager.createGitManagerAndTrySearchParent(targetProjectDir) as? GitManager)
+                ?.takeIf { it.hasInitGit }
+                ?.let { git -> runCatching { git.rootDir.canonicalFile }.getOrElse { git.rootDir.absoluteFile.normalize() } }
+            return sourceGitRoot == null || targetGitRoot == null || sourceGitRoot == targetGitRoot
+        }
     }
 
     /** Copies the current incremental compilation cache from [sourceProjectDir] into [targetHost]. */
@@ -361,11 +392,12 @@ class CompileCacheCopier(
         }
 
         val sourcePathManager = JuggPathManager(canonicalSource)
-        if (canonicalSource == targetProjectDir ||
-            canonicalSource.isSameOrChild(targetProjectDir) ||
-            targetProjectDir.isSameOrChild(canonicalSource) ||
-            sourcePathManager.juggRootDir.isSameOrChild(targetHost.pathManager.juggRootDir) ||
-            targetHost.pathManager.juggRootDir.isSameOrChild(sourcePathManager.juggRootDir)
+        if (isOverlappingCheckout(
+                canonicalSource = canonicalSource,
+                targetProjectDir = targetProjectDir,
+                sourceJuggRootDir = sourcePathManager.juggRootDir,
+                targetJuggRootDir = targetHost.pathManager.juggRootDir,
+            )
         ) {
             return CacheOperationResult(
                 isSuccess = false,
@@ -574,6 +606,7 @@ class CompileCacheCopier(
                 buildVariant = state.primaryModule?.buildVariant.orEmpty(),
                 branchName = snapshotBranchName,
                 gitCommonDir = state.gitCommonDir.path,
+                gitManager = state.gitManager,
                 quickStateKey = quickStateKey,
                 baselineStateKey = state.baselineStateKey,
                 currentBranch = state.activeBranch,
@@ -632,6 +665,7 @@ class CompileCacheCopier(
                 branchName = state.currentBranch,
                 headCommit = state.currentHead,
                 gitCommonDir = state.gitCommonDir.path,
+                gitManager = state.gitManager,
             ),
         )
     }
@@ -2811,6 +2845,7 @@ internal data class ActiveBaselineSwitchInspection(
     val buildVariant: String,
     val branchName: String,
     val gitCommonDir: String,
+    val gitManager: GitManager,
     val quickStateKey: String,
     val baselineStateKey: String,
     val currentBranch: String?,
@@ -2833,6 +2868,7 @@ internal data class ActiveBaselineManualSaveInspection(
     val branchName: String?,
     val headCommit: String,
     val gitCommonDir: String,
+    val gitManager: GitManager,
 )
 
 internal data class ImportPlanOptions(
