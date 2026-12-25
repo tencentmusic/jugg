@@ -859,6 +859,74 @@ class TapMcpToolActionTest {
         Assert.assertEquals(2, adb.executedCommands.count { it == "input tap 100 200" })
     }
 
+    @Test
+    fun testTapCoordinateFailsWhenInputShellReportsError() {
+        McpAppReadyGuard.preFailureRetryIntervalOverrideForTest = 0L
+        val (action, adb) = setup(
+            shellOutputs = mapOf(
+                "input tap 540 960" to "Error: Injecting to another application requires INJECT_EVENTS permission",
+            ),
+        )
+        val result = action.execute(
+            mapOf("projectDir" to "/tmp/test", "unit" to "px", "x" to 540, "y" to 960),
+            runtime(),
+        )
+        Assert.assertEquals(McpToolStatus.ERROR, result.status)
+        Assert.assertEquals(McpErrorCode.INTERNAL_ERROR, result.errorCode)
+        Assert.assertTrue(result.message.contains("INJECT_EVENTS"))
+        Assert.assertTrue(adb.executedCommands.contains("input tap 540 960"))
+    }
+
+    @Test
+    fun testSwipeCoordinateFailsWhenInputShellReportsError() {
+        McpAppReadyGuard.preFailureRetryIntervalOverrideForTest = 0L
+        val (action, adb) = setup(
+            shellOutputs = mapOf(
+                "input swipe 540 1800 540 400 300" to "Killed",
+            ),
+        )
+        val result = action.execute(
+            mapOf(
+                "projectDir" to "/tmp/test",
+                "action" to "swipe",
+                "unit" to "px",
+                "x" to 540,
+                "y" to 1800,
+                "endX" to 540,
+                "endY" to 400,
+                "duration" to 300,
+            ),
+            runtime(),
+        )
+        Assert.assertEquals(McpToolStatus.ERROR, result.status)
+        Assert.assertEquals(McpErrorCode.INTERNAL_ERROR, result.errorCode)
+        Assert.assertTrue(result.message.contains("Killed"))
+        Assert.assertTrue(adb.executedCommands.contains("input swipe 540 1800 540 400 300"))
+    }
+
+    @Test
+    fun testTapCoordinateRetriesWhenFirstInputShellReportsTransientError() {
+        McpAppReadyGuard.preFailureRetryIntervalOverrideForTest = 0L
+        var attempts = 0
+        val (action, adb) = setup(
+            commandBehavior = { cmd, _ ->
+                if (cmd == "input tap 100 200") {
+                    attempts++
+                    if (attempts == 1) "Error: transient input failure" else ""
+                } else {
+                    null
+                }
+            },
+        )
+        val result = action.execute(
+            mapOf("projectDir" to "/tmp/test", "unit" to "px", "x" to 100, "y" to 200),
+            runtime(),
+        )
+        Assert.assertEquals(McpToolStatus.OK, result.status)
+        Assert.assertEquals(2, attempts)
+        Assert.assertEquals(2, adb.executedCommands.count { it == "input tap 100 200" })
+    }
+
     private fun matchedElementData(): MatchedElementData {
         return MatchedElementData(
             text = "Login",

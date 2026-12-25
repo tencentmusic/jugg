@@ -266,7 +266,10 @@ class TapMcpToolAction : McpToolAction {
     private fun tapByCoordinate(adb: IDeviceAdb, x: Int, y: Int, logger: com.intellij.openapi.diagnostic.Logger): McpToolResult {
         logger.debug("tap coordinate mode: device=${adb.serial}, x=$x, y=$y")
         return try {
-            adb.execAdbShellCmd("input tap $x $y")
+            val inputError = execInputCommand(adb, "input tap $x $y", "tap", logger)
+            if (inputError != null) {
+                return McpToolResult.internalErrorResult("tap", inputError)
+            }
             McpToolResult(
                 status = McpToolStatus.OK,
                 message = "tap executed successfully.",
@@ -296,7 +299,10 @@ class TapMcpToolAction : McpToolAction {
                 ?: return screenSizeErrorResult()
             val tapX = percentToCoordinate(xPercent, screenSize.width)
             val tapY = percentToCoordinate(yPercent, screenSize.height)
-            adb.execAdbShellCmd("input tap $tapX $tapY")
+            val inputError = execInputCommand(adb, "input tap $tapX $tapY", "tap", logger)
+            if (inputError != null) {
+                return McpToolResult.internalErrorResult("tap", inputError)
+            }
             McpToolResult(
                 status = McpToolStatus.OK,
                 message = "tap executed successfully.",
@@ -348,7 +354,10 @@ class TapMcpToolAction : McpToolAction {
         logger: com.intellij.openapi.diagnostic.Logger,
     ): McpToolResult {
         return try {
-            adb.execAdbShellCmd("input swipe $x $y $x $y $duration")
+            val inputError = execInputCommand(adb, "input swipe $x $y $x $y $duration", "long-press", logger)
+            if (inputError != null) {
+                return McpToolResult.internalErrorResult("tap", inputError)
+            }
             McpToolResult(
                 status = McpToolStatus.OK,
                 message = "long-press executed successfully.",
@@ -380,7 +389,10 @@ class TapMcpToolAction : McpToolAction {
                 ?: return screenSizeErrorResult()
             val x = percentToCoordinate(xPercent, screenSize.width)
             val y = percentToCoordinate(yPercent, screenSize.height)
-            adb.execAdbShellCmd("input swipe $x $y $x $y $duration")
+            val inputError = execInputCommand(adb, "input swipe $x $y $x $y $duration", "long-press", logger)
+            if (inputError != null) {
+                return McpToolResult.internalErrorResult("tap", inputError)
+            }
             McpToolResult(
                 status = McpToolStatus.OK,
                 message = "long-press executed successfully.",
@@ -442,7 +454,10 @@ class TapMcpToolAction : McpToolAction {
         logger: com.intellij.openapi.diagnostic.Logger,
     ): McpToolResult {
         return try {
-            adb.execAdbShellCmd("input swipe $x $y $endX $endY $duration")
+            val inputError = execInputCommand(adb, "input swipe $x $y $endX $endY $duration", "swipe", logger)
+            if (inputError != null) {
+                return McpToolResult.internalErrorResult("tap", inputError)
+            }
             McpToolResult(
                 status = McpToolStatus.OK,
                 message = "swipe executed successfully.",
@@ -480,7 +495,10 @@ class TapMcpToolAction : McpToolAction {
             val y = percentToCoordinate(yPercent, screenSize.height)
             val endX = percentToCoordinate(endXPercent, screenSize.width)
             val endY = percentToCoordinate(endYPercent, screenSize.height)
-            adb.execAdbShellCmd("input swipe $x $y $endX $endY $duration")
+            val inputError = execInputCommand(adb, "input swipe $x $y $endX $endY $duration", "swipe", logger)
+            if (inputError != null) {
+                return McpToolResult.internalErrorResult("tap", inputError)
+            }
             McpToolResult(
                 status = McpToolStatus.OK,
                 message = "swipe executed successfully.",
@@ -502,6 +520,28 @@ class TapMcpToolAction : McpToolAction {
             logger.warn("swipe percent failed: ${e.message}", e)
             McpToolResult.internalErrorResult("tap", e.message ?: "unknown error")
         }
+    }
+
+    /**
+     * Execute an Android `input` shell command and surface shell-reported errors that ddmlib
+     * does not convert into exceptions. Successful `input tap/swipe` commands produce empty output.
+     */
+    private fun execInputCommand(
+        adb: IDeviceAdb,
+        command: String,
+        actionLabel: String,
+        logger: com.intellij.openapi.diagnostic.Logger,
+    ): String? {
+        val output = adb.execAdbShellCmd(command).trim()
+        if (output.isEmpty()) {
+            return null
+        }
+        if (INPUT_ERROR_PATTERN.containsMatchIn(output)) {
+            logger.warn("$actionLabel shell command '$command' reported error on ${adb.serial}: $output")
+            return "adb shell '$command' failed: $output"
+        }
+        logger.debug("$actionLabel shell command '$command' output on ${adb.serial}: $output")
+        return null
     }
 
     private fun serverResultToToolResult(
@@ -920,12 +960,16 @@ class TapMcpToolAction : McpToolAction {
     companion object {
         private const val ACTIVITY_DUMP_COMMAND = "dumpsys activity activities"
         private const val TOP_ACTIVITY_STABLE_TIMEOUT_MS = 5_000L
-        private const val TOP_ACTIVITY_STABLE_INTERVAL_MS = 1_000L
+        private const val TOP_ACTIVITY_STABLE_INTERVAL_MS = 250L
         private const val ON_RESUME_STATE = "onResume"
         private val TOP_ACTIVITY_KEYWORDS = listOf("topResumedActivity", "mResumedActivity", "mFocusedActivity")
         private val STATE_PATTERN = Regex("\\bstate=([A-Za-z_]+)\\b")
         private val SIZE_PATTERN = Regex("""(\d+)\s*x\s*(\d+)""")
         private val DENSITY_PATTERN = Regex("""(Physical|Override) density:\s*(\d+)""")
+        private val INPUT_ERROR_PATTERN = Regex(
+            """\b(error|exception|killed|failed|permission|not found|inaccessible|unknown command|usage:|aborted|segfault)\b""",
+            RegexOption.IGNORE_CASE,
+        )
         private val ABSOLUTE_COORDINATE_KEYS = setOf("x", "y", "endX", "endY")
         private const val DEFAULT_LONG_PRESS_DURATION_MS = 500
         private const val DEFAULT_SWIPE_DURATION_MS = 300
