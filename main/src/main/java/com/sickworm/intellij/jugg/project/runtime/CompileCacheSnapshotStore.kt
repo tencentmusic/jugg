@@ -68,15 +68,76 @@ class CompileCacheSnapshotStore(
         private val activeJvmSnapshotLeases = HashMap<String, ActiveJvmLease>()
         private val activeJvmStagingKeys = HashSet<String>()
 
-        internal fun computeProjectKey(canonicalProjectDir: File, gitCommonDir: File?): String {
-            val safeName = canonicalProjectDir.name
+        private fun sanitizeProjectKeyName(rawName: String): String {
+            return rawName
                 .replace(Regex("[^A-Za-z0-9._-]+"), "_")
                 .trim('_')
                 .ifBlank { "project" }
-            val commonPath = gitCommonDir?.let { dir ->
-                runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+        }
+
+        private fun canonicalOrNormalizedFile(file: File): File {
+            return runCatching { file.canonicalFile }.getOrElse { file.absoluteFile.normalize() }
+        }
+
+        private fun canonicalOrAbsolutePath(dir: File?): String {
+            return dir?.let { d ->
+                runCatching { d.canonicalPath }.getOrElse { d.absolutePath }
             }.orEmpty()
+        }
+
+        internal fun computeDirectoryProjectKey(canonicalProjectDir: File, gitCommonDir: File?): String {
+            val safeName = sanitizeProjectKeyName(canonicalProjectDir.name)
+            val commonPath = canonicalOrAbsolutePath(gitCommonDir)
             val hash = CompileCacheCopier.sha256String("$commonPath\n${canonicalProjectDir.path}").take(16)
+            return "${safeName}_$hash"
+        }
+
+        internal fun computeRelativeProjectPath(canonicalProjectDir: File, gitRootDir: File): String {
+            val gitRootPath = canonicalOrNormalizedFile(gitRootDir).toPath()
+            val projectPath = canonicalOrNormalizedFile(canonicalProjectDir).toPath()
+            return if (projectPath.startsWith(gitRootPath)) {
+                gitRootPath.relativize(projectPath).toString().replace('\\', '/')
+            } else {
+                ""
+            }
+        }
+
+        internal fun computeProjectKey(canonicalProjectDir: File, gitManager: GitManager?): String {
+            val normalizedProject = canonicalOrNormalizedFile(canonicalProjectDir)
+            if (gitManager == null || !gitManager.hasInitGit) {
+                return computeDirectoryProjectKey(normalizedProject, null)
+            }
+            val commonDir = gitManager.commonGitDir
+            if (!gitManager.isLinkedWorktree) {
+                return computeDirectoryProjectKey(normalizedProject, commonDir)
+            }
+            val relProjectPath = computeRelativeProjectPath(normalizedProject, gitManager.rootDir)
+            val mainWorktreeRoot = gitManager.resolveMainWorktreeRootDir()
+            if (mainWorktreeRoot != null) {
+                val canonicalMainRoot = canonicalOrNormalizedFile(mainWorktreeRoot)
+                val rawAnchor = if (relProjectPath.isEmpty()) {
+                    canonicalMainRoot
+                } else {
+                    File(canonicalMainRoot, relProjectPath)
+                }
+                val anchorProjectDir = if (rawAnchor.exists()) {
+                    canonicalOrNormalizedFile(rawAnchor)
+                } else {
+                    rawAnchor.absoluteFile.normalize()
+                }
+                return computeDirectoryProjectKey(anchorProjectDir, commonDir)
+            }
+            // Bare-repository (or absent main working tree) fallback: share one deterministic key across worktrees.
+            val fallbackRawName = if (relProjectPath.isNotEmpty()) {
+                File(relProjectPath).name
+            } else {
+                commonDir.name.removeSuffix(".git")
+                    .ifBlank { commonDir.parentFile?.name.orEmpty() }
+                    .ifBlank { normalizedProject.name }
+            }
+            val safeName = sanitizeProjectKeyName(fallbackRawName)
+            val commonPath = canonicalOrAbsolutePath(commonDir)
+            val hash = CompileCacheCopier.sha256String("$commonPath\n$relProjectPath").take(16)
             return "${safeName}_$hash"
         }
 
@@ -194,7 +255,10 @@ class CompileCacheSnapshotStore(
         }
 
         val canonicalProject = canonicalProjectDir()
-        val projectKey = computeProjectKey(canonicalProject, File(inspection.gitCommonDir))
+        val gitManager = GitManager.createGitManagerAndTrySearchParent(canonicalProject) as? GitManager
+        val keyResolution = resolveProjectKeys(canonicalProject, gitManager)
+        val primaryProjectKey = keyResolution.primaryKey
+        val projectFamilyKeys = keyResolution.familyKeys
         val slotKey = computeDefaultSlotKey(
             branchName = inspection.branchName,
             moduleName = inspection.appModuleName,
@@ -202,9 +266,10 @@ class CompileCacheSnapshotStore(
             buildTarget = inspection.buildTarget,
             compileCommand = inspection.compileCommand,
         )
-        val existingInSlot = findExistingSlotEntry(
+        val existingSlotEntries = findExistingSlotEntries(
             snapshots = index.snapshots,
-            projectKey = projectKey,
+            primaryProjectKey = primaryProjectKey,
+            projectFamilyKeys = projectFamilyKeys,
             slotKey = slotKey,
             isNamed = false,
             branchName = inspection.branchName,
@@ -213,32 +278,34 @@ class CompileCacheSnapshotStore(
             buildTarget = inspection.buildTarget,
             compileCommand = inspection.compileCommand,
         )
+        val singlePrimarySlotEntry = existingSlotEntries.singleOrNull()
+            ?.takeIf { it.projectKey == primaryProjectKey }
 
-        if (existingInSlot != null) {
-            val safeDir = resolveSafeSnapshotDir(existingInSlot.relativeDir)
+        if (singlePrimarySlotEntry != null) {
+            val safeDir = resolveSafeSnapshotDir(singlePrimarySlotEntry.relativeDir)
             val manifestFile = safeDir?.let { File(it, "manifest.json") }
             val hasValidManifest = manifestFile != null && manifestFile.isFile
 
-            // Fast dedup skip: if the matching default snapshot has the exact same lightweight state key
-            // and its manifest still exists on disk, skip prompting and copying completely.
+            // Fast dedup skip: if the matching default snapshot already lives under primaryProjectKey,
+            // has the exact same lightweight state key, and its manifest exists on disk, skip prompting/copying.
             if (hasValidManifest &&
-                existingInSlot.quickStateKey != null &&
-                existingInSlot.quickStateKey == inspection.quickStateKey
+                singlePrimarySlotEntry.quickStateKey != null &&
+                singlePrimarySlotEntry.quickStateKey == inspection.quickStateKey
             ) {
                 return SwitchBackupAssessment.AlreadyBackedUp(
-                    snapshotId = existingInSlot.id,
+                    snapshotId = singlePrimarySlotEntry.id,
                     isCompileCommandChanged = inspection.isCompileCommandChanged,
                 )
             }
 
-            // In ask mode, skip re-prompting when the existing slot already backs up the same full-build
+            // In ask mode, skip re-prompting when the primary slot already backs up the same full-build
             // baseline (plus build_files/ dependency-incremental state), ignoring ordinary source/resource deploys.
             if (skipOnSameBaseline && hasValidManifest) {
-                val existingBaselineKey = existingInSlot.baselineStateKey
+                val existingBaselineKey = singlePrimarySlotEntry.baselineStateKey
                     ?: readBaselineStateKeyFromManifest(manifestFile!!)
                 if (existingBaselineKey != null && existingBaselineKey == inspection.baselineStateKey) {
                     return SwitchBackupAssessment.AlreadyBackedUp(
-                        snapshotId = existingInSlot.id,
+                        snapshotId = singlePrimarySlotEntry.id,
                         isCompileCommandChanged = inspection.isCompileCommandChanged,
                     )
                 }
@@ -246,14 +313,16 @@ class CompileCacheSnapshotStore(
         }
 
         // Never replace the exact snapshot about to be auto-recovered (e.g. detached HEAD matching an older same-slot snapshot).
-        if (existingInSlot != null && existingInSlot.id == protectedFromEvictionSnapshotId) {
+        if (protectedFromEvictionSnapshotId != null &&
+            existingSlotEntries.any { it.id == protectedFromEvictionSnapshotId }
+        ) {
             return SwitchBackupAssessment.Skip("targetSnapshotOccupiesSlot")
         }
 
         val projection = evaluateQuotaProjection(
             index = index,
-            projectKey = projectKey,
-            existingInSlot = existingInSlot,
+            projectFamilyKeys = projectFamilyKeys,
+            existingSlotEntries = existingSlotEntries,
             protectedFromEvictionSnapshotId = protectedFromEvictionSnapshotId,
         )
 
@@ -349,7 +418,10 @@ class CompileCacheSnapshotStore(
         }
 
         val canonicalProject = canonicalProjectDir()
-        val projectKey = computeProjectKey(canonicalProject, File(inspection.gitCommonDir))
+        val gitManager = GitManager.createGitManagerAndTrySearchParent(canonicalProject) as? GitManager
+        val keyResolution = resolveProjectKeys(canonicalProject, gitManager)
+        val primaryProjectKey = keyResolution.primaryKey
+        val projectFamilyKeys = keyResolution.familyKeys
         val isNamed = normalizedName != null
         val slotBranchKey = inspection.branchName ?: "detached/${inspection.headCommit}"
         val slotKey = if (isNamed) {
@@ -363,9 +435,10 @@ class CompileCacheSnapshotStore(
                 compileCommand = inspection.compileCommand,
             )
         }
-        val existingInSlot = findExistingSlotEntry(
+        val existingSlotEntries = findExistingSlotEntries(
             snapshots = index.snapshots,
-            projectKey = projectKey,
+            primaryProjectKey = primaryProjectKey,
+            projectFamilyKeys = projectFamilyKeys,
             slotKey = slotKey,
             isNamed = isNamed,
             branchName = inspection.branchName,
@@ -374,11 +447,12 @@ class CompileCacheSnapshotStore(
             buildTarget = inspection.buildTarget,
             compileCommand = inspection.compileCommand,
         )
+        val existingInSlot = existingSlotEntries.firstOrNull()
 
         val projection = evaluateQuotaProjection(
             index = index,
-            projectKey = projectKey,
-            existingInSlot = existingInSlot,
+            projectFamilyKeys = projectFamilyKeys,
+            existingSlotEntries = existingSlotEntries,
             protectedFromEvictionSnapshotId = null,
         )
 
@@ -402,20 +476,22 @@ class CompileCacheSnapshotStore(
 
     private fun evaluateQuotaProjection(
         index: SnapshotIndex,
-        projectKey: String,
-        existingInSlot: SnapshotIndexEntry?,
+        projectFamilyKeys: Set<String>,
+        existingSlotEntries: List<SnapshotIndexEntry>,
         protectedFromEvictionSnapshotId: String?,
     ): QuotaProjection {
         val maxPerProject = JuggSettings.maxCacheSnapshotsPerProject.coerceAtLeast(1)
         val maxTotalBytes = JuggSettings.maxCacheSnapshotSizeGiB.coerceAtLeast(1).toLong() * BYTES_PER_GIB
         val pendingBytes = index.pendingCleanup.sumOf { rel -> index.pendingCleanupSizes[rel] ?: 0L }
 
-        val existingInSlotInUse = existingInSlot != null && isSnapshotInUseLocked(existingInSlot.id)
-        val inUseReplacedBytes = if (existingInSlotInUse) existingInSlot!!.logicalSizeBytes else 0L
+        val existingSlotIds = existingSlotEntries.mapTo(HashSet()) { it.id }
+        val inUseReplacedBytes = existingSlotEntries
+            .filter { isSnapshotInUseLocked(it.id) }
+            .sumOf { it.logicalSizeBytes }
 
-        val otherSnapshots = index.snapshots.filterNot { it.id == existingInSlot?.id }
-        val otherProjectSnapshots = otherSnapshots.filter { it.projectKey == projectKey }
-        val currentProjectCount = index.snapshots.count { it.projectKey == projectKey }
+        val otherSnapshots = index.snapshots.filterNot { it.id in existingSlotIds }
+        val otherProjectSnapshots = otherSnapshots.filter { it.projectKey in projectFamilyKeys }
+        val currentProjectCount = index.snapshots.count { it.projectKey in projectFamilyKeys }
         val currentGlobalBytes = index.snapshots.sumOf { it.logicalSizeBytes } + pendingBytes
         val baseProjectCount = otherProjectSnapshots.size + 1
         // Evaluate global size against already-stored snapshots only so pre-dialog assessment stays O(1).
@@ -580,7 +656,9 @@ class CompileCacheSnapshotStore(
             val effectiveBranch = manifest.branchName
             val slotBranchKey = effectiveBranch ?: "detached/${manifest.headCommit}"
 
-            val projectKey = computeProjectKey(canonicalProject, File(manifest.gitCommonDir))
+            val keyResolution = resolveProjectKeys(canonicalProject, gitManager)
+            val primaryProjectKey = keyResolution.primaryKey
+            val projectFamilyKeys = keyResolution.familyKeys
             val isNamed = normalizedName != null
             val slotKey = if (isNamed) {
                 computeNamedSlotKey(normalizedName!!)
@@ -595,13 +673,16 @@ class CompileCacheSnapshotStore(
             }
 
             // Phase 1 (short global lock): check dedup candidate and acquire its active lease, plus list any legacy unmeasured cleanup paths.
+            // Only short-circuit as Unchanged when the slot has a single entry already stored under primaryProjectKey;
+            // slots backed by legacy per-worktree keys proceed to publish under primaryProjectKey and clean old directories.
             val precheck = try {
                 withGlobalResourceLock("Check cache snapshot dedup candidate") {
                     val index = readIndexStrict()
                     val unmeasuredPending = index.pendingCleanup.filter { it !in index.pendingCleanupSizes }
-                    val existingInSlot = findExistingSlotEntry(
+                    val existingSlotEntries = findExistingSlotEntries(
                         snapshots = index.snapshots,
-                        projectKey = projectKey,
+                        primaryProjectKey = primaryProjectKey,
+                        projectFamilyKeys = projectFamilyKeys,
                         slotKey = slotKey,
                         isNamed = isNamed,
                         branchName = effectiveBranch,
@@ -610,14 +691,16 @@ class CompileCacheSnapshotStore(
                         buildTarget = manifest.buildTarget,
                         compileCommand = manifest.compileCommand,
                     )
-                    val dedupCandidate = if (existingInSlot != null &&
-                        existingInSlot.contentFingerprint == manifest.contentFingerprint &&
-                        existingInSlot.headCommit == manifest.headCommit
+                    val singlePrimarySlotEntry = existingSlotEntries.singleOrNull()
+                        ?.takeIf { it.projectKey == primaryProjectKey }
+                    val dedupCandidate = if (singlePrimarySlotEntry != null &&
+                        singlePrimarySlotEntry.contentFingerprint == manifest.contentFingerprint &&
+                        singlePrimarySlotEntry.headCommit == manifest.headCommit
                     ) {
-                        val safeDir = resolveSafeSnapshotDir(existingInSlot.relativeDir)
-                        val lease = if (safeDir != null) tryAcquireSnapshotUseLeaseLocked(existingInSlot.id) else null
+                        val safeDir = resolveSafeSnapshotDir(singlePrimarySlotEntry.relativeDir)
+                        val lease = if (safeDir != null) tryAcquireSnapshotUseLeaseLocked(singlePrimarySlotEntry.id) else null
                         if (safeDir != null && lease != null) {
-                            AcquiredSnapshotLease(existingInSlot, safeDir, lease)
+                            AcquiredSnapshotLease(singlePrimarySlotEntry, safeDir, lease)
                         } else {
                             null
                         }
@@ -652,7 +735,7 @@ class CompileCacheSnapshotStore(
             val maxPerProject = JuggSettings.maxCacheSnapshotsPerProject.coerceAtLeast(1)
             val maxTotalBytes = JuggSettings.maxCacheSnapshotSizeGiB.coerceAtLeast(1).toLong() * BYTES_PER_GIB
             val newSnapshotId = generateSnapshotId()
-            val targetRelativeDir = "$projectKey/$slotKey/$newSnapshotId"
+            val targetRelativeDir = "$primaryProjectKey/$slotKey/$newSnapshotId"
             val targetDir = resolveSafeSnapshotDir(targetRelativeDir)
                 ?: return CacheOperationResult(
                     isSuccess = false,
@@ -669,9 +752,10 @@ class CompileCacheSnapshotStore(
             val publishOutcome = try {
                 withGlobalResourceLock("Publish cache snapshot") {
                     val index = readIndexStrict()
-                    val existingInSlot = findExistingSlotEntry(
+                    val existingSlotEntries = findExistingSlotEntries(
                         snapshots = index.snapshots,
-                        projectKey = projectKey,
+                        primaryProjectKey = primaryProjectKey,
+                        projectFamilyKeys = projectFamilyKeys,
                         slotKey = slotKey,
                         isNamed = isNamed,
                         branchName = effectiveBranch,
@@ -680,43 +764,52 @@ class CompileCacheSnapshotStore(
                         buildTarget = manifest.buildTarget,
                         compileCommand = manifest.compileCommand,
                     )
+                    val singlePrimarySlotEntry = existingSlotEntries.singleOrNull()
+                        ?.takeIf { it.projectKey == primaryProjectKey }
                     val pendingBytes = computePendingCleanupBytesLocked(index, preMeasuredPendingSizes)
 
                     // Reuse existing snapshot only after outside-lock integrity verification AND publish-lock identity recheck.
                     if (verifiedDedupEntry != null &&
-                        existingInSlot != null &&
-                        isSameSnapshotIdentity(existingInSlot, verifiedDedupEntry) &&
-                        existingInSlot.contentFingerprint == manifest.contentFingerprint &&
-                        existingInSlot.headCommit == manifest.headCommit
+                        singlePrimarySlotEntry != null &&
+                        isSameSnapshotIdentity(singlePrimarySlotEntry, verifiedDedupEntry) &&
+                        singlePrimarySlotEntry.contentFingerprint == manifest.contentFingerprint &&
+                        singlePrimarySlotEntry.headCommit == manifest.headCommit
                     ) {
-                        val updatedEntry = existingInSlot.copy(
+                        val updatedEntry = singlePrimarySlotEntry.copy(
                             lastUsedAt = now,
-                            quickStateKey = existingInSlot.quickStateKey ?: manifest.quickStateKey,
-                            baselineStateKey = existingInSlot.baselineStateKey ?: manifest.baselineStateKey,
+                            quickStateKey = singlePrimarySlotEntry.quickStateKey ?: manifest.quickStateKey,
+                            baselineStateKey = singlePrimarySlotEntry.baselineStateKey ?: manifest.baselineStateKey,
                         )
-                        val updatedSnapshots = index.snapshots.map { if (it.id == existingInSlot.id) updatedEntry else it }
+                        val updatedSnapshots = index.snapshots.map { if (it.id == singlePrimarySlotEntry.id) updatedEntry else it }
                         writeIndexLocked(index.copy(snapshots = updatedSnapshots))
                         return@withGlobalResourceLock PublishDecision.Unchanged(
                             entry = updatedEntry,
                             maxPerProject = maxPerProject,
                             maxTotalBytes = maxTotalBytes,
-                            remainingSlots = (maxPerProject - updatedSnapshots.count { it.projectKey == projectKey }).coerceAtLeast(0),
+                            remainingSlots = (maxPerProject - updatedSnapshots.count { it.projectKey in projectFamilyKeys }).coerceAtLeast(0),
                             remainingBytes = (maxTotalBytes - updatedSnapshots.sumOf { it.logicalSizeBytes } - pendingBytes).coerceAtLeast(0L),
                         )
                     }
 
                     // Never replace the protected incoming recovery snapshot occupying this same slot.
-                    if (existingInSlot != null && existingInSlot.id == protectedFromEvictionSnapshotId) {
-                        return@withGlobalResourceLock PublishDecision.ProtectedSlotConflict(existingInSlot.id)
+                    val protectedConflict = if (protectedFromEvictionSnapshotId != null) {
+                        existingSlotEntries.firstOrNull { it.id == protectedFromEvictionSnapshotId }
+                    } else {
+                        null
+                    }
+                    if (protectedConflict != null) {
+                        return@withGlobalResourceLock PublishDecision.ProtectedSlotConflict(protectedConflict.id)
                     }
 
-                    // MVCC replacement: if an existing snapshot in this slot is still being read by another
+                    // MVCC replacement: if any existing snapshot in this slot is still being read by another
                     // worktree, publish the new immutable generation and defer deletion via pendingCleanup.
-                    val existingInSlotInUse = existingInSlot != null && isSnapshotInUseLocked(existingInSlot.id)
-                    val inUseReplacedBytes = if (existingInSlotInUse) existingInSlot!!.logicalSizeBytes else 0L
+                    val existingSlotIds = existingSlotEntries.mapTo(HashSet()) { it.id }
+                    val inUseReplacedBytes = existingSlotEntries
+                        .filter { isSnapshotInUseLocked(it.id) }
+                        .sumOf { it.logicalSizeBytes }
 
-                    val otherSnapshots = index.snapshots.filterNot { it.id == existingInSlot?.id }
-                    val otherProjectSnapshots = otherSnapshots.filter { it.projectKey == projectKey }
+                    val otherSnapshots = index.snapshots.filterNot { it.id in existingSlotIds }
+                    val otherProjectSnapshots = otherSnapshots.filter { it.projectKey in projectFamilyKeys }
                     val baseProjectCount = otherProjectSnapshots.size + 1
                     // Match evaluateQuotaProjection: enforce maxTotalBytes against already-stored snapshots so
                     // prompt preview and publish evict the exact same LRU set without scanning source trees upfront.
@@ -750,7 +843,7 @@ class CompileCacheSnapshotStore(
                             deficitBytes = (projectedGlobalBytes - maxTotalBytes).coerceAtLeast(0L),
                             maxPerProject = maxPerProject,
                             maxTotalBytes = maxTotalBytes,
-                            currentProjectCount = index.snapshots.count { it.projectKey == projectKey },
+                            currentProjectCount = index.snapshots.count { it.projectKey in projectFamilyKeys },
                             currentTotalBytes = index.snapshots.sumOf { it.logicalSizeBytes } + pendingBytes,
                             requiredBytes = manifest.logicalSizeBytes,
                             pendingCleanupBytes = pendingBytes,
@@ -765,7 +858,7 @@ class CompileCacheSnapshotStore(
 
                     val newEntry = SnapshotIndexEntry(
                         id = newSnapshotId,
-                        projectKey = projectKey,
+                        projectKey = primaryProjectKey,
                         projectDir = canonicalProject.path,
                         gitCommonDir = manifest.gitCommonDir,
                         slotKey = slotKey,
@@ -792,7 +885,7 @@ class CompileCacheSnapshotStore(
                     )
 
                     val evictedIds = toEvict.map { it.id }.toSet()
-                    val removedEntries = listOfNotNull(existingInSlot) + toEvict
+                    val removedEntries = existingSlotEntries + toEvict
                     val nextSnapshots = otherSnapshots.filterNot { it.id in evictedIds } + newEntry
                     val nextPending = (index.pendingCleanup + removedEntries.map { it.relativeDir }).distinct()
                     val nextPendingSizes = linkedMapOf<String, Long>().apply {
@@ -829,10 +922,10 @@ class CompileCacheSnapshotStore(
 
                     PublishDecision.Published(
                         entry = newEntry,
-                        replacedSnapshotId = existingInSlot?.id,
+                        replacedSnapshotId = existingSlotEntries.firstOrNull()?.id,
                         evictedSnapshots = toEvict,
                         cleanupRelativeDirs = immediateCleanupDirs,
-                        remainingSlots = (maxPerProject - nextSnapshots.count { it.projectKey == projectKey }).coerceAtLeast(0),
+                        remainingSlots = (maxPerProject - nextSnapshots.count { it.projectKey in projectFamilyKeys }).coerceAtLeast(0),
                         remainingBytes = (maxTotalBytes - nextSnapshots.sumOf { it.logicalSizeBytes } - pendingBytes - inUseReplacedBytes).coerceAtLeast(0L),
                         maxPerProject = maxPerProject,
                         maxTotalBytes = maxTotalBytes,
@@ -1022,8 +1115,13 @@ class CompileCacheSnapshotStore(
         val initialHead = gitManager.getLastCommitHash()
         val initialSettingsRev = CompileCacheCopier.readCurrentSettingsRevisions()
 
-        val ownProjectKey = computeProjectKey(canonicalProject, gitManager.commonGitDir)
-        val readableProjectKeys = resolveReadableProjectKeys(canonicalProject, gitManager)
+        val keyResolution = resolveProjectKeys(
+            canonicalProject = canonicalProject,
+            gitManager = gitManager,
+            includeExternalReadableSiblings = true,
+        )
+        val familyKeys = keyResolution.familyKeys
+        val readableProjectKeys = keyResolution.readableKeys
         val currentTarget = if (normalizedName == null && trimmedId == null) host.currentCompileTarget() else null
 
         // Select index entry and acquire its active lease inside the same global short lock used by drop/save.
@@ -1039,7 +1137,8 @@ class CompileCacheSnapshotStore(
                         index.snapshots
                             .filter { it.projectKey in readableProjectKeys && it.slotKey == slotKey }
                             .sortedWith(
-                                compareByDescending<SnapshotIndexEntry> { it.projectKey == ownProjectKey }
+                                compareByDescending<SnapshotIndexEntry> { it.projectKey in familyKeys }
+                                    .thenByDescending { it.projectDir == canonicalProject.path }
                                     .thenByDescending { it.savedAt },
                             )
                             .firstOrNull()
@@ -1055,7 +1154,8 @@ class CompileCacheSnapshotStore(
                         }
                         pool.sortedWith(
                             compareByDescending<SnapshotIndexEntry> { initialHead != null && it.headCommit == initialHead }
-                                .thenByDescending { it.projectKey == ownProjectKey }
+                                .thenByDescending { it.projectKey in familyKeys }
+                                .thenByDescending { it.projectDir == canonicalProject.path }
                                 .thenByDescending { currentBranch != null && it.branchName == currentBranch }
                                 .thenByDescending { it.savedAt },
                         ).firstOrNull()
@@ -1197,11 +1297,7 @@ class CompileCacheSnapshotStore(
         val startMs = System.currentTimeMillis()
         val canonicalProject = canonicalProjectDir()
         val gitManager = GitManager.createGitManagerAndTrySearchParent(canonicalProject) as? GitManager
-        val projectKey = if (gitManager?.hasInitGit == true) {
-            computeProjectKey(canonicalProject, gitManager.commonGitDir)
-        } else {
-            computeProjectKey(canonicalProject, null)
-        }
+        val projectFamilyKeys = resolveProjectFamilyKeys(canonicalProject, gitManager)
         val index = try {
             readIndexStrict()
         } catch (e: CorruptSnapshotIndexException) {
@@ -1219,13 +1315,13 @@ class CompileCacheSnapshotStore(
         val selected = if (all) {
             index.snapshots
         } else {
-            index.snapshots.filter { it.projectKey == projectKey }
+            index.snapshots.filter { it.projectKey in projectFamilyKeys }
         }.sortedWith(
             compareByDescending<SnapshotIndexEntry> { it.lastUsedAt }
                 .thenByDescending { it.savedAt },
         )
 
-        val projectCount = index.snapshots.count { it.projectKey == projectKey }
+        val projectCount = index.snapshots.count { it.projectKey in projectFamilyKeys }
         val items = selected.map { entry ->
             linkedMapOf<String, Any?>(
                 "id" to entry.id,
@@ -1276,11 +1372,7 @@ class CompileCacheSnapshotStore(
     fun loadManagedInventory(): ManagedCacheSnapshotInventory {
         val canonicalProject = canonicalProjectDir()
         val gitManager = GitManager.createGitManagerAndTrySearchParent(canonicalProject) as? GitManager
-        val currentProjectKey = if (gitManager?.hasInitGit == true) {
-            computeProjectKey(canonicalProject, gitManager.commonGitDir)
-        } else {
-            computeProjectKey(canonicalProject, null)
-        }
+        val currentFamilyKeys = resolveProjectFamilyKeys(canonicalProject, gitManager)
         val maxPerProject = JuggSettings.maxCacheSnapshotsPerProject.coerceAtLeast(1)
         val maxTotalGiB = JuggSettings.maxCacheSnapshotSizeGiB.coerceAtLeast(1)
 
@@ -1304,7 +1396,7 @@ class CompileCacheSnapshotStore(
                 projectKey = entry.projectKey,
                 projectDir = entry.projectDir,
                 gitCommonDir = entry.gitCommonDir,
-                isCurrentProject = entry.projectKey == currentProjectKey,
+                isCurrentProject = entry.projectKey in currentFamilyKeys,
                 projectExists = File(entry.projectDir).isDirectory,
                 name = entry.name,
                 isProtected = false,
@@ -1463,8 +1555,13 @@ class CompileCacheSnapshotStore(
             val currentBranch = gitManager.getCurrentBranchName()
             val currentHead = gitManager.getLastCommitHash() ?: return emptyList()
             val currentSettingsRev = CompileCacheCopier.readCurrentSettingsRevisions()
-            val ownProjectKey = computeProjectKey(canonicalProject, gitManager.commonGitDir)
-            val readableProjectKeys = resolveReadableProjectKeys(canonicalProject, gitManager)
+            val keyResolution = resolveProjectKeys(
+                canonicalProject = canonicalProject,
+                gitManager = gitManager,
+                includeExternalReadableSiblings = true,
+            )
+            val familyKeys = keyResolution.familyKeys
+            val readableProjectKeys = keyResolution.readableKeys
 
             val activeIntact = if (filterByActiveBaseline) {
                 baselineInspector.inspect(
@@ -1508,7 +1605,8 @@ class CompileCacheSnapshotStore(
                 }
                 .sortedWith(
                     compareByDescending<SnapshotIndexEntry> { it.headCommit == currentHead }
-                        .thenByDescending { it.projectKey == ownProjectKey }
+                        .thenByDescending { it.projectKey in familyKeys }
+                        .thenByDescending { it.projectDir == canonicalProject.path }
                         .thenByDescending { currentBranch != null && it.branchName == currentBranch }
                         .thenByDescending { it.savedAt },
                 )
@@ -2044,17 +2142,35 @@ class CompileCacheSnapshotStore(
         }.getOrDefault(emptyList())
     }
 
-    private fun resolveReadableProjectKeys(canonicalProject: File, gitManager: GitManager): LinkedHashSet<String> {
-        val keys = LinkedHashSet<String>()
-        keys += computeProjectKey(canonicalProject, gitManager.commonGitDir)
-        val gitRootPath = runCatching { gitManager.rootDir.canonicalFile.toPath() }
-            .getOrElse { gitManager.rootDir.absoluteFile.normalize().toPath() }
-        val projectPath = canonicalProject.toPath()
-        val relativeProjectPath = if (projectPath.startsWith(gitRootPath)) {
-            gitRootPath.relativize(projectPath).toString().replace('\\', '/')
-        } else {
-            ""
+    private data class ProjectKeyResolution(
+        val primaryKey: String,
+        val familyKeys: LinkedHashSet<String>,
+        val readableKeys: LinkedHashSet<String>,
+    )
+
+    /**
+     * Resolves the penetrated primary `projectKey`, the same-repository family keys (primary key + current
+     * checkout's legacy direct key + surviving same-`commonGitDir` sibling worktrees' keys, excluding external
+     * `repo --reference` workspaces), and optionally cross-repo readable keys (including `repo --reference`).
+     */
+    private fun resolveProjectKeys(
+        canonicalProject: File,
+        gitManager: GitManager?,
+        includeExternalReadableSiblings: Boolean = false,
+    ): ProjectKeyResolution {
+        val normalizedProject = canonicalOrNormalizedFile(canonicalProject)
+        val primaryKey = computeProjectKey(normalizedProject, gitManager)
+        val familyKeys = LinkedHashSet<String>().apply { add(primaryKey) }
+        val readableKeys = LinkedHashSet<String>().apply { add(primaryKey) }
+        if (gitManager == null || !gitManager.hasInitGit) {
+            return ProjectKeyResolution(primaryKey, familyKeys, readableKeys)
         }
+        val commonDir = gitManager.commonGitDir
+        val directKey = computeDirectoryProjectKey(normalizedProject, commonDir)
+        familyKeys += directKey
+        readableKeys += directKey
+
+        val relativeProjectPath = computeRelativeProjectPath(normalizedProject, gitManager.rootDir)
         for (sibling in gitManager.listSiblingWorktrees()) {
             val siblingProjectDir = if (relativeProjectPath.isEmpty()) {
                 sibling.rootDir
@@ -2062,14 +2178,29 @@ class CompileCacheSnapshotStore(
                 File(sibling.rootDir, relativeProjectPath)
             }
             if (!siblingProjectDir.isDirectory) continue
-            val canonicalSibling = runCatching { siblingProjectDir.canonicalFile }
-                .getOrElse { siblingProjectDir.absoluteFile.normalize() }
+            val canonicalSibling = canonicalOrNormalizedFile(siblingProjectDir)
             val siblingGit = GitManager.createGitManagerAndTrySearchParent(canonicalSibling) as? GitManager
-            if (siblingGit?.hasInitGit == true) {
-                keys += computeProjectKey(canonicalSibling, siblingGit.commonGitDir)
+            if (siblingGit?.hasInitGit != true) continue
+            val isSameCommonGit = siblingGit.commonGitDir == commonDir
+            if (!isSameCommonGit && !includeExternalReadableSiblings) continue
+            val siblingPrimaryKey = computeProjectKey(canonicalSibling, siblingGit)
+            val siblingLegacyKey = computeDirectoryProjectKey(canonicalSibling, siblingGit.commonGitDir)
+            if (isSameCommonGit) {
+                familyKeys += siblingPrimaryKey
+                familyKeys += siblingLegacyKey
             }
+            readableKeys += siblingPrimaryKey
+            readableKeys += siblingLegacyKey
         }
-        return keys
+        return ProjectKeyResolution(primaryKey, familyKeys, readableKeys)
+    }
+
+    private fun resolveProjectFamilyKeys(canonicalProject: File, gitManager: GitManager?): LinkedHashSet<String> {
+        return resolveProjectKeys(
+            canonicalProject = canonicalProject,
+            gitManager = gitManager,
+            includeExternalReadableSiblings = false,
+        ).familyKeys
     }
 
     private fun tryCopyFromSourceSnapshot(
@@ -2083,7 +2214,7 @@ class CompileCacheSnapshotStore(
         if (!CompileCacheCopier.isGradleProjectDir(canonicalSource)) return null
         val sourceGit = GitManager.createGitManagerAndTrySearchParent(canonicalSource) as? GitManager
         if (sourceGit == null || !sourceGit.hasInitGit) return null
-        val sourceProjectKey = computeProjectKey(canonicalSource, sourceGit.commonGitDir)
+        val sourceFamilyKeys = resolveProjectFamilyKeys(canonicalSource, sourceGit)
 
         val targetProject = canonicalProjectDir()
         if (!CompileCacheCopier.isGradleProjectDir(targetProject)) return null
@@ -2106,7 +2237,7 @@ class CompileCacheSnapshotStore(
             val index = readIndexStrict()
             index.snapshots
                 .filter { entry ->
-                    entry.projectKey == sourceProjectKey &&
+                    entry.projectKey in sourceFamilyKeys &&
                         entry.projectInfoModelVersion == CompileCacheCopier.CURRENT_PROJECT_INFO_MODEL_VERSION &&
                         CompileCacheCopier.isSettingsRevisionCompatible(entry.settingsRevisions, currentSettingsRev) &&
                         resolveSafeSnapshotDir(entry.relativeDir) != null &&
@@ -2115,6 +2246,7 @@ class CompileCacheSnapshotStore(
                 }
                 .sortedWith(
                     compareByDescending<SnapshotIndexEntry> { targetHead != null && it.headCommit == targetHead }
+                        .thenByDescending { it.projectDir == canonicalSource.path }
                         .thenByDescending { targetBranch != null && it.branchName == targetBranch }
                         .thenByDescending { it.savedAt },
                 )
@@ -2766,9 +2898,10 @@ class CompileCacheSnapshotStore(
         )
     }
 
-    private fun findExistingSlotEntry(
+    private fun findExistingSlotEntries(
         snapshots: List<SnapshotIndexEntry>,
-        projectKey: String,
+        primaryProjectKey: String,
+        projectFamilyKeys: Set<String>,
         slotKey: String,
         isNamed: Boolean,
         branchName: String?,
@@ -2776,18 +2909,27 @@ class CompileCacheSnapshotStore(
         buildVariant: String,
         buildTarget: String,
         compileCommand: String,
-    ): SnapshotIndexEntry? {
-        snapshots.firstOrNull { it.projectKey == projectKey && it.slotKey == slotKey }?.let { return it }
-        if (isNamed || branchName == null) return null
-        return snapshots.firstOrNull {
-            it.projectKey == projectKey &&
-                it.slotType == "default" &&
-                it.branchName == branchName &&
-                it.appModuleName == appModuleName &&
-                it.buildVariant == buildVariant &&
-                it.buildTarget == buildTarget &&
-                it.compileCommand == compileCommand
-        }
+    ): List<SnapshotIndexEntry> {
+        return snapshots
+            .filter { entry ->
+                if (entry.projectKey !in projectFamilyKeys) return@filter false
+                if (entry.slotKey == slotKey) return@filter true
+                !isNamed &&
+                    branchName != null &&
+                    entry.slotType == "default" &&
+                    entry.branchName == branchName &&
+                    entry.appModuleName == appModuleName &&
+                    entry.buildVariant == buildVariant &&
+                    entry.buildTarget == buildTarget &&
+                    entry.compileCommand == compileCommand
+            }
+            .sortedWith(
+                compareByDescending<SnapshotIndexEntry> { it.projectKey == primaryProjectKey }
+                    .thenByDescending { it.slotKey == slotKey }
+                    .thenByDescending { it.lastUsedAt }
+                    .thenByDescending { it.savedAt }
+                    .thenByDescending { it.id },
+            )
     }
 
     private fun readBaselineStateKeyFromManifest(manifestFile: File): String? {

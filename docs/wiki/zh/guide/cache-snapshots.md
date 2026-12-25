@@ -50,7 +50,7 @@ tags:
 ```text
 切分支、切 variant 或打开兄弟 worktree 后点击 Jugg Run
   -> 可选：先备份切换前的活动基线（仅 IDE）
-  -> 静默在当前检出目录及同仓库可信兄弟 worktree 中查找匹配快照
+  -> 静默在本仓库的快照池（主工作区 + linked worktree）及可信 repo --reference 工作区中查找匹配快照
   -> 找到兼容快照：弹出模态进度条（"Restoring Jugg cache..."）
   -> 恢复到 build/jugg/，不改动 Gradle build/ 目录
   -> 重新校验增量就绪状态
@@ -67,7 +67,7 @@ tags:
 ### 配置备份策略与配额
 
 - **`Back up cache when switching branch or compile command`**：选择 `Ask`、`Auto` 或 `Never`。
-- **`Maximum cache snapshots per project`**：单工程最大快照数，默认 `5`。
+- **`Maximum cache snapshots per project`**：单工程最大快照数，默认 `5`（由主 Git 检出目录及其 linked Git worktree 共享；独立的 Google `repo --reference` 工作区单独计算）。
 - **`Maximum cache snapshot size (GiB)`**：所有工程快照文件逻辑总大小上限，默认 `10` GiB。
 
 这些设置全局保存在 `~/.jugg/settings.json` 中，与 Jugg CLI 共用。
@@ -89,10 +89,10 @@ tags:
 - **顶部汇总**：显示 `This project: X/Y`、所有仓库快照总数，以及后台异步计算的实际磁盘占用与全局 GiB 上限对比，并提供 `Open snapshots folder` 入口。
 - **内联配额调节**：无需离开弹窗即可直接调整 `Max per project` 和 `Max total (GiB)`，修改会立即写入全局设置。
 - **过滤与刷新**：支持按仓库、分支、变体或自定义名称筛选快照，点击 `Save current…` 备份当前工程，或点击 `Refresh` 重新加载列表并重算占用空间。（从切换备份确认框中打开管理弹窗时，`Save current…` 会被禁用。）
-- **单条快照详情与操作**：每行展示仓库名、快照标题（名称、分支或 `detached@<commit>`）、模块、变体、构建目标、最近使用时间、目录路径和状态标签：
-  - `[Current]`：属于当前打开的工程。
-  - `[Next to evict]`：当前工程达到单工程数量上限时，下一次保存最先被淘汰的最老快照。
-  - `[Repo missing]`：原仓库目录在磁盘上已不存在。
+- **单条快照详情与操作**：每行展示仓库名、快照标题（名称、分支或 `detached@<commit>`）、模块、变体、构建目标、最近使用时间、来源检出目录路径和状态标签：
+  - `[Current]`：属于当前打开的工程（包括在同一仓库的主检出目录或任意 linked Git worktree 中保存的快照）。
+  - `[Next to evict]`：当前工程共享快照池达到单工程数量上限时，下一次保存最先被淘汰的最老快照。
+  - `[Repo missing]`：最初保存该快照的检出目录或 worktree 目录在磁盘上已不存在（临时 linked worktree 删除后，其快照仍可恢复并继续受该仓库共享配额管理）。
 - 将鼠标悬停在快照行上可查看完整仓库路径、分支、编译命令和不可变快照 ID。点击 `Open folder` 可在系统文件管理器中打开快照目录；点击 `Delete` 并在确认后安全删除未在使用的快照。
 
 ## 在新建的 Git worktree 中复用配置与缓存
@@ -126,6 +126,8 @@ jugg cache restore [--name <name>]
 ```
 
 如果源检出目录的活动缓存正忙或存在不兼容的未提交新增文件，`jugg cache copy --from` 会自动回退复用源目录已保存的兼容快照。见 [CLI 指南](./cli.md#场景-f-跨-git-worktree-与跨分支复用编译基线-jugg-cache) 和 [CLI 命令](../reference/cli-commands.md#编译缓存复用与快照)。
+
+在 linked Git worktree 中保存的快照与主检出目录同属一个仓库快照池：`jugg cache list` 和 IDE 管理弹窗会一并展示主检出目录与所有 linked worktree 的快照，命名槽位（`--name`）与 `maxCacheSnapshotsPerProject` 配额上限在该仓库的各 worktree 间共享，且即使删除临时 worktree 后快照依然可见并可恢复（`jugg cache list --all` 与 IDE 管理弹窗仍展示快照的来源 worktree 路径，目录移除后分别标记 `[missing]` 或 `Repo missing`）。独立的 Google `repo --reference` 工作区则保持各自独立的单工程快照池，同时仍支持跨工作区只读恢复。
 
 ## 配额、淘汰与导出边界
 

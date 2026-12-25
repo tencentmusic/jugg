@@ -106,11 +106,11 @@ jugg cache drop <id>
 ```
 
 - `copy --from <path>` 会先初始化 Standalone 目标项目，并在兼容性检查前执行符合条件的 worktree Run Configuration 迁移，然后从同机其他本地检出目录或 Git worktree 复制已有全量编译基线到当前项目的私有 Jugg 缓存目录（`build/jugg/`）。不改写目标工程的 Gradle `build/` 目录、不覆盖已有可用基线，也不复制 SSH、安装脚本或正式签名凭据。初始化失败时返回 `PROJECT_NOT_INITIALIZED`。
-- `save` 与 `restore` 管理保存在 `<globalRoot>/cache-snapshots/` 下的项目快照。省略 `--name` 时按当前 Git 分支（或游离 `HEAD` 的 `detached/<commit>`）与编译命令槽位存取，且无参 `restore` 优先匹配当前选中运行配置的快照。所有快照（含命名快照）超限时统一按 LRU 自动淘汰。
+- `save` 与 `restore` 管理保存在 `<globalRoot>/cache-snapshots/` 下的有配额单项目快照（同一仓库的主 Git 检出目录及其 linked Git worktree 共享同一个仓库快照池与 `--name` 命名槽位；独立的 Google `repo --reference` 工作区保持各自独立的快照池并支持只读共享）。省略 `--name` 时按当前 Git 分支（或游离 `HEAD` 的 `detached/<commit>`）与编译命令槽位存取，且无参 `restore` 优先匹配当前选中运行配置的快照。所有快照（含命名快照）超限时统一按 LRU 自动淘汰。
 - `copy` 和 `save` 都保留当前的增量编译产物。如果源工程的运行进程在部署前退出，Jugg 可能无法确认完整的已编译文件列表，此时会拒绝导出并返回 `sourceInvalid`。完成原计划的部署或重新构建源工程基线后再试。Gradle 命令中含有疑似凭据时也会阻止导出。
-- `list` 查看当前项目的快照列表（`--all` 查看全部项目，包括已删除目录）；`drop <id>` 按 `list` 返回的不可变 ID 精确删除快照。
+- `list` 查看当前项目跨越主检出目录与 linked Git worktree 的快照列表，包括来源临时 linked worktree 随后已被删除的快照（`--all` 列出全部项目及已删除的独立工程目录，展示每份快照的来源检出目录路径，并在目录已移除时标记 `[missing]`）；`drop <id>` 按 `list` 返回的不可变 ID 精确删除快照。
 - `cache` 拒绝 `--serial` 和 `--if-compiling` 参数。
-- `maxCacheSnapshotsPerProject` 默认限制每个项目保存 `5` 份快照。`maxCacheSnapshotSizeGiB` 默认限制所有项目的文件逻辑大小合计为 `10` GiB。两项设置均接受正整数。调低限额时保留已有快照。当项目快照数达到上限或已有快照总大小超过 `maxCacheSnapshotSizeGiB` 时，下一次保存按最近使用时间优先淘汰同项目中最旧的空闲快照将其降回限额以内（不淘汰正在使用中的快照或即将恢复的目标快照）。若仍无法满足限额，保存失败并返回 `quotaExceeded`。`cacheBackupOnCompileCommandChange`（默认 `ask`，可选 `auto` / `never`）控制 IDE 切换 Git 分支或编译命令覆写活动基线前的交互备份行为，CLI / MCP 不会隐式备份。Android Studio 界面操作见 [分支与 worktree 缓存快照](../guide/cache-snapshots.md)。
+- `maxCacheSnapshotsPerProject` 默认限制每个项目保存 `5` 份快照（由主 Git 检出目录及其 linked Git worktree 共享）。`maxCacheSnapshotSizeGiB` 默认限制所有项目的文件逻辑大小合计为 `10` GiB。两项设置均接受正整数。调低限额时保留已有快照。当项目快照数达到上限或已有快照总大小超过 `maxCacheSnapshotSizeGiB` 时，下一次保存按最近使用时间优先淘汰同项目中最旧的空闲快照将其降回限额以内（不淘汰正在使用中的快照或即将恢复的目标快照）。若仍无法满足限额，保存失败并返回 `quotaExceeded`。`cacheBackupOnCompileCommandChange`（默认 `ask`，可选 `auto` / `never`）控制 IDE 切换 Git 分支或编译命令覆写活动基线前的交互备份行为，CLI / MCP 不会隐式备份。Android Studio 界面操作见 [分支与 worktree 缓存快照](../guide/cache-snapshots.md)。
 
 ## 多设备行为
 
