@@ -14,7 +14,7 @@ Agent Skills 是面向 AI 代码助手的 Jugg 工作流入口。它把 Android 
 
 ## 快速安装（无需 IDE）
 
-一条命令安装 Jugg CLI 并为检测到的 AI 客户端（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 skills 和 hooks：
+一条命令安装 Jugg CLI 并为检测到的 AI 客户端（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor，以及通用 `~/.agents` 仅 skills 目录）配置 skills 和 hooks：
 
 ```bash
 # macOS / Linux

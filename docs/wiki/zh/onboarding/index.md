@@ -26,7 +26,7 @@ Jugg 为 Android 工程提供快速增量编译与即时热更能力，大幅减
 
 ### 路径 A：一键安装 CLI、AI Agent Skills 与 Android Studio 插件（推荐）
 
-一条命令安装独立 `jugg` CLI，为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 skills 和 hooks，并自动为检测到的 Android Studio 安装插件（未安装 Android Studio 时自动跳过）：
+一条命令安装独立 `jugg` CLI，为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor 及通用 `~/.agents` 仅 skills 目录）配置 skills 和 hooks，并自动为检测到的 Android Studio 安装插件（未安装 Android Studio 时自动跳过）：
 
 ```bash
 # macOS / Linux

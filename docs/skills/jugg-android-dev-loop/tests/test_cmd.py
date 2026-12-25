@@ -790,5 +790,33 @@ class CacheCommandTest(unittest.TestCase):
             self.assertIn("cache does not accept --serial or --if-compiling", completed.stderr)
 
 
+class InstallSkillsCommandTest(unittest.TestCase):
+
+    def setUp(self):
+        from cmd import cmd_install_skills
+        self.command = cmd_install_skills
+
+    def test_parse_args_accepts_agents_and_dot_agents_alias(self):
+        self.assertEqual(
+            ["--install-skills", "--agent", "agents"],
+            self.command._parse_args(["--agents", "agents"]),
+        )
+        self.assertEqual(
+            ["--install-skills", "--agent", "agents"],
+            self.command._parse_args(["--agents", ".agents"]),
+        )
+        self.assertEqual(
+            ["--install-skills", "--agent", "claude", "--agent", "agents"],
+            self.command._parse_args(["--agents", "claude,.agents,agents"]),
+        )
+
+    def test_parse_args_rejects_unknown_agent(self):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            self.command._parse_args(["--agents", "unknown-agent"])
+        self.assertEqual(2, raised.exception.code)
+        self.assertIn("agents", error.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

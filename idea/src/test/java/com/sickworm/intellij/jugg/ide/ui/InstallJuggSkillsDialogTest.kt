@@ -43,19 +43,71 @@ class InstallJuggSkillsDialogTest {
     }
 
     @Test
-    fun defaultClientSelection_shouldTreatAllAgentRootsAsInstalledWithoutSkillsDir() {
-        val userHome = Files.createTempDirectory("jugg-home-all-agent-roots").toFile()
-        InstallClient.values().forEach { client ->
-            val agentRoot = InstallAgents.resolveAgentInstaller(client).resolvePrimarySkillRoot(userHome).parentFile
-                ?: throw AssertionError("missing_agent_root_for_${client.name}")
-            if (!agentRoot.exists()) {
+    fun defaultClientSelection_shouldTreatDedicatedAgentRootsAsInstalledWithoutSkillsDir() {
+        InstallClient.values()
+            .filter { it != InstallClient.AGENTS }
+            .forEach { client ->
+                val userHome = Files.createTempDirectory("jugg-home-agent-root-${client.cliName}").toFile()
+                val agentRoot = InstallAgents.resolveAgentInstaller(client).resolvePrimarySkillRoot(userHome).parentFile
+                    ?: throw AssertionError("missing_agent_root_for_${client.name}")
                 assertTrue("failed_to_create_agent_root_${client.name}", agentRoot.mkdirs())
+                assertTrue(
+                    "agent_${client.name}_should_be_default_checked_when_root_exists",
+                    InstallJuggSkillsDialog.shouldDefaultCheck(client, userHome),
+                )
             }
-            assertTrue(
-                "agent_${client.name}_should_be_default_checked_when_root_exists",
-                InstallJuggSkillsDialog.shouldDefaultCheck(client, userHome)
-            )
-        }
+    }
+
+    @Test
+    fun defaultClientSelection_shouldCheckDotAgentsOnlyWhenSoleOrAlreadyInstalled() {
+        val agentsOnlyHome = Files.createTempDirectory("jugg-home-agents-only").toFile()
+        assertTrue(File(agentsOnlyHome, ".agents").mkdirs())
+        assertTrue(InstallJuggSkillsDialog.shouldDefaultCheck(InstallClient.AGENTS, agentsOnlyHome))
+
+        val mixedFreshHome = Files.createTempDirectory("jugg-home-agents-mixed-fresh").toFile()
+        assertTrue(File(mixedFreshHome, ".claude").mkdirs())
+        assertTrue(File(mixedFreshHome, ".agents").mkdirs())
+        assertTrue(InstallJuggSkillsDialog.shouldDefaultCheck(InstallClient.CLAUDE, mixedFreshHome))
+        assertFalse(InstallJuggSkillsDialog.shouldDefaultCheck(InstallClient.AGENTS, mixedFreshHome))
+
+        val mixedInstalledHome = Files.createTempDirectory("jugg-home-agents-mixed-installed").toFile()
+        assertTrue(File(mixedInstalledHome, ".claude").mkdirs())
+        assertTrue(File(mixedInstalledHome, ".agents/skills/jugg-android-dev-loop").mkdirs())
+        assertTrue(InstallJuggSkillsDialog.shouldDefaultCheck(InstallClient.CLAUDE, mixedInstalledHome))
+        assertTrue(InstallJuggSkillsDialog.shouldDefaultCheck(InstallClient.AGENTS, mixedInstalledHome))
+    }
+
+    @Test
+    fun agentsCheckBoxLabel_shouldIndicateSkillsOnly() {
+        assertEquals(".agents (skills only)", InstallJuggSkillsDialog.agentsCheckBoxLabel())
+    }
+
+    @Test
+    fun runtimeHookAndCliRequirements_shouldSkipHooksForAgentsOnlySelection() {
+        val userHome = Files.createTempDirectory("jugg-home-agents-runtime").toFile()
+        val agentsOnlyWithHooks = InstallOptions(
+            clients = setOf(InstallClient.AGENTS),
+            installCli = false,
+            installHooks = true,
+        )
+        assertFalse(InstallJuggSkillsDialog.shouldInstallHooks(agentsOnlyWithHooks, userHome))
+        assertFalse(InstallJuggSkillsDialog.shouldInstallCli(agentsOnlyWithHooks, userHome))
+
+        val agentsWithCliAndHooks = InstallOptions(
+            clients = setOf(InstallClient.AGENTS),
+            installCli = true,
+            installHooks = true,
+        )
+        assertFalse(InstallJuggSkillsDialog.shouldInstallHooks(agentsWithCliAndHooks, userHome))
+        assertTrue(InstallJuggSkillsDialog.shouldInstallCli(agentsWithCliAndHooks, userHome))
+
+        val mixedWithHooks = InstallOptions(
+            clients = setOf(InstallClient.AGENTS, InstallClient.CLAUDE),
+            installCli = false,
+            installHooks = true,
+        )
+        assertTrue(InstallJuggSkillsDialog.shouldInstallHooks(mixedWithHooks, userHome))
+        assertTrue(InstallJuggSkillsDialog.shouldInstallCli(mixedWithHooks, userHome))
     }
 
     @Test
@@ -204,6 +256,30 @@ class InstallJuggSkillsDialogTest {
         assertTrue(display.contains("- claude | skill: OK | hook: OK"))
         assertTrue(display.contains("- codex | skill: OK | hook: OK"))
         assertFalse(display.contains("\nhook="))
+    }
+
+    @Test
+    fun buildInstallResultText_whenAgentsInstalledWithHooksEnabled_shouldRenderHookSkip() {
+        val userHome = Files.createTempDirectory("jugg-home-format-agents").toFile()
+        val display = InstallJuggSkillsDialog.buildInstallResultText(
+            options = InstallOptions(
+                clients = setOf(InstallClient.AGENTS),
+                installCli = true,
+                installHooks = true,
+            ),
+            shouldInstallCli = true,
+            skillSummary = InstallSummary(
+                listOf(
+                    InstallAgentResult(agent = "agents", skillStatus = "ok", reasons = emptyList()),
+                ),
+            ),
+            hookSummary = HookInstallSummary(emptyList()),
+            userHome = userHome,
+        )
+
+        assertTrue(display.contains("CLI: installed. Try \"jugg -h\" in a NEW terminal."))
+        assertTrue(display.contains("Install summary (1 agent):"))
+        assertTrue(display.contains("- agents | skill: OK | hook: Skip"))
     }
 
     @Test

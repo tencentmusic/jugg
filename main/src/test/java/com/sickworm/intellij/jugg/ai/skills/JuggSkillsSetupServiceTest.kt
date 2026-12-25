@@ -182,4 +182,139 @@ class JuggSkillsSetupServiceTest {
         assertFalse(File(tempUserHome, ".cursor/hooks.json").exists())
         assertTrue(File(JuggGlobalPathManager.hooksDir, JuggSkillInstaller.HOOK_BLOCK_DISABLED_FLAG_FILE_NAME).isFile)
     }
+
+    @Test
+    fun parseClient_acceptsAgentsAndDotAgentsAlias() {
+        assertEquals(InstallClient.AGENTS, JuggSkillsSetupService.parseClient("agents"))
+        assertEquals(InstallClient.AGENTS, JuggSkillsSetupService.parseClient(".agents"))
+        assertEquals(InstallClient.AGENTS, JuggSkillsSetupService.parseClient("  .AGENTS "))
+    }
+
+    @Test
+    fun execute_autoMode_selectsAgentsWhenOnlyDotAgentsExistsWithoutRequiringPython() {
+        File(tempUserHome, ".agents").mkdirs()
+
+        val report = JuggSkillsSetupService.execute(
+            request = SkillsSetupRequest(
+                selectionMode = AgentSelectionMode.AUTO,
+                installHooks = true,
+            ),
+            logger = logger,
+            userHome = tempUserHome,
+            pythonCommandProvider = { throw AssertionError("Python must not be required for skills-only agents") },
+        )
+
+        assertEquals("OK", report.status)
+        assertEquals(listOf("agents"), report.detectedClients)
+        assertEquals(listOf("agents"), report.selectedClients)
+        assertEquals("Installed Jugg skills for: agents.", report.message)
+        val agentsResult = report.results.single()
+        assertEquals("agents", agentsResult.agent)
+        assertEquals("ok", agentsResult.skillStatus)
+        assertEquals("skipped", agentsResult.hookStatus)
+        assertTrue(agentsResult.hookFiles.isEmpty())
+        assertTrue(agentsResult.reasons.isEmpty())
+        assertTrue(File(tempUserHome, ".agents/skills/jugg-android-dev-loop/SKILL.md").isFile)
+    }
+
+    @Test
+    fun execute_autoMode_skipsFreshDotAgentsWhenDedicatedClientExists() {
+        File(tempUserHome, ".claude").mkdirs()
+        File(tempUserHome, ".agents").mkdirs()
+
+        val listReport = JuggSkillsSetupService.execute(
+            request = SkillsSetupRequest(listOnly = true),
+            logger = logger,
+            userHome = tempUserHome,
+        )
+        assertEquals(listOf("agents", "claude"), listReport.detectedClients)
+
+        val autoReport = JuggSkillsSetupService.execute(
+            request = SkillsSetupRequest(
+                selectionMode = AgentSelectionMode.AUTO,
+                installHooks = false,
+            ),
+            logger = logger,
+            userHome = tempUserHome,
+        )
+        assertEquals("OK", autoReport.status)
+        assertEquals(listOf("claude"), autoReport.selectedClients)
+        assertTrue(File(tempUserHome, ".claude/skills/jugg-android-dev-loop/SKILL.md").isFile)
+        assertFalse(File(tempUserHome, ".agents/skills/jugg-android-dev-loop/SKILL.md").exists())
+    }
+
+    @Test
+    fun execute_autoMode_includesAlreadyInstalledDotAgentsAlongsideDedicatedClient() {
+        File(tempUserHome, ".claude").mkdirs()
+        File(tempUserHome, ".agents/skills/jugg-android-dev-loop").mkdirs()
+
+        val report = JuggSkillsSetupService.execute(
+            request = SkillsSetupRequest(
+                selectionMode = AgentSelectionMode.AUTO,
+                installHooks = true,
+            ),
+            logger = logger,
+            userHome = tempUserHome,
+            pythonCommandProvider = { "python3" },
+        )
+
+        assertEquals("OK", report.status)
+        assertEquals(listOf("agents", "claude"), report.selectedClients)
+        val agentsResult = report.results.single { it.agent == "agents" }
+        assertEquals("ok", agentsResult.skillStatus)
+        assertEquals("skipped", agentsResult.hookStatus)
+        assertTrue(agentsResult.hookFiles.isEmpty())
+        val claudeResult = report.results.single { it.agent == "claude" }
+        assertEquals("ok", claudeResult.skillStatus)
+        assertEquals("ok", claudeResult.hookStatus)
+        assertTrue(File(tempUserHome, ".agents/skills/jugg-android-dev-loop/SKILL.md").isFile)
+        assertTrue(File(tempUserHome, ".claude/settings.json").isFile)
+    }
+
+    @Test
+    fun execute_dryRun_marksSkillsOnlyAgentsHooksAsSkipped() {
+        val report = JuggSkillsSetupService.execute(
+            request = SkillsSetupRequest(
+                selectionMode = AgentSelectionMode.EXPLICIT,
+                explicitClients = setOf(InstallClient.CLAUDE, InstallClient.AGENTS),
+                installHooks = true,
+                dryRun = true,
+            ),
+            logger = logger,
+            userHome = tempUserHome,
+        )
+
+        assertEquals("OK", report.status)
+        val claude = report.results.single { it.agent == "claude" }
+        assertEquals("planned", claude.hookStatus)
+        assertTrue(claude.hookFiles.isNotEmpty())
+        val agents = report.results.single { it.agent == "agents" }
+        assertEquals("planned", agents.skillStatus)
+        assertEquals("skipped", agents.hookStatus)
+        assertTrue(agents.hookFiles.isEmpty())
+    }
+
+    @Test
+    fun execute_hookFailure_doesNotAttachHookErrorToSkillsOnlyAgents() {
+        val report = JuggSkillsSetupService.execute(
+            request = SkillsSetupRequest(
+                selectionMode = AgentSelectionMode.EXPLICIT,
+                explicitClients = setOf(InstallClient.CLAUDE, InstallClient.AGENTS),
+                installHooks = true,
+            ),
+            logger = logger,
+            userHome = tempUserHome,
+            pythonCommandProvider = { throw IllegalStateException("python_not_found") },
+        )
+
+        assertEquals("ERROR", report.status)
+        val claude = report.results.single { it.agent == "claude" }
+        assertEquals("ok", claude.skillStatus)
+        assertEquals("fail", claude.hookStatus)
+        assertTrue(claude.reasons.any { it.contains("python_not_found") })
+        val agents = report.results.single { it.agent == "agents" }
+        assertEquals("ok", agents.skillStatus)
+        assertEquals("skipped", agents.hookStatus)
+        assertTrue(agents.reasons.isEmpty())
+    }
 }

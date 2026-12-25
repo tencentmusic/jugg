@@ -16,6 +16,7 @@ class InstallAgentsTest {
         assertEquals(GeminiAgentInstaller::class, InstallAgents.resolveAgentInstaller(InstallClient.GEMINI)::class)
         assertEquals(CodebuddyAgentInstaller::class, InstallAgents.resolveAgentInstaller(InstallClient.CODEBUDDY)::class)
         assertEquals(CursorAgentInstaller::class, InstallAgents.resolveAgentInstaller(InstallClient.CURSOR)::class)
+        assertEquals(AgentsAgentInstaller::class, InstallAgents.resolveAgentInstaller(InstallClient.AGENTS)::class)
     }
 
     @Test
@@ -288,5 +289,14 @@ class InstallAgentsTest {
             ),
             targets,
         )
+    }
+
+    @Test
+    fun agentsAgentInstaller_shouldExposeUniversalSkillsDirWithoutHooks() {
+        val userHome = Files.createTempDirectory("jugg-home-universal-agents").toFile()
+
+        assertEquals(File(userHome, ".agents/skills"), AgentsAgentInstaller.resolvePrimarySkillRoot(userHome))
+        assertTrue(AgentsAgentInstaller.resolveInternalSkillHomes(userHome).isEmpty())
+        assertTrue(AgentsAgentInstaller.resolveHookTargets(userHome).isEmpty())
     }
 }

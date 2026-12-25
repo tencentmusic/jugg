@@ -99,4 +99,38 @@ class StandaloneInstallSkillsCommandTest {
         assertEquals(1, json.getAsJsonArray("results").size())
         assertTrue(File(tempUserHome, ".claude/skills/jugg-android-dev-loop/SKILL.md").isFile)
     }
+
+    @Test
+    fun parseArgs_acceptsAgentsAndDotAgentsAlias() {
+        val parsed = StandaloneInstallSkillsCommand.parseArgs(
+            arrayOf("--install-skills", "--agents", "agents,.agents"),
+        )
+        assertEquals(AgentSelectionMode.EXPLICIT, parsed.request.selectionMode)
+        assertEquals(setOf(InstallClient.AGENTS), parsed.request.explicitClients)
+    }
+
+    @Test
+    fun execute_installsAgentsSkillWithSkippedHooks() {
+        val buffer = ByteArrayOutputStream()
+        val printStream = PrintStream(buffer, true, StandardCharsets.UTF_8)
+
+        val exitCode = StandaloneInstallSkillsCommand.execute(
+            args = arrayOf(
+                "--install-skills",
+                "--agents", "agents",
+                "--user-home", tempUserHome.absolutePath,
+            ),
+            out = printStream,
+        )
+
+        assertEquals(0, exitCode)
+        val output = buffer.toString(StandardCharsets.UTF_8.name()).trim()
+        val json = JsonParser.parseString(output.removePrefix(INSTALL_SKILLS_JSON_PREFIX)).asJsonObject
+        assertEquals("OK", json.get("status").asString)
+        val result = json.getAsJsonArray("results").single().asJsonObject
+        assertEquals("agents", result.get("agent").asString)
+        assertEquals("ok", result.get("skillStatus").asString)
+        assertEquals("skipped", result.get("hookStatus").asString)
+        assertTrue(File(tempUserHome, ".agents/skills/jugg-android-dev-loop/SKILL.md").isFile)
+    }
 }

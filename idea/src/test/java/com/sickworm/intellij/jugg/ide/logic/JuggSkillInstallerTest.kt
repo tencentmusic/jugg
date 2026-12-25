@@ -257,6 +257,22 @@ class JuggSkillInstallerTest {
     }
 
     @Test
+    fun install_agents_shouldInstallSkillToDotAgentsDirAndStayStableOnRepeat() {
+        val userHome = Files.createTempDirectory("jugg-home-agents-repeat").toFile()
+        val logger = mock(Logger::class.java)
+        repeat(2) {
+            val summary = JuggSkillInstaller.install(
+                projectDir = Files.createTempDirectory("jugg-project-agents-repeat").toFile(),
+                selectedClients = setOf(InstallClient.AGENTS),
+                logger = logger,
+                userHome = userHome,
+            )
+            assertTrue(summary.isAllSuccess)
+        }
+        assertTrue(File(userHome, ".agents/skills/jugg-android-dev-loop/SKILL.md").exists())
+    }
+
+    @Test
     fun installCli_shouldCopyScriptsToBinDir() {
         val userHome = Files.createTempDirectory("jugg-home-cli").toFile()
         val logger = mock(Logger::class.java)

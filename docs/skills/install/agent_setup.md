@@ -12,6 +12,7 @@ Copy `jugg-android-dev-loop` to your AI client's skills directory:
 | Claude Code | `~/.claude/skills/` (or `~/.config/claude/skills/`) |
 | Gemini CLI  | `~/.gemini/skills/`                                 |
 | anti-gravity | `~/.gemini/config/skills/`                         |
+| Universal (`.agents`, skills only) | `~/.agents/skills/`                         |
 
 Example (Claude Code):
 

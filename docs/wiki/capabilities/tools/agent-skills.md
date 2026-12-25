@@ -14,7 +14,7 @@ Agent Skills are Jugg workflow entry points for AI coding assistants. They turn 
 
 ## Quick setup (no IDE required)
 
-Install the Jugg CLI together with skills and hooks for detected AI clients (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, Cursor):
+Install the Jugg CLI together with skills and hooks for detected AI clients (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, Cursor, plus universal `~/.agents` skills-only):
 
 ```bash
 # macOS / Linux

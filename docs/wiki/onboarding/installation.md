@@ -28,7 +28,7 @@ Before installing, ensure your development environment meets the following requi
 
 ## 1. One-line install: CLI, AI Agent Skills & Android Studio plugin (Recommended)
 
-The one-line installer downloads a Jugg 4.0+ distribution from GitHub Releases, extracts the standalone runtime to `~/.jugg/`, links `jugg` onto your PATH, optionally configures `jugg-android-dev-loop` skills and hooks for installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, and Cursor), and with `--install-ide` (`JUGG_INSTALL_IDE=1` on Windows) reuses the same downloaded archive to install the plugin into detected Android Studio installations.
+The one-line installer downloads a Jugg 4.0+ distribution from GitHub Releases, extracts the standalone runtime to `~/.jugg/`, links `jugg` onto your PATH, optionally configures `jugg-android-dev-loop` skills and hooks for installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, Cursor, and universal `~/.agents` skills-only directory), and with `--install-ide` (`JUGG_INSTALL_IDE=1` on Windows) reuses the same downloaded archive to install the plugin into detected Android Studio installations.
 
 ### macOS / Linux
 
@@ -78,7 +78,7 @@ Install Jugg (CLI, AI agent skills/hooks, and the Android Studio plugin if insta
 | `--channel canary` (`JUGG_CHANNEL=canary`) | Installs the rolling `canary-nightly` build (potentially unverified prerelease). |
 | `--channel dev` (`JUGG_CHANNEL=dev`) | Installs the rolling `dev-latest` build from `main` (unverified). |
 | `--version <ver>` (`JUGG_VERSION=<ver>`) | Installs a specific `4.0+` tagged release (for example `4.0.8`). |
-| `--install-skills [args...]` (`JUGG_INSTALL_SKILLS=1`) | Runs `jugg install-skills` after installation; non-installer flags (such as `--agents claude,codex --no-hooks`) are forwarded. On Windows, pass extra arguments via `JUGG_INSTALL_SKILLS_ARGS`. |
+| `--install-skills [args...]` (`JUGG_INSTALL_SKILLS=1`) | Runs `jugg install-skills` after installation; non-installer flags (such as `--agents claude,codex --no-hooks` or `--agents agents` for universal `~/.agents` skills-only) are forwarded. On Windows, pass extra arguments via `JUGG_INSTALL_SKILLS_ARGS`. |
 | `--install-ide` (`JUGG_INSTALL_IDE=1`) | Reuses the downloaded release ZIP to install the Jugg plugin into detected compatible Android Studio installation(s) (cleanly skips if no Android Studio is installed). Fresh installs work even while Android Studio is running (restart IDE to load); if an older Jugg plugin is already loaded in a running IDE, the script skips overwriting it and saves the ZIP to `~/.jugg/downloads/` for safe manual or post-close installation. |
 | `--ide-dir <path>` (`JUGG_IDE_DIR`) | Installs the IDE plugin to a specific IDE plugins directory or IDE application path (repeatable on POSIX, `;`-separated on Windows; implies `--install-ide`). |
 | `--include-idea` (`JUGG_INCLUDE_IDEA=1`) | Also includes detected IntelliJ IDEA installations during `--install-ide` auto-discovery. |

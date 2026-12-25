@@ -78,7 +78,7 @@ COMMAND_HELP: dict[str, CommandHelp] = {
         (
             OptionHelp(
                 ("--agents", "--agent"),
-                "Target AI clients: comma-separated list of claude, codex, gemini, codebuddy, cursor, or auto (default) / all.",
+                "Target AI clients: comma-separated list of claude, codex, gemini, codebuddy, cursor, agents (universal ~/.agents, skills only; alias .agents), or auto (default) / all.",
                 "<list>",
             ),
             OptionHelp(

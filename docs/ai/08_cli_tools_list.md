@@ -21,7 +21,7 @@ Run `jugg --help` / `jugg <cmd> --help` (`help_registry.py`, offline) for flags.
 | `run-config` | MCP | Empty = `list`; rejects `--serial`, `--if-compiling`, plaintext `remoteSshPassword` (use key/env/stdin/prompt/file/unset). |
 | `cache` | MCP | `copy --from`, `save [--name]`, `restore [--name \| --id]`, `list [--all]`, `drop <id>`; resolves `--from` vs CWD -> absolute `sourceProjectDir`; rejects `--serial`/`--if-compiling`. |
 | `version` | Global MCP | No `projectDir`; JSON wraps `{cliVersion, plugin: structuredContent}`. |
-| `install-skills` | Local launcher | `JuggSkillsSetupService` without daemon; `--serial`/`--if-compiling`/`--runtime idea` fail. |
+| `install-skills` | Local launcher | `JuggSkillsSetupService` without daemon; `--serial`/`--if-compiling`/`--runtime idea` fail; `agents` (alias `.agents`) targets `~/.agents/skills/` (skills only, skipped in `auto` when dedicated clients exist unless already installed). |
 | `stop` | Local launcher | Stops **all** standalone daemons under active Jugg root (keeps history/logs); `--project-dir` ignored; `--runtime idea` fails. |
 | `compile` | MCP | Async-polled; ignores `--serial`. |
 | `deploy`, `gradle-build`, `clean-reinstall` | MCP | Async-polled; omits `waitAppReadyAfterSuccess`. |

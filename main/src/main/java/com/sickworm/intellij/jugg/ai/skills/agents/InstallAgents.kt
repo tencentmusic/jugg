@@ -13,6 +13,7 @@ object InstallAgents {
         GeminiAgentInstaller,
         CodebuddyAgentInstaller,
         CursorAgentInstaller,
+        AgentsAgentInstaller,
     ).associateBy { it.client }
 
     fun resolveAgentInstaller(client: InstallClient): IAgentInstaller {

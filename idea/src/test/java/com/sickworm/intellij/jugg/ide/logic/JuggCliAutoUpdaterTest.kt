@@ -75,6 +75,17 @@ class JuggCliAutoUpdaterTest {
         assertFalse(InstallClient.CLAUDE in clients)
         assertFalse(InstallClient.GEMINI in clients)
         assertFalse(InstallClient.CURSOR in clients)
+        assertFalse(InstallClient.AGENTS in clients)
+    }
+
+    @Test
+    fun detectInstalledClients_detectsAgentsOnlyWhenSkillDirExists() {
+        val userHome = Files.createTempDirectory("jugg-home-agents-detect").toFile()
+        File(userHome, ".agents").mkdirs()
+        assertFalse(InstallClient.AGENTS in JuggCliAutoUpdater.detectInstalledClients(userHome))
+
+        File(userHome, ".agents/skills/jugg-android-dev-loop").mkdirs()
+        assertTrue(InstallClient.AGENTS in JuggCliAutoUpdater.detectInstalledClients(userHome))
     }
 
     @Test
@@ -161,5 +172,24 @@ class JuggCliAutoUpdaterTest {
         // Skill should be updated (SKILL.md from zip should now exist)
         assertTrue("SKILL.md should exist after skill update",
             File(userHome, ".codex/skills/jugg-android-dev-loop/SKILL.md").exists())
+    }
+
+    @Test
+    fun checkAndUpdate_updatesDotAgentsSkillWhenInstalled() {
+        val userHome = Files.createTempDirectory("jugg-home-agents-update").toFile()
+        JuggGlobalPathManager.rootDir.resolve("bin").mkdirs()
+        val juggSkillDir = JuggGlobalPathManager.rootDir.resolve("skills/jugg-android-dev-loop").also { it.mkdirs() }
+        File(juggSkillDir, "SKILL.md").writeText("---\nname: jugg-android-dev-loop\nversion: 0.0.1\ndate: 2026-01-01\ndescription: test\n---\n")
+
+        val agentsSkillDir = File(userHome, ".agents/skills/jugg-android-dev-loop")
+        agentsSkillDir.mkdirs()
+        File(agentsSkillDir, "old_file.txt").writeText("old")
+
+        JuggCliAutoUpdater.checkAndUpdate(logger, userHome)
+
+        assertTrue(
+            "SKILL.md should exist under ~/.agents after auto-update",
+            File(userHome, ".agents/skills/jugg-android-dev-loop/SKILL.md").isFile,
+        )
     }
 }

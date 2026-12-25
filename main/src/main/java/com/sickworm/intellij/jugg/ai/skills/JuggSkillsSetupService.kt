@@ -64,6 +64,9 @@ object JuggSkillsSetupService {
 
     fun parseClient(raw: String): InstallClient? {
         val normalized = raw.trim().lowercase()
+        if (normalized == ".agents") {
+            return InstallClient.AGENTS
+        }
         return InstallClient.values().firstOrNull { it.cliName == normalized }
     }
 
@@ -86,6 +89,35 @@ object JuggSkillsSetupService {
 
     fun detectClients(userHome: File = File(System.getProperty("user.home"))): Set<InstallClient> {
         return InstallClient.values().filterTo(LinkedHashSet()) { isClientDetected(it, userHome) }
+    }
+
+    /**
+     * Determines whether a client should be auto-selected in CLI `auto` mode and
+     * checked by default in the IDE install dialog.
+     *
+     * Dedicated clients are selected whenever detected on disk. The universal
+     * `~/.agents` channel is selected only when Jugg's skill is already installed
+     * there, or when `~/.agents` is detected with no dedicated client present,
+     * avoiding duplicate skill installs for clients that scan both directories.
+     */
+    fun shouldAutoSelectClient(
+        client: InstallClient,
+        userHome: File = File(System.getProperty("user.home")),
+    ): Boolean {
+        if (!isClientDetected(client, userHome)) {
+            return false
+        }
+        if (client != InstallClient.AGENTS) {
+            return true
+        }
+        if (JuggSkillInstaller.getInstallDirs(client, userHome).any { it.exists() }) {
+            return true
+        }
+        return InstallClient.values().none { it != InstallClient.AGENTS && isClientDetected(it, userHome) }
+    }
+
+    fun selectAutoClients(userHome: File = File(System.getProperty("user.home"))): List<InstallClient> {
+        return InstallClient.values().filter { shouldAutoSelectClient(it, userHome) }
     }
 
     fun inspectClients(userHome: File = File(System.getProperty("user.home"))): List<ClientInspection> {
@@ -136,7 +168,7 @@ object JuggSkillsSetupService {
         }
 
         val selectedClients: List<InstallClient> = when (request.selectionMode) {
-            AgentSelectionMode.AUTO -> InstallClient.values().filter { isClientDetected(it, userHome) }
+            AgentSelectionMode.AUTO -> selectAutoClients(userHome)
             AgentSelectionMode.ALL -> InstallClient.values().toList()
             AgentSelectionMode.EXPLICIT -> request.explicitClients.toList()
         }.sortedBy { it.cliName }
@@ -162,13 +194,14 @@ object JuggSkillsSetupService {
         if (request.dryRun) {
             val plannedResults = selectedClients.map { client ->
                 val inspection = inspectionByAgent.getValue(client.cliName)
+                val willInstallHooks = request.installHooks && inspection.hookFiles.isNotEmpty()
                 ClientSetupResult(
                     agent = client.cliName,
                     detected = inspection.detected,
                     skillStatus = "planned",
                     skillPaths = inspection.skillPaths,
-                    hookStatus = if (request.installHooks) "planned" else "skipped",
-                    hookFiles = if (request.installHooks) inspection.hookFiles else emptyList(),
+                    hookStatus = if (willInstallHooks) "planned" else "skipped",
+                    hookFiles = if (willInstallHooks) inspection.hookFiles else emptyList(),
                     reasons = emptyList(),
                 )
             }
@@ -189,14 +222,18 @@ object JuggSkillsSetupService {
         val skillSummary = JuggSkillInstaller.install(projectDir, selectedClients.toSet(), logger, userHome)
         val skillResultByAgent = skillSummary.results.associateBy { it.agent }
 
+        val hookEligibleClients = selectedClients
+            .filter { resolveHookFiles(it, userHome).isNotEmpty() }
+            .toSet()
+
         var globalHookError: String? = null
-        val hookSummary: HookInstallSummary = if (request.installHooks) {
+        val hookSummary: HookInstallSummary = if (request.installHooks && hookEligibleClients.isNotEmpty()) {
             runCatching {
                 val pythonCommand = pythonCommandProvider()
                 JuggSkillInstaller.installHooks(logger, userHome).getOrThrow()
                 JuggSkillInstaller.setHookBlockDisabled(request.disableHookBlock, logger, userHome).getOrThrow()
                 JuggHookInstaller.installForClients(
-                    clients = selectedClients.toSet(),
+                    clients = hookEligibleClients,
                     userHome = userHome,
                     logger = logger,
                     pythonCommand = pythonCommand,
@@ -238,7 +275,7 @@ object JuggSkillsSetupService {
             val actualHookFiles = resolveHookFiles(client, userHome)
             val agentHookResults = hookResultsByAgent[agentName].orEmpty()
             val hookStatus = when {
-                !request.installHooks -> "skipped"
+                !request.installHooks || actualHookFiles.isEmpty() -> "skipped"
                 globalHookError != null -> {
                     reasons.add(globalHookError!!)
                     "fail"
@@ -266,7 +303,7 @@ object JuggSkillsSetupService {
                 skillStatus = skillStatus,
                 skillPaths = JuggSkillInstaller.getInstallDirs(client, userHome).map { it.path },
                 hookStatus = hookStatus,
-                hookFiles = if (request.installHooks) {
+                hookFiles = if (request.installHooks && actualHookFiles.isNotEmpty()) {
                     agentHookResults.map { it.path }.ifEmpty { actualHookFiles }
                 } else {
                     emptyList()
@@ -280,7 +317,7 @@ object JuggSkillsSetupService {
         }
         val status = if (allOk) "OK" else "ERROR"
         val message = if (allOk) {
-            val scope = if (request.installHooks) "skills and hooks" else "skills"
+            val scope = if (request.installHooks && hookEligibleClients.isNotEmpty()) "skills and hooks" else "skills"
             "Installed Jugg $scope for: ${selectedAgents.joinToString(", ")}."
         } else {
             val failedAgents = clientResults

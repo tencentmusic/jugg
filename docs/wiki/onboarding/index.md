@@ -26,7 +26,7 @@ In Android Studio, the Jugg Run Configuration and the native App Run Configurati
 
 ### Path A: One-line install — CLI, AI Agent Skills & Android Studio plugin (Recommended)
 
-Install the standalone `jugg` CLI, skills and hooks for your installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, Cursor), and the plugin for detected Android Studio installations in one step (cleanly skips IDE setup when Android Studio is not installed):
+Install the standalone `jugg` CLI, skills and hooks for your installed AI coding assistants (Codex, Claude Code, Gemini / Anti-gravity, CodeBuddy, Cursor, and universal `~/.agents` skills-only), and the plugin for detected Android Studio installations in one step (cleanly skips IDE setup when Android Studio is not installed):
 
 ```bash
 # macOS / Linux

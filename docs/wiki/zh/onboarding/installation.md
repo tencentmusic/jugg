@@ -28,7 +28,7 @@ Jugg 支持以 **独立 CLI + AI Agent Skills（无需 Android Studio）** 或 *
 
 ## 1. 一键安装 CLI、AI Agent Skills 与 Android Studio 插件（推荐）
 
-一键安装脚本会从 GitHub Releases 下载 Jugg 4.0+ 发行包，解压独立运行时到 `~/.jugg/`，将 `jugg` 链接到 PATH，可选地为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor）配置 `jugg-android-dev-loop` skills 与 hooks，并在带上 `--install-ide`（Windows 下为 `JUGG_INSTALL_IDE=1`）时直接复用同一份已下载的发行包为本机检测到的 Android Studio 安装插件。
+一键安装脚本会从 GitHub Releases 下载 Jugg 4.0+ 发行包，解压独立运行时到 `~/.jugg/`，将 `jugg` 链接到 PATH，可选地为本机已安装的 AI 编程助手（Codex、Claude Code、Gemini / Anti-gravity、CodeBuddy、Cursor 以及通用的 `~/.agents` 仅 skills 目录）配置 `jugg-android-dev-loop` skills 与 hooks，并在带上 `--install-ide`（Windows 下为 `JUGG_INSTALL_IDE=1`）时直接复用同一份已下载的发行包为本机检测到的 Android Studio 安装插件。
 
 ### macOS / Linux
 
@@ -78,7 +78,7 @@ irm https://tencentmusic.github.io/jugg/install.ps1 | iex
 | `--channel canary`（`JUGG_CHANNEL=canary`） | 安装滚动 `canary-nightly` 构建（可能未经完整验证的预览版）。 |
 | `--channel dev`（`JUGG_CHANNEL=dev`） | 安装 `main` 分支滚动 `dev-latest` 构建（未验证）。 |
 | `--version <ver>`（`JUGG_VERSION=<ver>`） | 安装指定的 `4.0+` 正式发布版本（如 `4.0.8`）。 |
-| `--install-skills [args...]`（`JUGG_INSTALL_SKILLS=1`） | 安装完成后执行 `jugg install-skills`，其余非安装脚本参数（如 `--agents claude,codex --no-hooks`）原样透传。Windows 下可通过 `JUGG_INSTALL_SKILLS_ARGS` 传递额外参数。 |
+| `--install-skills [args...]`（`JUGG_INSTALL_SKILLS=1`） | 安装完成后执行 `jugg install-skills`，其余非安装脚本参数（如 `--agents claude,codex --no-hooks` 或面向通用 `~/.agents` 仅 skills 目录的 `--agents agents`）原样透传。Windows 下可通过 `JUGG_INSTALL_SKILLS_ARGS` 传递额外参数。 |
 | `--install-ide`（`JUGG_INSTALL_IDE=1`） | 复用已下载的发行包为本机检测到的兼容 Android Studio 安装插件（未安装 Android Studio 时自动跳过）。首次安装即使 Android Studio 正在运行也可安全完成（重启 IDE 后生效）；若运行中的 IDE 已加载旧版 Jugg，脚本会跳过原地覆盖并将 ZIP 保存至 `~/.jugg/downloads/` 供关闭 IDE 后重跑或本地安装。 |
 | `--ide-dir <path>`（`JUGG_IDE_DIR`） | 指定 IDE 插件目录或 IDE 应用安装路径（POSIX 下可重复传参，Windows 下用 `;` 分隔；隐式启用 `--install-ide`）。 |
 | `--include-idea`（`JUGG_INCLUDE_IDEA=1`） | 在 `--install-ide` 自动检测时一并纳入本机已安装的 IntelliJ IDEA。 |

@@ -364,6 +364,7 @@ enum class InstallClient(val cliName: String) {
     GEMINI("gemini"),
     CODEBUDDY("codebuddy"),
     CURSOR("cursor"),
+    AGENTS("agents"),
 }
 
 /** Holds the full selection from the install dialog. */

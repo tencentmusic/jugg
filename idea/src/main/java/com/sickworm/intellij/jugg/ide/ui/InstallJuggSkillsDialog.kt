@@ -52,6 +52,8 @@ class InstallJuggSkillsDialog(
     private val geminiCheckBox = JBCheckBox("Gemini").applyDefaultCheck(InstallClient.GEMINI)
     private val codebuddyCheckBox = JBCheckBox("CodeBuddy").applyDefaultCheck(InstallClient.CODEBUDDY)
     private val cursorCheckBox = JBCheckBox("Cursor").applyDefaultCheck(InstallClient.CURSOR)
+    @Suppress("DialogTitleCapitalization")
+    private val agentsCheckBox = JBCheckBox(agentsCheckBoxLabel()).applyDefaultCheck(InstallClient.AGENTS)
     private val installCliCheckBox = JBCheckBox("Install CLI to \$PATH").apply { isSelected = true }
     private val installHooksCheckBox = JBCheckBox("Install agent hooks").apply { isSelected = true }
     private val panel = JPanel(GridBagLayout())
@@ -79,6 +81,7 @@ class InstallJuggSkillsDialog(
             geminiCheckBox to InstallClient.GEMINI,
             codebuddyCheckBox to InstallClient.CODEBUDDY,
             cursorCheckBox to InstallClient.CURSOR,
+            agentsCheckBox to InstallClient.AGENTS,
         )
         for ((checkBox, client) in clientRows) {
             constraints.gridy++
@@ -182,6 +185,7 @@ class InstallJuggSkillsDialog(
         if (geminiCheckBox.isSelected) selected.add(InstallClient.GEMINI)
         if (codebuddyCheckBox.isSelected) selected.add(InstallClient.CODEBUDDY)
         if (cursorCheckBox.isSelected) selected.add(InstallClient.CURSOR)
+        if (agentsCheckBox.isSelected) selected.add(InstallClient.AGENTS)
         return selected
     }
 
@@ -203,6 +207,8 @@ class InstallJuggSkillsDialog(
 
         internal fun selectAgentsTitle(): String = "Select agents to install:"
 
+        internal fun agentsCheckBoxLabel(): String = ".agents (skills only)"
+
         internal fun additionalOptionsTitle(): String = "Additional options: (recommended)"
 
         private fun toTildePath(file: File, home: File): String {
@@ -217,11 +223,31 @@ class InstallJuggSkillsDialog(
 
         /**
          * Controls default checked state in install dialog.
-         * A client is considered installed when its home root exists, even if
-         * "skills" is not created yet.
+         * Dedicated clients are checked whenever their home root exists; `.agents`
+         * is checked only when Jugg is already installed there or no dedicated
+         * client is detected.
          */
         internal fun shouldDefaultCheck(client: InstallClient, userHome: File): Boolean {
-            return JuggSkillsSetupService.isClientDetected(client, userHome)
+            return JuggSkillsSetupService.shouldAutoSelectClient(client, userHome)
+        }
+
+        internal fun shouldInstallHooks(
+            options: InstallOptions,
+            userHome: File = File(System.getProperty("user.home")),
+        ): Boolean {
+            if (!options.requiresHooks) {
+                return false
+            }
+            return options.hookClients().any { client ->
+                InstallAgents.resolveAgentInstaller(client).resolveHookTargets(userHome).isNotEmpty()
+            }
+        }
+
+        internal fun shouldInstallCli(
+            options: InstallOptions,
+            userHome: File = File(System.getProperty("user.home")),
+        ): Boolean {
+            return options.installCli || shouldInstallHooks(options, userHome)
         }
 
         fun showAndGetResult(project: Project, projectDir: File): InstallOptions {
@@ -254,11 +280,12 @@ class InstallJuggSkillsDialog(
             }
             taskRunnerManager.runTaskSafe("Install Jugg CLI", {
                 try {
-                    val shouldInstallCli = options.requiresCli
-                    val runtimeSummary = installRuntimeComponents(options, logger)
+                    val userHome = File(System.getProperty("user.home"))
+                    val shouldInstallCli = shouldInstallCli(options, userHome)
+                    val runtimeSummary = installRuntimeComponents(options, logger, userHome)
                     val skillClients = options.skillClients()
                     val skillSummary = if (skillClients.isNotEmpty()) {
-                        JuggSkillInstaller.install(projectDir, skillClients, logger)
+                        JuggSkillInstaller.install(projectDir, skillClients, logger, userHome)
                     } else {
                         InstallSummary(emptyList())
                     }
@@ -298,23 +325,35 @@ class InstallJuggSkillsDialog(
         }
 
         /** Installs the standalone runtime and CLI before configuring optional hooks. */
-        private fun installRuntimeComponents(options: InstallOptions, logger: Logger): HookInstallSummary {
-            if (!options.requiresCli) {
-                JuggSkillInstaller.setHookBlockDisabled(disabled = true, logger)
+        private fun installRuntimeComponents(
+            options: InstallOptions,
+            logger: Logger,
+            userHome: File = File(System.getProperty("user.home")),
+        ): HookInstallSummary {
+            val shouldInstallHooks = shouldInstallHooks(options, userHome)
+            val shouldInstallCli = shouldInstallCli(options, userHome)
+            if (!shouldInstallCli) {
+                if (!options.requiresHooks) {
+                    JuggSkillInstaller.setHookBlockDisabled(disabled = true, logger, userHome)
+                }
                 return HookInstallSummary(emptyList())
             }
             StandaloneBundleInstallService.install()
-            JuggSkillInstaller.installCli(logger).getOrThrow()
+            JuggSkillInstaller.installCli(logger, userHome).getOrThrow()
             if (!options.requiresHooks) {
-                JuggSkillInstaller.setHookBlockDisabled(disabled = true, logger)
+                JuggSkillInstaller.setHookBlockDisabled(disabled = true, logger, userHome)
+                return HookInstallSummary(emptyList())
+            }
+            if (!shouldInstallHooks) {
                 return HookInstallSummary(emptyList())
             }
             return runCatching {
                 val pythonCommand = PythonRuntimeResolver.requireCommand()
-                JuggSkillInstaller.installHooks(logger).getOrThrow()
-                JuggSkillInstaller.setHookBlockDisabled(disabled = false, logger)
+                JuggSkillInstaller.installHooks(logger, userHome).getOrThrow()
+                JuggSkillInstaller.setHookBlockDisabled(disabled = false, logger, userHome)
                 JuggHookInstaller.installForClients(
                     options.hookClients(),
+                    userHome = userHome,
                     logger = logger,
                     pythonCommand = pythonCommand,
                 )

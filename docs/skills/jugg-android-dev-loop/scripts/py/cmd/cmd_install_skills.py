@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import jugglib
 
 _JSON_PREFIX = "JUGG_INSTALL_SKILLS_JSON:"
-_SUPPORTED_AGENTS = ("claude", "codex", "gemini", "codebuddy", "cursor")
+_SUPPORTED_AGENTS = ("claude", "codex", "gemini", "codebuddy", "cursor", "agents")
+_AGENT_ALIASES = {".agents": "agents"}
 
 
 def _parse_args(args: list[str]) -> list[str]:
@@ -31,6 +32,7 @@ def _parse_args(args: list[str]) -> list[str]:
             _usage_error("--agents requires at least one agent name")
         for raw_token in raw_value.split(","):
             token = raw_token.strip().lower()
+            token = _AGENT_ALIASES.get(token, token)
             if not token:
                 _usage_error("empty agent name in --agents")
             if token in ("auto", "all"):
