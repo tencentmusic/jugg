@@ -50,7 +50,7 @@ Whenever a normal Jugg Run or Debug would otherwise prompt for or fall back to G
 ```text
 Click Jugg Run after switching branch, variant, or opening a sibling worktree
   -> Optional switch backup of the previous active baseline (IDE only)
-  -> Silently search matching snapshots in this checkout and trusted sibling worktrees
+  -> Silently search matching snapshots in this repository's snapshot pool (main checkout + linked worktrees) and trusted repo --reference checkouts
   -> Compatible snapshot found: show modal progress dialog ("Restoring Jugg cache...")
   -> Restore into build/jugg/ without touching Gradle build/
   -> Re-verify incremental readiness
@@ -67,7 +67,7 @@ Open the `Jugg Running Panel` tool window on the right side of Android Studio (o
 ### Configure backup policy and quotas
 
 - **`Back up cache when switching branch or compile command`**: choose `Ask`, `Auto`, or `Never`.
-- **`Maximum cache snapshots per project`**: default `5` snapshots per project.
+- **`Maximum cache snapshots per project`**: default `5` snapshots per project (shared across a main Git checkout and its linked Git worktrees; standalone Google `repo --reference` checkouts count separately).
 - **`Maximum cache snapshot size (GiB)`**: default `10` GiB of logical file sizes across all projects.
 
 These settings are stored globally in `~/.jugg/settings.json` and shared with the Jugg CLI.
@@ -89,10 +89,10 @@ Click `Manage…` under `Cache snapshots` to open the `Cache snapshots` manager 
 - **Summary header**: shows `This project: X/Y`, total snapshots across repositories, and actual disk usage calculated asynchronously against the global GiB limit, plus `Open snapshots folder`.
 - **Inline quota controls**: adjust `Max per project` and `Max total (GiB)` directly without leaving the dialog; changes apply immediately to global settings.
 - **Filter and refresh**: filter snapshots by repository, branch, variant, or custom name, click `Save current…` to back up the current project, or click `Refresh` to reload inventory and recalculate sizes. (`Save current…` is disabled when the manager is opened mid-run from a switch-backup dialog.)
-- **Per-snapshot details and actions**: each row shows the repository name, snapshot title (name, branch, or `detached@<commit>`), module, variant, build target, last used time, path, and status badges:
-  - `[Current]`: belongs to the currently open project.
-  - `[Next to evict]`: the oldest snapshot in the current project that will be removed first when the per-project limit is reached.
-  - `[Repo missing]`: the original repository directory no longer exists on disk.
+- **Per-snapshot details and actions**: each row shows the repository name, snapshot title (name, branch, or `detached@<commit>`), module, variant, build target, last used time, originating checkout path, and status badges:
+  - `[Current]`: belongs to the currently open project (including snapshots saved in the main checkout or any linked Git worktree of the same repository).
+  - `[Next to evict]`: the oldest snapshot in the current project's shared pool that will be removed first when the per-project limit is reached.
+  - `[Repo missing]`: the checkout or worktree directory that originally saved the snapshot no longer exists on disk (snapshots from a removed temporary linked worktree remain usable and stay in the repository's quota pool).
 - Hover a row to inspect the full repository path, branch, compile command, and immutable snapshot ID. Click `Open folder` to reveal the snapshot directory in your system file manager, or click `Delete` to confirm and remove an unused snapshot.
 
 ## Reuse configuration and cache in a new Git worktree
@@ -126,6 +126,8 @@ jugg cache restore [--name <name>]
 ```
 
 If the source checkout's active cache is busy or has incompatible uncommitted additions, `jugg cache copy --from` automatically falls back to a compatible saved snapshot from that source checkout. See [CLI guide](./cli.md#recipe-f-reuse-baselines-across-git-worktrees-and-branches-jugg-cache) and [CLI commands](../reference/cli-commands.md#compilation-cache-reuse-and-snapshots).
+
+Snapshots saved in a linked Git worktree belong to the same repository snapshot pool as the main checkout: `jugg cache list` and the IDE manager list them together across the main checkout and all linked worktrees, named slots (`--name`) and the `maxCacheSnapshotsPerProject` limit are shared across the repository's worktrees, and snapshots remain visible and restorable even after you remove a temporary worktree (`jugg cache list --all` and the IDE manager still display the originating worktree path, marking `[missing]` or `Repo missing` when removed). Standalone Google `repo --reference` checkouts keep separate per-project snapshot pools while still supporting read-only cross-checkout restore.
 
 ## Quota, eviction, and export boundaries
 

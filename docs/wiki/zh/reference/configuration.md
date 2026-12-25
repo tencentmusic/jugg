@@ -41,7 +41,7 @@ tags:
 | Ignore wont compile modules | 关闭 | 忽略不会参与编译的模块。 |
 | Const-ref tasks | 开启 | 启用常量引用扫描、分析和影响查询。 |
 | Back up cache when switching branch or compile command（`cacheBackupOnCompileCommandChange`） | `ask` | 控制 Android Studio 在切换 Git 分支或编译命令覆写活动基线前是否备份（`ask`、`auto` 或 `never`）；CLI 与 MCP 不会隐式备份。 |
-| Maximum cache snapshots per project（`maxCacheSnapshotsPerProject`） | `5` | 触发 LRU 淘汰前单工程允许保存的编译缓存快照数量上限。 |
+| Maximum cache snapshots per project（`maxCacheSnapshotsPerProject`） | `5` | 触发 LRU 淘汰前单工程允许保存的编译缓存快照数量上限（由主 Git 检出目录及其 linked Git worktree 共享）。 |
 | Maximum cache snapshot size（`maxCacheSnapshotSizeGiB`） | `10` GiB | 全局根目录下所有已保存编译缓存快照的文件逻辑总大小上限（GiB）。 |
 
 可配置设置持久化在 `~/.jugg/settings.json`，使用相同根目录的 Android Studio 与 standalone 共用。通过 Settings 页面或 `jugg settings` 修改；类型和确认规则见 [CLI 命令](./cli-commands.md#全局设置)。list 也包含只读运行能力。源码模块数和源码文件分值阈值属于持久化设置；CI 接受大量修改时不会覆盖这些阈值。
@@ -83,7 +83,7 @@ tags:
 | 路径 | 用途 |
 |---|---|
 | `~/.jugg/settings.json` | Android Studio 与 standalone 共用的全局设置。 |
-| `~/.jugg/cache-snapshots/` | 全局根目录下供跨分支与同仓库可信兄弟 worktree 复用的有配额编译缓存快照。 |
+| `~/.jugg/cache-snapshots/` | 全局根目录下供跨分支、同仓库 linked Git worktree 及可信 `repo --reference` 兄弟工作区复用的有配额编译缓存快照。 |
 | `~/.jugg/resources/` | Jugg 内置工具和运行资源。Standalone Deployer 在该目录只保留一份并自动刷新；AAPT2 使用自身带版本的工具文件。 |
 | `~/.jugg/const_ref/` | 跨项目常量引用缓存。 |
 | `~/.jugg/library_test_build_records/` | library androidTest 构建历史。 |

@@ -83,6 +83,21 @@ class GitManager (
     }.getOrDefault(false)
 
     /**
+     * Resolves the canonical root directory of the main Git working tree for this repository:
+     * - Returns `null` when Git is not initialized, or when [isLinkedWorktree] is true for a bare repository
+     *   (or when the main working tree is absent on disk).
+     * - Returns [rootDir] (canonical/normalized) when [isLinkedWorktree] is false, so standalone Google
+     *   `repo --reference` workspaces keep their own independent root instead of merging into upstream `.repo`.
+     * - Returns the main working tree root discovered from [commonGitDir] when [isLinkedWorktree] is true.
+     */
+    fun resolveMainWorktreeRootDir(): File? {
+        if (!hasInitGit) return null
+        if (!isLinkedWorktree) return canonicalOrNormalized(rootDir)
+        val mainManager = resolveCommonMainWorktreeManager(commonGitDir) ?: return null
+        return canonicalOrNormalized(mainManager.rootDir)
+    }
+
+    /**
      * Lists existing sibling checkouts (main working tree plus other linked worktrees sharing
      * [commonGitDir], plus referenced Google `repo` checkouts when applicable), excluding
      * [rootDir] itself and any bare or missing working trees.
@@ -95,21 +110,12 @@ class GitManager (
         val siblings = LinkedHashMap<String, GitWorktreeEntry>()
         var commonMainManager: GitManager? = null
 
-        if (!isBareRepository(common)) {
-            val mainRoot = if (common.name == ".git") {
-                common.parentFile?.let(::canonicalOrNormalized)?.takeIf { File(it, ".git").isDirectory }
-            } else {
-                parseRepoProjectLayout(common)?.let { layout ->
-                    canonicalOrNormalized(File(layout.workspaceRoot, layout.projectRelPath))
-                        .takeIf { it.isDirectory && File(it, ".git").exists() }
-                }
-            }
-            if (mainRoot != null && mainRoot.isDirectory && mainRoot != currentRoot) {
-                val mainManager = GitManager(mainRoot)
-                if (mainManager.hasInitGit && mainManager.commonGitDir == common) {
-                    siblings[mainRoot.path] = GitWorktreeEntry(mainRoot, isMain = !mainManager.isRepoReferenceWorktree)
-                    commonMainManager = mainManager
-                }
+        val mainManager = resolveCommonMainWorktreeManager(common)
+        if (mainManager != null) {
+            val mainRoot = canonicalOrNormalized(mainManager.rootDir)
+            if (mainRoot != currentRoot) {
+                siblings[mainRoot.path] = GitWorktreeEntry(mainRoot, isMain = !mainManager.isRepoReferenceWorktree)
+                commonMainManager = mainManager
             }
         }
 
@@ -138,6 +144,20 @@ class GitManager (
         }
 
         return siblings.values.toList()
+    }
+
+    private fun resolveCommonMainWorktreeManager(common: File): GitManager? {
+        if (!common.isDirectory || isBareRepository(common)) return null
+        val mainRoot = if (common.name == ".git") {
+            common.parentFile?.let(::canonicalOrNormalized)?.takeIf { it.isDirectory && File(it, ".git").isDirectory }
+        } else {
+            parseRepoProjectLayout(common)?.let { layout ->
+                canonicalOrNormalized(File(layout.workspaceRoot, layout.projectRelPath))
+                    .takeIf { it.isDirectory && File(it, ".git").exists() }
+            }
+        } ?: return null
+        val mainManager = GitManager(mainRoot)
+        return mainManager.takeIf { it.hasInitGit && it.commonGitDir == common }
     }
 
     private fun resolveCurrentRepoProjectLayout(): RepoProjectLayout? {

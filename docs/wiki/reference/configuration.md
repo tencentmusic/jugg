@@ -41,7 +41,7 @@ When initializing a newly created linked Git worktree or Google `repo --referenc
 | Ignore wont compile modules | Off | Ignores modules that will not participate in compilation. |
 | Const-ref tasks | On | Enables constant-reference scanning, analysis, and impact queries. |
 | Back up cache when switching branch or compile command (`cacheBackupOnCompileCommandChange`) | `ask` | Controls whether Android Studio backs up the active baseline before a Git branch or compile-command switch overwrites it (`ask`, `auto`, or `never`). CLI and MCP never back up implicitly. |
-| Maximum cache snapshots per project (`maxCacheSnapshotsPerProject`) | `5` | Maximum number of saved compilation cache snapshots per project before LRU eviction. |
+| Maximum cache snapshots per project (`maxCacheSnapshotsPerProject`) | `5` | Maximum number of saved compilation cache snapshots per project before LRU eviction (shared across a main Git checkout and its linked Git worktrees). |
 | Maximum cache snapshot size (`maxCacheSnapshotSizeGiB`) | `10` GiB | Maximum logical size in GiB across all saved compilation cache snapshots in the global root. |
 
 Configurable settings persist in `~/.jugg/settings.json` and are shared by Android Studio and standalone using the same root. Use the Settings page or `jugg settings`; [CLI commands](./cli-commands.md#global-settings) describes types and confirmation. The list also includes read-only capabilities. Source-module and source-file-point limits are persisted settings; CI accepts large change sets without overwriting them.
@@ -83,7 +83,7 @@ All paths are relative to the project root by default.
 | Path | Purpose |
 |---|---|
 | `~/.jugg/settings.json` | Global settings shared by Android Studio and standalone. |
-| `~/.jugg/cache-snapshots/` | Bounded compilation cache snapshots shared across branches and trusted sibling worktrees under the active global root. |
+| `~/.jugg/cache-snapshots/` | Bounded compilation cache snapshots shared across branches, linked Git worktrees of the same repository, and trusted `repo --reference` sibling checkouts under the active global root. |
 | `~/.jugg/resources/` | Built-in Jugg tools and runtime resources. Standalone Deployer keeps one automatically refreshed copy here, while AAPT2 uses its own versioned tool file. |
 | `~/.jugg/const_ref/` | Cross-project constant-reference cache. |
 | `~/.jugg/library_test_build_records/` | Library androidTest build history. |

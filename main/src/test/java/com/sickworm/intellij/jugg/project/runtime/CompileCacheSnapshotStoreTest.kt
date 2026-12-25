@@ -3311,6 +3311,393 @@ class CompileCacheSnapshotStoreTest {
         }
     }
 
+    @Test
+    fun `linked worktree saves under main repo projectKey while keeping originating projectDir, shares list and quotas, and survives worktree removal`() {
+        JuggSettings.maxCacheSnapshotsPerProject = 2
+        val mainRepo = initGitRepo("habao-android")
+        val snapshotsDir = tempFolder.newFolder("wt-penetrate-snapshots")
+        val mainStore = CompileCacheSnapshotStore(TestHostBridge(mainRepo), logger, snapshotsDir)
+
+        val wtGulper = File(tempFolder.root, "gulper")
+        runGit(mainRepo, "worktree", "add", "-b", "orca/gulper", wtGulper.absolutePath)
+        seedBaseline(wtGulper, "apk-gulper-v1")
+        val wtGulperStore = CompileCacheSnapshotStore(TestHostBridge(wtGulper), logger, snapshotsDir)
+
+        val saveFromWt = wtGulperStore.saveSnapshot("shared-base")
+        assertTrue("Expected save from worktree to succeed: $saveFromWt", saveFromWt.isSuccess)
+        val snap1Id = saveFromWt.data["snapshotId"] as String
+
+        // Physical directory and index projectKey must match main repo's own projectKey byte-for-byte.
+        val expectedMainKey = CompileCacheSnapshotStore.computeProjectKey(
+            mainRepo.canonicalFile,
+            GitManager.createGitManagerAndTrySearchParent(mainRepo) as GitManager,
+        )
+        val topDirs = snapshotsDir.listFiles()!!.filter { it.isDirectory && it.name !in setOf(".staging", "in_use") }
+        assertEquals(1, topDirs.size)
+        assertTrue(
+            "Expected snapshot projectKey dir to start with habao-android_, got ${topDirs[0].name}",
+            topDirs[0].name.startsWith("habao-android_"),
+        )
+        assertEquals(expectedMainKey, topDirs[0].name)
+
+        // Main repo `cache list` (all = false and all = true) sees the worktree snapshot and counts it in project quotas.
+        val mainList1 = mainStore.listSnapshots(all = false)
+        assertTrue(mainList1.isSuccess)
+        assertEquals(1, mainList1.data["count"])
+        @Suppress("UNCHECKED_CAST")
+        val quotasFalse = mainList1.data["quotas"] as Map<String, Any?>
+        assertEquals(1, quotasFalse["projectSnapshotCount"])
+        @Suppress("UNCHECKED_CAST")
+        val quotasTrue = mainStore.listSnapshots(all = true).data["quotas"] as Map<String, Any?>
+        assertEquals(1, quotasTrue["projectSnapshotCount"])
+        @Suppress("UNCHECKED_CAST")
+        val items1 = mainList1.data["snapshots"] as List<Map<String, Any?>>
+        assertEquals(snap1Id, items1[0]["id"])
+        assertEquals(wtGulper.canonicalFile.path, items1[0]["projectDir"])
+        assertEquals(true, items1[0]["projectExists"])
+
+        val managed1 = mainStore.loadManagedInventory()
+        assertEquals(1, managed1.snapshots.size)
+        assertTrue("Worktree snapshot must belong to current project in IDE inventory", managed1.snapshots[0].isCurrentProject)
+        assertEquals(wtGulper.canonicalFile.path, managed1.snapshots[0].projectDir)
+
+        // Saving the same named slot from main repo replaces the worktree's named slot instead of creating a duplicate.
+        seedBaseline(mainRepo, "apk-main-v2")
+        val saveSameNamedFromMain = mainStore.saveSnapshot("shared-base")
+        assertTrue(saveSameNamedFromMain.isSuccess)
+        assertEquals(snap1Id, saveSameNamedFromMain.data["replacedSnapshotId"])
+        val snap2Id = saveSameNamedFromMain.data["snapshotId"] as String
+        assertEquals(1, mainStore.listSnapshots(all = false).data["count"])
+
+        // Fill quota (2/2) from gulper default slot, then save from a second worktree to verify shared LRU eviction.
+        Thread.sleep(15)
+        val saveWtDefault = wtGulperStore.saveSnapshot(null)
+        assertTrue(saveWtDefault.isSuccess)
+        assertEquals(2, mainStore.listSnapshots(all = false).data["count"])
+
+        Thread.sleep(15)
+        val wtTemp = File(tempFolder.root, "temp-wt")
+        runGit(mainRepo, "worktree", "add", "-b", "orca/temp", wtTemp.absolutePath)
+        seedBaseline(wtTemp, "apk-temp-wt")
+        val wtTempStore = CompileCacheSnapshotStore(TestHostBridge(wtTemp), logger, snapshotsDir)
+        val saveTempWt = wtTempStore.saveSnapshot(null)
+        assertTrue(saveTempWt.isSuccess)
+        val tempSnapId = saveTempWt.data["snapshotId"] as String
+        assertEquals(listOf(snap2Id), saveTempWt.data["evictedSnapshotIds"])
+        assertEquals(2, mainStore.listSnapshots(all = false).data["count"])
+
+        // Remove temporary worktree; its snapshot must NOT become an invisible/unrestorable orphan in main repo.
+        deployFileManagers.forEach { runCatching { it.dispose() } }
+        runGit(mainRepo, "worktree", "remove", "--force", wtTemp.absolutePath)
+        assertFalse(wtTemp.exists())
+
+        val mainListAfterRemove = mainStore.listSnapshots(all = false)
+        assertEquals(2, mainListAfterRemove.data["count"])
+        @Suppress("UNCHECKED_CAST")
+        val itemsAfterRemove = mainListAfterRemove.data["snapshots"] as List<Map<String, Any?>>
+        val removedItem = itemsAfterRemove.first { it["id"] == tempSnapId }
+        assertEquals(false, removedItem["projectExists"])
+
+        val restoreDeletedWtSnap = mainStore.restoreSnapshot(id = tempSnapId)
+        assertTrue("Snapshot from removed worktree must remain restorable in main repo: $restoreDeletedWtSnap", restoreDeletedWtSnap.isSuccess)
+    }
+
+    @Test
+    fun `nested monorepo subproject worktrees and bare-repo worktrees unify snapshot projectKey`() {
+        val snapshotsDir = tempFolder.newFolder("subproject-and-bare-snapshots")
+
+        // 1. Nested Gradle subprojects inside a monorepo + linked worktree (without colliding unrelated subprojects).
+        val monoMain = tempFolder.newFolder("mono-root")
+        val mainSubApp = File(monoMain, "apps/habao-client").apply { mkdirs() }
+        val mainOtherApp = File(monoMain, "apps/habao-admin").apply { mkdirs() }
+        for (subDir in listOf(mainSubApp, mainOtherApp)) {
+            File(subDir, "settings.gradle").writeText("include ':app'\n")
+            File(subDir, "app/build.gradle").apply { parentFile.mkdirs(); writeText("// subapp\n") }
+            File(subDir, "app/src/main/java/com/demo/Main.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass Main\n")
+            }
+        }
+        runGit(monoMain, "init", "-b", "main")
+        runGit(monoMain, "config", "user.email", "test@jugg.dev")
+        runGit(monoMain, "config", "user.name", "Jugg Test")
+        runGit(monoMain, "add", ".")
+        runGit(monoMain, "commit", "-q", "-m", "Init monorepo")
+
+        val monoWt = File(tempFolder.root, "mono-wt-gulper")
+        runGit(monoMain, "worktree", "add", "-b", "feat/sub", monoWt.absolutePath)
+        val wtSubApp = File(monoWt, "apps/habao-client")
+        seedBaseline(wtSubApp, "apk-subapp")
+
+        val wtSubStore = CompileCacheSnapshotStore(TestHostBridge(wtSubApp), logger, snapshotsDir)
+        val mainSubStore = CompileCacheSnapshotStore(TestHostBridge(mainSubApp), logger, snapshotsDir)
+        val mainOtherStore = CompileCacheSnapshotStore(TestHostBridge(mainOtherApp), logger, snapshotsDir)
+        val savedSub = wtSubStore.saveSnapshot("mono-snap")
+        assertTrue("Expected monorepo worktree save to succeed: $savedSub", savedSub.isSuccess)
+
+        val expectedSubKey = CompileCacheSnapshotStore.computeProjectKey(
+            mainSubApp.canonicalFile,
+            GitManager.createGitManagerAndTrySearchParent(mainSubApp) as GitManager,
+        )
+        val subTopDirs = snapshotsDir.listFiles()!!.filter { it.isDirectory && it.name !in setOf(".staging", "in_use") }
+        assertEquals(1, subTopDirs.size)
+        assertTrue(
+            "Expected subproject name habao-client_ in projectKey, got ${subTopDirs[0].name}",
+            subTopDirs[0].name.startsWith("habao-client_"),
+        )
+        assertEquals(expectedSubKey, subTopDirs[0].name)
+        assertEquals(1, mainSubStore.listSnapshots(all = false).data["count"])
+        assertEquals("Unrelated sibling subproject must not collide with habao-client", 0, mainOtherStore.listSnapshots(all = false).data["count"])
+        assertTrue(mainSubStore.restoreSnapshot(name = "mono-snap").isSuccess)
+
+        // 2. Bare repository with two linked worktrees (no main working tree on disk).
+        val bareDir = File(tempFolder.root, "habao-bare.git")
+        runGit(monoMain, "clone", "--bare", "-q", monoMain.absolutePath, bareDir.absolutePath)
+        val bareWt1 = File(tempFolder.root, "bare-wt-alpha")
+        val bareWt2 = File(tempFolder.root, "bare-wt-beta")
+        runGit(bareDir, "worktree", "add", "-b", "bare/alpha", bareWt1.absolutePath, "main")
+        runGit(bareDir, "worktree", "add", "-b", "bare/beta", bareWt2.absolutePath, "main")
+
+        val bareSnapshotsDir = tempFolder.newFolder("bare-only-snapshots")
+        val bareApp1 = File(bareWt1, "apps/habao-client")
+        val bareApp2 = File(bareWt2, "apps/habao-client")
+        val bareOtherApp2 = File(bareWt2, "apps/habao-admin")
+        seedBaseline(bareApp1, "apk-bare-1")
+        val bareStore1 = CompileCacheSnapshotStore(TestHostBridge(bareApp1), logger, bareSnapshotsDir)
+        val bareStore2 = CompileCacheSnapshotStore(TestHostBridge(bareApp2), logger, bareSnapshotsDir)
+        val bareOtherStore2 = CompileCacheSnapshotStore(TestHostBridge(bareOtherApp2), logger, bareSnapshotsDir)
+
+        val savedBare = bareStore1.saveSnapshot("bare-shared")
+        assertTrue("Expected bare worktree save to succeed: $savedBare", savedBare.isSuccess)
+        assertEquals(1, bareStore2.listSnapshots(all = false).data["count"])
+        assertEquals(0, bareOtherStore2.listSnapshots(all = false).data["count"])
+
+        deployFileManagers.forEach { runCatching { it.dispose() } }
+        runGit(bareDir, "worktree", "remove", "--force", bareWt1.absolutePath)
+        assertEquals(1, bareStore2.listSnapshots(all = false).data["count"])
+        assertTrue(bareStore2.restoreSnapshot(name = "bare-shared").isSuccess)
+
+        // 3. Google .repo/projects/<rel>.git linked worktree unifies with .repo main checkout,
+        //    whereas standalone `repo --reference` workspace keeps isolated projectKey/quotas and shares read-only.
+        JuggSettings.maxCacheSnapshotsPerProject = 1
+        val repoSnapshotsDir = tempFolder.newFolder("google-repo-snapshots")
+        fun createGoogleRepoCheckout(wsName: String, referenceWs: File? = null): File {
+            val ws = tempFolder.newFolder(wsName)
+            val projectGitDir = File(ws, ".repo/projects/android.git").apply { mkdirs() }
+            val projectDir = File(ws, "android").apply { mkdirs() }
+            File(projectDir, "settings.gradle").writeText("include ':app'\n")
+            File(projectDir, "app/build.gradle").apply { parentFile.mkdirs(); writeText("// android\n") }
+            File(projectDir, "app/src/main/java/com/demo/Main.kt").apply {
+                parentFile.mkdirs()
+                writeText("package com.demo\nclass Main\n")
+            }
+            runGit(projectDir, "init", "-b", "main", "--separate-git-dir", projectGitDir.absolutePath)
+            runGit(projectDir, "config", "user.email", "test@jugg.dev")
+            runGit(projectDir, "config", "user.name", "Jugg Test")
+            runGit(projectDir, "config", "remote.origin.url", "https://example.com/team/android")
+            runGit(projectDir, "config", "remote.origin.projectname", "team/android")
+            if (referenceWs != null) {
+                val manifestsGitDir = File(ws, ".repo/manifests.git").apply { mkdirs() }
+                File(manifestsGitDir, "config").writeText(
+                    "[core]\n\trepositoryformatversion = 0\n[repo]\n\treference = ${referenceWs.canonicalPath}\n",
+                    Charsets.UTF_8,
+                )
+                val alternatesFile = File(projectGitDir, "objects/info/alternates")
+                alternatesFile.parentFile.mkdirs()
+                alternatesFile.writeText(File(referenceWs, ".repo/projects/android.git/objects").canonicalPath + "\n", Charsets.UTF_8)
+                runGit(projectDir, "fetch", "-q", File(referenceWs, "android").absolutePath, "main")
+                runGit(projectDir, "reset", "-q", "--hard", "FETCH_HEAD")
+            } else {
+                runGit(projectDir, "add", ".")
+                runGit(projectDir, "commit", "-q", "-m", "Init google repo project")
+            }
+            return ws
+        }
+
+        val mainWs = createGoogleRepoCheckout("google-repo-main")
+        val mainAndroid = File(mainWs, "android")
+        val nativeRepoWt = File(tempFolder.root, "google-repo-linked-wt")
+        runGit(mainAndroid, "worktree", "add", "-b", "feat/repo-wt", nativeRepoWt.absolutePath)
+        assertTrue(GitManager(nativeRepoWt).isLinkedWorktree)
+
+        val refWs = createGoogleRepoCheckout("google-repo-ref", referenceWs = mainWs)
+        val refAndroid = File(refWs, "android")
+        assertTrue(GitManager(refAndroid).isRepoReferenceWorktree)
+        assertFalse(GitManager(refAndroid).isLinkedWorktree)
+
+        seedBaseline(nativeRepoWt, "apk-repo-wt")
+        val mainRepoStore = CompileCacheSnapshotStore(TestHostBridge(mainAndroid), logger, repoSnapshotsDir)
+        val nativeRepoWtStore = CompileCacheSnapshotStore(TestHostBridge(nativeRepoWt), logger, repoSnapshotsDir)
+        val refRepoStore = CompileCacheSnapshotStore(TestHostBridge(refAndroid), logger, repoSnapshotsDir)
+
+        val savedFromRepoWt = nativeRepoWtStore.saveSnapshot("repo-shared")
+        assertTrue(savedFromRepoWt.isSuccess)
+        val repoWtSnapId = savedFromRepoWt.data["snapshotId"] as String
+        assertEquals("Linked worktree inside .repo must appear in .repo main checkout list", 1, mainRepoStore.listSnapshots(all = false).data["count"])
+
+        // Standalone `repo --reference` workspace must NOT include upstream .repo snapshots in its own project list or quota pool.
+        val refListBefore = refRepoStore.listSnapshots(all = false)
+        assertEquals(0, refListBefore.data["count"])
+        @Suppress("UNCHECKED_CAST")
+        assertEquals(0, (refListBefore.data["quotas"] as Map<String, Any?>)["projectSnapshotCount"])
+        assertFalse(refRepoStore.loadManagedInventory().snapshots.single().isCurrentProject)
+
+        // Read-only cross-repo restore still finds upstream .repo snapshot before refAndroid saves its own.
+        val borrowedRestore = refRepoStore.restoreSnapshot(name = "repo-shared")
+        assertTrue("Expected repo --reference workspace to borrow upstream snapshot read-only: $borrowedRestore", borrowedRestore.isSuccess)
+        assertEquals(repoWtSnapId, borrowedRestore.data["snapshotId"])
+
+        // Saving in refAndroid with maxCacheSnapshotsPerProject = 1 must NOT evict or overwrite upstream .repo's snapshot,
+        // and subsequent restore in refAndroid must prefer its own family snapshot over upstream repo --reference.
+        seedBaseline(refAndroid, "apk-repo-ref-own")
+        val savedFromRef = refRepoStore.saveSnapshot("repo-shared")
+        assertTrue(savedFromRef.isSuccess)
+        val refOwnSnapId = savedFromRef.data["snapshotId"] as String
+        assertNotEquals(repoWtSnapId, refOwnSnapId)
+        assertEquals(emptyList<String>(), savedFromRef.data["evictedSnapshotIds"])
+        assertNull(savedFromRef.data["replacedSnapshotId"])
+        assertEquals(1, mainRepoStore.listSnapshots(all = false).data["count"])
+        assertEquals(1, refRepoStore.listSnapshots(all = false).data["count"])
+
+        val preferOwnRestore = refRepoStore.restoreSnapshot(name = "repo-shared")
+        assertTrue(preferOwnRestore.isSuccess)
+        assertEquals("Own family snapshot must win over external repo --reference snapshot", refOwnSnapId, preferOwnRestore.data["snapshotId"])
+    }
+
+    @Test
+    fun `legacy per-worktree projectKey snapshots remain visible in main repo list and migrate to main projectKey on resave`() {
+        val mainRepo = initGitRepo("habao-legacy-main")
+        val wtDir = File(tempFolder.root, "gulper-legacy")
+        runGit(mainRepo, "worktree", "add", "-b", "orca/legacy", wtDir.absolutePath)
+        seedBaseline(wtDir, "apk-legacy-v1")
+
+        val snapshotsDir = tempFolder.newFolder("legacy-compat-snapshots")
+        val wtStore = CompileCacheSnapshotStore(TestHostBridge(wtDir), logger, snapshotsDir)
+        val mainStore = CompileCacheSnapshotStore(TestHostBridge(mainRepo), logger, snapshotsDir)
+
+        // Save a snapshot first, then rewrite its index entry & folder to the legacy per-worktree projectKey ("gulper-legacy_<hash>").
+        val initialSave = wtStore.saveSnapshot("legacy-slot")
+        assertTrue(initialSave.isSuccess)
+        val oldSnapId = initialSave.data["snapshotId"] as String
+
+        val wtGit = GitManager.createGitManagerAndTrySearchParent(wtDir) as GitManager
+        val legacyWtKey = run {
+            val commonPath = wtGit.commonGitDir.canonicalPath
+            val canonicalWt = wtDir.canonicalFile
+            val hash = CompileCacheCopier.sha256String("$commonPath\n${canonicalWt.path}").take(16)
+            "gulper-legacy_$hash"
+        }
+        val indexFile = File(snapshotsDir, "index.json")
+        val gson = com.google.gson.GsonBuilder().setPrettyPrinting().create()
+        val parsedIndex = gson.fromJson(indexFile.readText(Charsets.UTF_8), SnapshotIndex::class.java)
+        val origEntry = parsedIndex.snapshots.single()
+        assertNotEquals("New save must already differ from legacy per-worktree key", legacyWtKey, origEntry.projectKey)
+
+        val legacyRelDir = "$legacyWtKey/${origEntry.slotKey}/$oldSnapId"
+        val origDir = File(snapshotsDir, origEntry.relativeDir)
+        val legacyDir = File(snapshotsDir, legacyRelDir).apply { parentFile.mkdirs() }
+        assertTrue(origDir.renameTo(legacyDir))
+        origDir.parentFile?.delete()
+        origDir.parentFile?.parentFile?.delete()
+
+        val legacyIndex = parsedIndex.copy(
+            snapshots = listOf(origEntry.copy(projectKey = legacyWtKey, relativeDir = legacyRelDir)),
+        )
+        indexFile.writeText(gson.toJson(legacyIndex), Charsets.UTF_8)
+
+        // Main repo `cache list` (all = false) and IDE inventory must see the legacy worktree snapshot read-only.
+        val mainListed = mainStore.listSnapshots(all = false)
+        assertEquals("Main repo list must include surviving sibling worktree legacy snapshots", 1, mainListed.data["count"])
+        assertTrue(mainStore.loadManagedInventory().snapshots.single().isCurrentProject)
+        assertTrue(mainStore.restoreSnapshot(name = "legacy-slot").isSuccess)
+
+        // Re-saving the same slot with identical baseline content must NOT short-circuit as unchanged:
+        // it must migrate storage to main projectKey and clean legacy dir.
+        val resaved = wtStore.saveSnapshot("legacy-slot")
+        assertTrue(resaved.isSuccess)
+        assertEquals("saved", resaved.outcome)
+        val newIndex = gson.fromJson(indexFile.readText(Charsets.UTF_8), SnapshotIndex::class.java)
+        assertEquals(1, newIndex.snapshots.size)
+        assertTrue(newIndex.snapshots.single().projectKey.startsWith("habao-legacy-main_"))
+        assertFalse("Legacy per-worktree snapshot directory should be cleaned after slot migration", legacyDir.exists())
+
+        // Multi-entry legacy slot migration under an active MVCC reader lease:
+        // create a second worktree, stage two duplicate legacy entries in the same named slot, hold a reader lease on one,
+        // and verify resave consolidates to primaryProjectKey, deletes the unlocked legacy dir, and defers the in-use one.
+        val headCommit = (GitManager.createGitManagerAndTrySearchParent(mainRepo) as GitManager).getLastCommitHash()!!
+        val wt2Dir = File(tempFolder.root, "gulper-legacy-2")
+        runGit(mainRepo, "worktree", "add", "--detach", wt2Dir.absolutePath, headCommit)
+        seedBaseline(wt2Dir, "apk-legacy-v2")
+        val wt2Store = CompileCacheSnapshotStore(TestHostBridge(wt2Dir), logger, snapshotsDir)
+        val wt2Git = GitManager.createGitManagerAndTrySearchParent(wt2Dir) as GitManager
+        val legacyWt2Key = CompileCacheSnapshotStore.computeDirectoryProjectKey(wt2Dir.canonicalFile, wt2Git.commonGitDir)
+
+        val saveMultiBase1 = wtStore.saveSnapshot("multi-legacy-slot")
+        assertTrue(saveMultiBase1.isSuccess)
+        val base1Entry = gson.fromJson(indexFile.readText(Charsets.UTF_8), SnapshotIndex::class.java)
+            .snapshots.first { it.id == saveMultiBase1.data["snapshotId"] }
+        val multiLegacyRel1 = "$legacyWtKey/${base1Entry.slotKey}/${base1Entry.id}"
+        val multiLegacyDir1 = File(snapshotsDir, multiLegacyRel1).apply { parentFile.mkdirs() }
+        assertTrue(File(snapshotsDir, base1Entry.relativeDir).renameTo(multiLegacyDir1))
+
+        Thread.sleep(15)
+        val saveMultiBase2 = wt2Store.saveSnapshot("multi-legacy-slot")
+        assertTrue(saveMultiBase2.isSuccess)
+        val afterBase2Index = gson.fromJson(indexFile.readText(Charsets.UTF_8), SnapshotIndex::class.java)
+        val base2Entry = afterBase2Index.snapshots.first { it.id == saveMultiBase2.data["snapshotId"] }
+        val multiLegacyRel2 = "$legacyWt2Key/${base2Entry.slotKey}/${base2Entry.id}"
+        val multiLegacyDir2 = File(snapshotsDir, multiLegacyRel2).apply { parentFile.mkdirs() }
+        assertTrue(File(snapshotsDir, base2Entry.relativeDir).renameTo(multiLegacyDir2))
+
+        val twoLegacyIndex = afterBase2Index.copy(
+            snapshots = afterBase2Index.snapshots.filterNot { it.slotKey == base2Entry.slotKey } + listOf(
+                base1Entry.copy(projectKey = legacyWtKey, relativeDir = multiLegacyRel1),
+                base2Entry.copy(projectKey = legacyWt2Key, relativeDir = multiLegacyRel2),
+            ),
+            pendingCleanup = emptyList(),
+            pendingCleanupSizes = emptyMap(),
+        )
+        indexFile.writeText(gson.toJson(twoLegacyIndex), Charsets.UTF_8)
+
+        val readerEntered = java.util.concurrent.CountDownLatch(1)
+        val releaseReader = java.util.concurrent.CountDownLatch(1)
+        val blockingReaderHost = object : ICompileCacheHostBridge by TestHostBridge(wt2Dir) {
+            override fun reloadAfterCacheImport(forcedRecompileRelativePaths: Set<String>): Boolean {
+                readerEntered.countDown()
+                assertTrue(releaseReader.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                return true
+            }
+        }
+        val blockingReaderStore = CompileCacheSnapshotStore(blockingReaderHost, logger, snapshotsDir)
+        var readerOutcome: CacheOperationResult? = null
+        val readerThread = Thread {
+            readerOutcome = blockingReaderStore.restoreSnapshot(id = base2Entry.id)
+        }.apply { start() }
+        assertTrue(readerEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+        // Resave the slot from sibling wtStore while base2Entry's legacy snapshot is actively held by readerThread on wt2Dir.
+        val migratedMulti = wtStore.saveSnapshot("multi-legacy-slot")
+        assertTrue("Multi-legacy MVCC migration save should succeed: $migratedMulti", migratedMulti.isSuccess)
+        assertEquals("saved", migratedMulti.outcome)
+        assertFalse("Unlocked legacy entry dir must be deleted immediately", multiLegacyDir1.exists())
+        assertTrue("In-use legacy entry dir must stay intact while reader holds lease", multiLegacyDir2.isDirectory)
+
+        val duringHoldIndex = gson.fromJson(indexFile.readText(Charsets.UTF_8), SnapshotIndex::class.java)
+        val migratedSlotEntries = duringHoldIndex.snapshots.filter { it.slotKey == base2Entry.slotKey }
+        assertEquals(1, migratedSlotEntries.size)
+        assertTrue(migratedSlotEntries.single().projectKey.startsWith("habao-legacy-main_"))
+        assertTrue(multiLegacyRel2 in duringHoldIndex.pendingCleanup)
+        assertEquals(base2Entry.logicalSizeBytes, duringHoldIndex.pendingCleanupSizes[multiLegacyRel2])
+
+        releaseReader.countDown()
+        readerThread.join(5000)
+        assertTrue("Concurrent reader restore must succeed: $readerOutcome", readerOutcome?.isSuccess == true)
+
+        seedBaseline(wtDir, "apk-legacy-v3")
+        assertTrue(wtStore.saveSnapshot("multi-legacy-slot").isSuccess)
+        assertFalse("Deferred legacy dir must be reaped once reader lease closes", multiLegacyDir2.exists())
+    }
+
     private inner class TestHostBridge(
         projectDir: File,
         private val compileTarget: Pair<BuildTarget, String>? = null,

@@ -1,6 +1,6 @@
 # Shared Runtime Utilities
 
-> Last verified: 2026-12-24
+> Last verified: 2026-12-25
 > Consistency rule: If documentation conflicts with code, code takes precedence.
 
 ## 1. Scope and Entry Points
@@ -22,7 +22,8 @@ Entry points under `main/src/main/java/com/sickworm/intellij/jugg/`:
 - `[CompileCacheCopier]` Splits import into `planImport()` (format/model/settings/Git, single relocation, deps, fail-fast `verifyInputs`, auto-recovery feasibility via `FileChangesHandler` rules + `TooManyChanges.evaluate` w/ `filterChangedFiles`) → `executeImport(plan)` (v2 SHA-256 + `classpath/` stats or v1 parallel verify, disk check, staging reusing models, commit + re-`verifyInputs`).
   Relocates classpath to `build/jugg/classpath/root/`, remaps deployed outputs by APK, strips signing creds, rejects sensitive args/CI copies, uses APFS `cp -c` + `walkFileTree`, checks deletions via Git diff (allows virtual parent modules).
 - `[CompileCacheSnapshotStore]` Slots key on `(branch/detached/<head>, module, variant, buildTarget, compileCommand)` w/ `quickStateKey`, `baselineStateKey` (+`build_files/` hashes, lazy v1), immutable IDs, active leases.
-  Writes/quotas isolate per `projectKey`; reads span sibling worktrees/`repo --reference` (`listSiblingWorktrees()`), detached `headCommit`, exact `buildTarget`+`compileCommand`, `restore --id`, `copyFrom` fallback. `ask` skips matching `baselineStateKey`; `auto` refreshes via `quickStateKey`.
+  Linked Git worktrees sharing `commonGitDir` map `projectKey` to main worktree project path (relative subproject mapping + bare-repo fallback), sharing `cache list`, named slots, and per-project LRU quotas across main repo/worktrees (surviving worktree removal) while `SnapshotIndexEntry.projectDir` keeps originating checkout path; legacy per-worktree keys keep read-only compat and migrate on slot resave.
+  Standalone `repo --reference` workspaces isolate `projectKey` and share read-only via `listSiblingWorktrees()`; reads match detached `headCommit`, exact `buildTarget`+`compileCommand`, `restore --id`, `copyFrom` fallback (`ask` skips matching `baselineStateKey`; `auto` refreshes via `quickStateKey`).
   MVCC publishes under `in_use` (`pendingCleanup` defers delete); per-project LRU (default 5; keeping `in_use`/incoming); global cap (`10 GiB`) checks stored O(1), evicts next save.
   Auto-recovery: `findAutoRecoveryCandidates()` via `ActiveBaselineState` (exact `headCommit == currentHead` iff different `baselineStateKey`; same-branch fuzzy off while intact on same branch+target+command, on for switch/unusable/mismatched) + `prepareAutoRecoveryPlan()` → `executeAutoRecoveryPlan()` (silent lease + `planImport`, releasing rejects pre-UI); `JuggCompilerHelper.reconcileBaselineIfNeeded()` runs Phase A (backup) → B (plan) → C (restore).
   `assessManualSave()` shares `evaluateQuotaProjection()` with `assessSwitchBackup()`. Under Project Lock, `CacheSnapshotManagerDialog(allowSaveCurrent=false)` enables `dropSnapshot` (leaf Global Lock) and inline limits before `RETRY_AFTER_MANAGE`; `auto` skips `quotaBlocked`, notifies evictions.
