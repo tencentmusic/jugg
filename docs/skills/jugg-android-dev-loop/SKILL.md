@@ -1,6 +1,6 @@
 ---
 name: jugg-android-dev-loop
-version: 1.0.70
+version: 1.0.71
 date: 2026-12-25
 description: >-
   Use when editing source files (Java/Kotlin/XML/layout/AndroidManifest/Gradle)
@@ -41,7 +41,7 @@ Collect mandatory variables before any action. For install-only requests, skip J
 | `hasAutoRunEntry` | `true` only when the user has **explicitly declared** the entry's fully-qualified method (e.g. `com.myapp.Test.run`) in the prompt or current context. See **§ Auto-Run Entry**. | Default `false`. Never infer from code search. |
 | `enabledAndroidTest` | Project status context. Reuse existing credible context first, e.g. a hook block's `Jugg status` plain key-value output. If absent, run `python3 {SKILL_DIR}/scripts/jugg.py --console=json status` and read `data.enabledAndroidTest`. | Default unknown. Do not assume. |
 
-The CLI resolves the Runtime that owns `projectDir` across IDEA and standalone MCP ports. Automatic selection prefers an IDEA Runtime that owns the project; only when no matching IDEA Runtime exists does it select an owning standalone Runtime or reuse a running standalone daemon. Use `--runtime idea|standalone` to override automatic selection. A command keeps its selected Runtime for its full lifetime, including compile status polling, and does not migrate when ownership changes. If no Runtime owns the project, the CLI automatically registers it in the reused standalone daemon on the first valid request; only the absence of any standalone daemon starts a new process, with launch attempts serialized globally. Standalone build commands create the current build profile on demand before compiling. Global `--serial` overrides IDEA selection or standalone `ANDROID_SERIAL` for one device-related request. Without it, compile/status/device listing do not require one device, deploy/test commands target all selected devices, restart restarts all selected devices, and single-device operations return `MULTIPLE_DEVICE`. Reports accept but ignore `--serial` and collect all target-device logs. Standalone supports all 23 public MCP tools and CLI commands, including build, deploy, clean reinstall, `cache`, `instrument`, `run-config`, `remote-command`, UI interaction and inspection, Activity stack, and log waiting. Check the connected Runtime's capabilities through `jugg version`. Only Debug attach requires IDEA. The local `stop` command stops all standalone projects without connecting to or starting a Runtime.
+The CLI resolves the Runtime that owns `projectDir` across IDEA and standalone MCP ports. Automatic selection prefers an IDEA Runtime that owns the project; only when no matching IDEA Runtime exists does it select an owning standalone Runtime or reuse a running standalone daemon. Use `--runtime idea|standalone` to override automatic selection. A command keeps its selected Runtime for its full lifetime, including compile status polling, and does not migrate when ownership changes. If no Runtime owns the project, the CLI automatically registers it in the reused standalone daemon on the first valid request; only the absence of any standalone daemon starts a new process, with launch attempts serialized globally. Standalone build commands create the current build profile on demand before compiling. Global `--serial` overrides IDEA selection or standalone `ANDROID_SERIAL` for one device-related request. Without it, compile/status/device listing do not require one device, deploy/test commands target all selected devices, restart restarts all selected devices, and single-device operations return `MULTIPLE_DEVICE`. Reports accept but ignore `--serial` and collect all target-device logs. Standalone supports all 24 public MCP tools and 23 CLI commands, including build, deploy, clean reinstall, `cache`, `instrument`, `run-config`, `remote-command`, `exec` runtime/breakpoint probes, UI interaction and inspection, Activity stack, and log waiting. Check the connected Runtime's capabilities through `jugg version`. Only Debug attach requires IDEA. The local `stop` command stops all standalone projects without connecting to or starting a Runtime.
 
 ---
 
@@ -52,6 +52,8 @@ Route based on context, then load primary reference:
 ```
 if user asks to install jugg CLI (e.g. "install jugg cli", "add jugg cli to PATH"):
   → references/guide_install_cli.md
+elif user asks to inspect live app state, method params, or branch hits on a running app without editing code:
+  → references/cli_manual.md (§ exec)
 elif user asks to run androidTest / instrumented unit tests, or the task is anchored in src/androidTest:
   → references/flow_android_test.md
 elif hasAutoRunEntry == true:
@@ -63,6 +65,7 @@ else:
 | Scenario | Primary Reference | Supplementary (on-demand) |
 |----------|-------------------|---------------------------|
 | install jugg CLI | `references/guide_install_cli.md` | — |
+| runtime state / method & line breakpoint debugging | `references/cli_manual.md` (§ `exec`) | `references/flow_compile_deploy.md` |
 | androidTest / instrumented unit tests | `references/flow_android_test.md` | `references/error_patterns.md`, `references/cli_manual.md` |
 | cache management (`copy`/`save`/`restore`/`list`/`drop`) | `references/cli_manual.md` | `references/flow_compile_deploy.md`, `references/error_patterns.md` |
 | compile/deploy | `references/flow_compile_deploy.md` | `references/error_patterns.md`, `references/policy_incremental_compile_limits.md`, `references/special_build_environments.md` |
@@ -138,7 +141,8 @@ python3 {SKILL_DIR}/scripts/jugg.py version              # show CLI, plugin/runt
 python3 {SKILL_DIR}/scripts/jugg.py settings [list|get|set|reset]  # inspect or update global ~/.jugg/settings.json
 python3 {SKILL_DIR}/scripts/jugg.py run-config [list|get|fields|select|create|set|delete]  # manage project run configs & remote compile (never ask for plaintext SSH passwords in chat)
 python3 {SKILL_DIR}/scripts/jugg.py activity-stack       # show current Activity stack
-python3 {SKILL_DIR}/scripts/jugg.py exec --code 'ctx.topActivity?.javaClass?.name'  # run immediate Kotlin/Java probe or --at/--poll/--list/--clear JVMTI breakpoint probes (no auto-retry)
+python3 {SKILL_DIR}/scripts/jugg.py exec --code 'ctx.topActivity?.javaClass?.name'  # immediate in-process Kotlin/Java probe (no restart, no auto-retry)
+python3 {SKILL_DIR}/scripts/jugg.py exec --at 'Class#method|File.kt:line' [--vars 'a,b'] [--code '...']  # non-blocking JVMTI breakpoint probe; follow with --poll <id> and --clear <id>
 python3 {SKILL_DIR}/scripts/jugg.py devices              # list connected devices
 python3 {SKILL_DIR}/scripts/jugg.py report               # prepare and show the exact diagnostics archive, then upload only after explicit confirmation
 python3 {SKILL_DIR}/scripts/jugg.py wait-logs --marker '\[JUGG_AR\] DONE'  # --marker: Java Pattern regex matched against log message; block until marker/crash/timeout
@@ -148,6 +152,10 @@ python3 {SKILL_DIR}/scripts/jugg.py wait-logs --marker '\[JUGG_AR\] DONE'  # --m
 python3 {SKILL_DIR}/scripts/jugg.py wait-logs --marker '<regex>' [--tags t1,t2] [--timeout-ms ms]
 # stopReason: marker → parse logs; crash → FAIL; timeout → INCONCLUSIVE → see references/cli_manual.md §wait-logs for flags
 ```
+
+**Prefer `exec` over temporary debug logs + rebuilds** when investigating runtime bugs on a running Jugg-deployed app:
+- **Live heap state** (Activity, Fragment, ViewModel, singletons, overlay views) → `exec --code '...'` (add `--allow-write` only when intentionally mutating state).
+- **Method args / branch hits / local vars** → `exec --at 'Class#method'` or `'File.kt:line'` (`--vars` for zero-compile snapshot, or `--code` for custom logic / unwrapping `StateFlow` / deep private fields) → trigger UI/action → `exec --poll <probeId>` → **`exec --clear <probeId>`** when done (see `references/cli_manual.md` § `exec`).
 
 ### UI Commands (low-frequency)
 

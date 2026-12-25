@@ -146,7 +146,7 @@ When triggered, agent uses the read-only / low-interaction tools below for a sin
 | Confirm current page matches the changed one | `activity-stack` |
 | Check a control's position / existence | `view-locate` |
 | Read a control's property (`text` / `visibility` / `width` / `textSize` …) | `view-inspect` |
-| Inspect live memory state or capture method/line breakpoint hits without restarting | `exec` (`--code`, `--at`, `--poll`, `--clear`) |
+| Inspect live memory state or capture method/line breakpoint hits without adding temporary logs/restarting | `exec` (`--code` for live heap; `--at` → trigger → `--poll` → `--clear` for method/line hits) |
 | Need a full UI tree when previous tools miss the target | `layout-dump` |
 | Need one simple hop to reach the target page | `tap` (Element → Coordinate → Percent) |
 
