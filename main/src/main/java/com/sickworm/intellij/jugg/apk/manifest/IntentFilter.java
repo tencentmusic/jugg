@@ -26,6 +26,7 @@ import java.util.Set;
 public class IntentFilter {
   private Set<String> myActions = new HashSet();
   private Set<String> myCategories = new HashSet();
+  private int myPriority = 0;
 
   IntentFilter() {}
 
@@ -35,6 +36,14 @@ public class IntentFilter {
 
   void addCategory(String category) {
     myCategories.add(category);
+  }
+
+  void setPriority(int priority) {
+    myPriority = priority;
+  }
+
+  public int getPriority() {
+    return myPriority;
   }
 
   public boolean hasAction(String action) {

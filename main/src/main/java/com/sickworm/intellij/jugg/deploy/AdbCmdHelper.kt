@@ -25,7 +25,17 @@ class AdbCmdHelper(
         val debugFlag = if (isDebug) "-D" else ""
         val flags = listOf(debugFlag, restartFlag).filter { it.isNotBlank() }.joinToString(" ")
         val flagPart = if (flags.isBlank()) "" else "$flags "
-        execAdbShellCmd("am start ${flagPart}-n $packageName/$launchedActivity")
+        val output = execAdbShellCmd("am start ${flagPart}-n $packageName/$launchedActivity")
+        if (isAmStartFailure(output)) {
+            logger.warn("Failed to start activity $packageName/$launchedActivity:\n$output")
+        }
+    }
+
+    private fun isAmStartFailure(output: String): Boolean {
+        return output.contains("Error:", ignoreCase = true) ||
+                output.contains("Error type", ignoreCase = true) ||
+                output.contains("SecurityException", ignoreCase = true) ||
+                output.contains("Exception occurred", ignoreCase = true)
     }
 
     /**

@@ -76,6 +76,14 @@ public class NodeActivity {
   @NotNull
   private static IntentFilter parseIntentFilter(@NotNull XmlNode node) {
     IntentFilter intentFilter = new IntentFilter();
+    String priorityValue = node.attributes().get("priority");
+    if (priorityValue != null && !priorityValue.trim().isEmpty()) {
+      try {
+        intentFilter.setPriority(Integer.parseInt(priorityValue.trim()));
+      } catch (NumberFormatException ignored) {
+        // Keep default priority 0 when attribute is not a plain integer literal.
+      }
+    }
     for(XmlNode child : node.childs()) {
       if ("action".equals(child.name())) {
         String action = getNameChildNodeValue(child);
