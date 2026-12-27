@@ -76,28 +76,29 @@ class DefaultApkActivityLocator(val logger: Logger) {
         val launchableActivities = getLaunchableActivities(activities)
         if (launchableActivities.isEmpty()) {
             return null
-        } else if (launchableActivities.size == 1) {
-            return launchableActivities[0].realActivityQname
+        }
+        if (launchableActivities.size == 1) {
+            return launchableActivities[0].qualifiedName
         }
 
-        // Prefer the launcher which has the CATEGORY_DEFAULT intent filter.
-        // There is no such rule, but since Context.startActivity() prefers such activities, we do the same.
-        // https://code.google.com/p/android/issues/detail?id=67068
-        val defaultLauncher = findDefaultLauncher(launchableActivities)
-        return if (defaultLauncher != null) {
-            defaultLauncher.realActivityQname
-        } else launchableActivities[0].realActivityQname
+        // Match Android PackageManager resolution: higher intent-filter priority wins first.
+        val maxPriority = launchableActivities.maxOf { launcherIntentPriority(it) }
+        val topPriorityLaunchers = launchableActivities.filter { launcherIntentPriority(it) == maxPriority }
+        if (topPriorityLaunchers.size == 1) {
+            return topPriorityLaunchers[0].qualifiedName
+        }
 
-        // Just return the first one we find
+        // Prefer the launcher which has the CATEGORY_DEFAULT intent filter among tied priorities.
+        // https://code.google.com/p/android/issues/detail?id=67068
+        val defaultLauncher = findDefaultLauncher(topPriorityLaunchers)
+        return (defaultLauncher ?: topPriorityLaunchers[0]).qualifiedName
     }
 
     private fun getLaunchableActivities(allActivities: List<NodeActivity>): List<NodeActivity> {
         val launchableActivities = allActivities
             .stream()
             .filter { activity: NodeActivity ->
-                containsLauncherIntent(
-                    activity
-                ) && activity.isEnabled
+                isStartableActivity(activity) && containsLauncherIntent(activity)
             }
             .collect(Collectors.toList())
         if (launchableActivities.isEmpty() && logger.isDebugEnabled()) {
@@ -106,9 +107,10 @@ class DefaultApkActivityLocator(val logger: Logger) {
                 .forEach { wrapper: NodeActivity ->
                     logger.debug(
                         String.format(
-                            "activity: %1\$s, isEnabled: %2\$s, containsLauncherIntent: %3\$s",
+                            "activity: %1\$s, isEnabled: %2\$s, exported: %3\$s, containsLauncherIntent: %4\$s",
                             wrapper.qualifiedName,
                             wrapper.isEnabled,
+                            wrapper.exported,
                             containsLauncherIntent(wrapper)
                         )
                     )
@@ -126,10 +128,21 @@ class DefaultApkActivityLocator(val logger: Logger) {
         return null
     }
 
+    private fun launcherIntentPriority(activity: NodeActivity): Int {
+        return activity.intentFilters
+            .filter { isLauncherIntentFilter(it) }
+            .maxOfOrNull { it.priority }
+            ?: 0
+    }
+
+    private fun isLauncherIntentFilter(filter: com.sickworm.intellij.jugg.apk.manifest.IntentFilter): Boolean {
+        return filter.hasAction("android.intent.action.MAIN") &&
+                (filter.hasCategory("android.intent.category.LAUNCHER") ||
+                        filter.hasCategory("android.intent.category.LEANBACK_LAUNCHER"))
+    }
+
     private fun containsLauncherIntent(activity: NodeActivity): Boolean {
-        return activity.hasAction("android.intent.action.MAIN") &&
-                (activity.hasCategory("android.intent.category.LAUNCHER") ||
-                        activity.hasCategory("android.intent.category.LEANBACK_LAUNCHER"))
+        return activity.intentFilters.any { isLauncherIntentFilter(it) }
     }
 
 }

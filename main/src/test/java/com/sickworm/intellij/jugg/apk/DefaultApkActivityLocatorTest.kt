@@ -22,6 +22,45 @@ class DefaultApkActivityLocatorTest {
     }
 
     @Test
+    fun `launch activity prefers higher intent-filter priority over earlier lower-priority alias`() {
+        val manifest = manifest(
+            activity(".TestActivity", mapOf("exported" to "false")),
+            alias(
+                ".TestLauncher",
+                ".TestActivity",
+                listOf(mainIntent("android.intent.category.LAUNCHER", priority = -1000)),
+            ),
+            activity(".SplashActivity", intentFilters = listOf(mainIntent("android.intent.category.LAUNCHER"))),
+        )
+
+        assertEquals("com.example.SplashActivity", locator.computeDefaultActivityFromApks(manifest))
+    }
+
+    @Test
+    fun `launch activity uses activity-alias qualified name instead of targetActivity`() {
+        val manifest = manifest(
+            activity(".RealActivity", mapOf("exported" to "false")),
+            alias(
+                ".AliasLauncher",
+                ".RealActivity",
+                listOf(mainIntent("android.intent.category.LAUNCHER")),
+            ),
+        )
+
+        assertEquals("com.example.AliasLauncher", locator.computeDefaultActivityFromApks(manifest))
+    }
+
+    @Test
+    fun `launch activity skips unexported launcher activities`() {
+        val manifest = manifest(
+            activity(".PrivateLauncher", mapOf("exported" to "false"), listOf(mainIntent("android.intent.category.LAUNCHER"))),
+            activity(".PublicLauncher", mapOf("exported" to "true"), listOf(mainIntent("android.intent.category.LAUNCHER"))),
+        )
+
+        assertEquals("com.example.PublicLauncher", locator.computeDefaultActivityFromApks(manifest))
+    }
+
+    @Test
     fun `home activity selects the first enabled and exported MAIN HOME activity`() {
         val manifest = manifest(
             activity(".HomeDisabled", mapOf("enabled" to "false"), listOf(mainIntent("android.intent.category.HOME"))),
@@ -85,9 +124,10 @@ class DefaultApkActivityLocatorTest {
         )
     }
 
-    private fun mainIntent(vararg categories: String): XmlNode {
+    private fun mainIntent(vararg categories: String, priority: Int? = null): XmlNode {
         val children = listOf(XmlNode("action", emptyList(), mapOf("name" to "android.intent.action.MAIN"))) +
                 categories.map { XmlNode("category", emptyList(), mapOf("name" to it)) }
-        return XmlNode("intent-filter", children, emptyMap())
+        val attrs = if (priority != null) mapOf("priority" to priority.toString()) else emptyMap()
+        return XmlNode("intent-filter", children, attrs)
     }
 }

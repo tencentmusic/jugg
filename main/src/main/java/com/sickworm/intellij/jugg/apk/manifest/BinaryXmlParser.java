@@ -77,7 +77,10 @@ public class BinaryXmlParser {
       BinaryResourceValue typeValue = attribute.typedValue();
       if (typeValue.type() == BinaryResourceValue.Type.INT_BOOLEAN) {
         value = typeValue.data() == 0 ? "false" : "true";
-      } else{
+      } else if (typeValue.type() == BinaryResourceValue.Type.INT_DEC
+          || typeValue.type() == BinaryResourceValue.Type.INT_HEX) {
+        value = Integer.toString(typeValue.data());
+      } else {
         value = attribute.rawValue();
       }
       myAttributes.put(name, value);
