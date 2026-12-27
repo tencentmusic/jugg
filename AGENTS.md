@@ -34,6 +34,7 @@
 ## Issues and runtime investigation
 
 - GitHub Issue URLs (`https://github.com/{owner}/{repo}/issues/{number}`): run `python3 tools/fetch_github_issue.py <url>` first (pass tokens only via `GITHUB_TOKEN` env; fall back to Browser if it fails; never invent contents).
+- GitHub Actions / PR / Commit URLs: prefer local `gh` CLI (e.g., `gh run view --log`, `gh api`, `gh pr view`) when available; fall back to Browser if unavailable or it fails.
 - Plugin runtime/compile/deploy failures: follow [09_plugin_runtime_debug.md](docs/ai/09_plugin_runtime_debug.md) and inspect the original incident logs (ASK AI snapshot or failure window from `{projectDir}/build/jugg/log/compile_latest.log`), not a later Run's latest log.
 
 ## Knowledge-base routing (inline map & tiered reading)
