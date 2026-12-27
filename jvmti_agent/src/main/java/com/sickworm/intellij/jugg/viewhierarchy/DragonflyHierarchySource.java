@@ -112,6 +112,8 @@ public class DragonflyHierarchySource {
                 rootView,
                 "w" + windowIndex + "/0",
                 0,
+                0,
+                0,
                 budget,
                 elements,
                 virtualIds,
@@ -311,12 +313,15 @@ public class DragonflyHierarchySource {
 
     /**
      * Capture one node while preserving its Dragonfly object, optional Android View, and stable path.
+     * Compose tooling bounds are relative to the hosting ComposeView, so translate them to screen coordinates.
      */
     private CapturedNode captureNode(
         HierarchyNode hierarchyNode,
         View rootView,
         String path,
         int depth,
+        int composeOffsetX,
+        int composeOffsetY,
         NodeBudget budget,
         List<MatchedElement> elements,
         Set<String> virtualIds,
@@ -334,27 +339,35 @@ public class DragonflyHierarchySource {
         }
 
         ViewNode node = buildNode(hierarchyNode, properties, path, virtualIds);
-        if (!overNodeLimit && !overDepthLimit && semantics != null && hierarchyNode instanceof ComposeNode) {
+        boolean isComposeNode = hierarchyNode instanceof ComposeNode;
+        translateComposeBounds(node.bounds, isComposeNode, composeOffsetX, composeOffsetY);
+        if (!overNodeLimit && !overDepthLimit && semantics != null && isComposeNode) {
             semantics.enrich((ComposeNode) hierarchyNode, node);
         }
         if (overNodeLimit || overDepthLimit) {
             node.tag = "truncated:" + (overNodeLimit ? "node_limit" : "depth_limit");
         }
+        View currentView = androidView(hierarchyNode);
         MatchedElement element = new MatchedElement(
             hierarchyNode,
-            androidView(hierarchyNode),
+            currentView,
             rootView,
             node,
             properties
         );
         elements.add(element);
 
-        if (isComposeHost(androidView(hierarchyNode)) && node.message.isEmpty()
-            && !(hierarchyNode instanceof com.sickworm.intellij.jugg.internal.dragonfly.node.android.ComposeViewNode)) {
+        boolean isComposeViewNode =
+            hierarchyNode instanceof com.sickworm.intellij.jugg.internal.dragonfly.node.android.ComposeViewNode;
+        if (isComposeHost(currentView) && node.message.isEmpty() && !isComposeViewNode) {
             node.message = composeFailure.isEmpty()
                 ? "Compose host has no extracted content; it may be empty or tooling may be unavailable."
                 : composeFailure;
         }
+        // ComposeViewNode and AbstractComposeView bounds come from getLocationOnScreen; offset child ComposeNodes.
+        boolean isComposeHostNode = isComposeViewNode || isComposeHost(currentView);
+        int childComposeOffsetX = isComposeHostNode ? node.bounds.left : composeOffsetX;
+        int childComposeOffsetY = isComposeHostNode ? node.bounds.top : composeOffsetY;
         List<CapturedNode> children = new ArrayList<>();
         if (!overNodeLimit && !overDepthLimit) {
             List<HierarchyNode> hierarchyChildren = safeChildren(hierarchyNode);
@@ -364,6 +377,8 @@ public class DragonflyHierarchySource {
                     rootView,
                     path + "/" + index,
                     depth + 1,
+                    childComposeOffsetX,
+                    childComposeOffsetY,
                     budget,
                     elements,
                     virtualIds,
@@ -524,6 +539,24 @@ public class DragonflyHierarchySource {
             return "system";
         }
         return "dialog";
+    }
+
+    static void translateComposeBounds(
+        ViewNode.Bounds bounds,
+        boolean isComposeNode,
+        int offsetX,
+        int offsetY
+    ) {
+        if (!isComposeNode || (offsetX == 0 && offsetY == 0)) {
+            return;
+        }
+        if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
+            return;
+        }
+        bounds.left += offsetX;
+        bounds.top += offsetY;
+        bounds.right += offsetX;
+        bounds.bottom += offsetY;
     }
 
     private void parseBounds(String value, ViewNode.Bounds bounds) {

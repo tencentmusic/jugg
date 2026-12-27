@@ -18,6 +18,38 @@ import java.util.Map;
 public class DragonflyHierarchySourceTest {
 
     @Test
+    public void translateComposeBounds_shouldShiftOnlyNonEmptyComposeBounds() {
+        ViewNode.Bounds composeBounds = new ViewNode.Bounds();
+        composeBounds.left = 20;
+        composeBounds.top = 500;
+        composeBounds.right = 86;
+        composeBounds.bottom = 582;
+        DragonflyHierarchySource.translateComposeBounds(composeBounds, true, 10, 128);
+        Assert.assertEquals(30, composeBounds.left);
+        Assert.assertEquals(628, composeBounds.top);
+        Assert.assertEquals(96, composeBounds.right);
+        Assert.assertEquals(710, composeBounds.bottom);
+        Assert.assertEquals(63, composeBounds.centerX());
+        Assert.assertEquals(669, composeBounds.centerY());
+
+        ViewNode.Bounds emptyComposeBounds = new ViewNode.Bounds();
+        DragonflyHierarchySource.translateComposeBounds(emptyComposeBounds, true, 10, 128);
+        Assert.assertEquals(0, emptyComposeBounds.left);
+        Assert.assertEquals(0, emptyComposeBounds.top);
+        Assert.assertEquals(0, emptyComposeBounds.right);
+        Assert.assertEquals(0, emptyComposeBounds.bottom);
+
+        ViewNode.Bounds androidViewBounds = new ViewNode.Bounds();
+        androidViewBounds.left = 40;
+        androidViewBounds.top = 700;
+        androidViewBounds.right = 140;
+        androidViewBounds.bottom = 800;
+        DragonflyHierarchySource.translateComposeBounds(androidViewBounds, false, 10, 128);
+        Assert.assertEquals(40, androidViewBounds.left);
+        Assert.assertEquals(700, androidViewBounds.top);
+    }
+
+    @Test
     public void composeSemantics_shouldExposeMergedDescriptionAndPreserveDisabledState() throws Exception {
         ViewNode button = new ViewNode();
         ComposeSemantics.applyProperties(button, Arrays.asList(
