@@ -14,19 +14,56 @@ fun registerAndroidComponentsVariants(rootProject: Project, project: Project) {
         // Main variants implement com.android.build.api.variant.CanMinifyCode; the read is
         // best-effort and stays null when the running AGP does not expose the flag.
         val minifyEnabled = variantInfo["isMinifyEnabled"]?.value as? Boolean
+        val signingConfigName = resolveVariantSigningConfigName(project, variantInfo)
         val variants = getOrCreateCollectedVariants(rootProject).getOrPut(project.path) { mutableListOf() }
         if (variants.none { it.name == name }) {
             variants.add(Variant(
                 name = name,
-                signingConfigName = null,
+                signingConfigName = signingConfigName,
                 minSdkVersion = variantInfo["minSdk"]["apiLevel"]?.valueString,
-                minifyEnabled = minifyEnabled,
+                minifyEnabled = minifyEnabled
             ))
         }
     }
     if (!registered) {
         println("Jugg: androidComponents.onVariants unavailable for ${project.path}, use legacy variants fallback.")
     }
+}
+
+private fun resolveVariantSigningConfigName(project: Project, variantInfo: Reflector): String? {
+    val androidExtObj = project.extensions.findByName("android") ?: return null
+    val androidExt = reflector(androidExtObj)
+
+    val buildTypeName = variantInfo["buildType"]?.valueString
+    if (buildTypeName != null) {
+        val buildTypes = androidExt["buildTypes"]?.value as? Collection<*>
+        buildTypes?.forEach { obj ->
+            val buildType = reflector(obj)
+            if (buildType["name"]?.valueString == buildTypeName) {
+                buildType["signingConfig"]["name"]?.valueString?.let { return it }
+            }
+        }
+    }
+
+    val flavorNames = (variantInfo["productFlavors"]?.value as? Collection<*>)?.mapNotNull { entry ->
+        when (entry) {
+            is Pair<*, *> -> entry.second?.toString()
+            else -> reflector(entry)["second"]?.valueString
+        }
+    }
+    if (!flavorNames.isNullOrEmpty()) {
+        val productFlavors = androidExt["productFlavors"]?.value as? Collection<*>
+        flavorNames.forEach { flavorName ->
+            productFlavors?.forEach { obj ->
+                val flavor = reflector(obj)
+                if (flavor["name"]?.valueString == flavorName) {
+                    flavor["signingConfig"]["name"]?.valueString?.let { return it }
+                }
+            }
+        }
+    }
+
+    return androidExt["defaultConfig"]["signingConfig"]["name"]?.valueString
 }
 
 /** Returns variants collected for one Gradle project without retaining AGP variant instances. */

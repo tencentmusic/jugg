@@ -42,7 +42,10 @@ class IncrementalDeployHelper(private val context: ICompileContext, private val 
             apkInfos.associateWith { apkInfo ->
                 val signingConfig = context.getSigningConfig(apkInfo)
                 if (signScriptRunner == null) {
-                    validateSigningConfig(signingConfig)?.let { return false to it }
+                    validateSigningConfig(signingConfig)?.let {
+                        logger.warn(it)
+                        return false to it
+                    }
                 }
                 signingConfig
             }
