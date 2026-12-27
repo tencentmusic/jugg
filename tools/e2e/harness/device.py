@@ -290,7 +290,7 @@ class AdbDevice:
 
         _capture_filtered(
             "dumpsys window focus",
-            ["dumpsys", "window", "windows"],
+            ["dumpsys", "window"],
             (
                 "mCurrentFocus",
                 "mFocusedApp",

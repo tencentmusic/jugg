@@ -7,6 +7,7 @@ Report redaction and MockJuggServer coverage lives in
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import stat
 import sys
 from typing import Optional

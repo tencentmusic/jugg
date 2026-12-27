@@ -82,6 +82,7 @@ public class ViewTapper {
 
     private boolean dispatchTapToRoot(View rootView, int screenX, int screenY) {
         if (rootView == null) {
+            LogUtils.w(TAG, "dispatchTapToRoot skipped: rootView is null for (" + screenX + "," + screenY + ")");
             return false;
         }
 
@@ -97,6 +98,14 @@ public class ViewTapper {
         try {
             boolean downHandled = rootView.dispatchTouchEvent(down);
             boolean upHandled = rootView.dispatchTouchEvent(up);
+            if (!downHandled && !upHandled) {
+                LogUtils.w(TAG, "dispatchTapToRoot unhandled: root=" + rootView.getClass().getSimpleName()
+                    + " size=" + rootView.getWidth() + "x" + rootView.getHeight()
+                    + " rootLoc=(" + location[0] + "," + location[1] + ")"
+                    + " screen=(" + screenX + "," + screenY + ")"
+                    + " local=(" + localX + "," + localY + ")"
+                    + " hasWindowFocus=" + rootView.hasWindowFocus());
+            }
             return downHandled || upHandled;
         } catch (Throwable t) {
             LogUtils.e(TAG, "dispatchTapToRoot failed", t);
