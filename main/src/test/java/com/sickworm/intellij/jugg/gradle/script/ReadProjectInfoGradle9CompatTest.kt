@@ -501,7 +501,14 @@ class ReadProjectInfoGradle9CompatTest : ReadProjectInfoGradleCompatTestBase() {
             // Debug is not assembled here, which keeps this fixture free of an R8 run.
             beforeRun = { fixtureDir ->
                 val appBuildFile = File(fixtureDir, "app/build.gradle")
-                appBuildFile.writeText(appBuildFile.readText().replace("debug {}", "debug { minifyEnabled true }"))
+                appBuildFile.writeText(
+                    appBuildFile.readText()
+                        .replace("debug {}", "debug { minifyEnabled true }")
+                        .replace(
+                            "release {\n            minifyEnabled false\n        }",
+                            "release {\n            minifyEnabled false\n            signingConfig signingConfigs.debug\n        }",
+                        ),
+                )
             },
         ) { fixtureDir, gradleResult ->
             assertEquals(0, gradleResult.exitCode, gradleResult.output)
@@ -521,9 +528,19 @@ class ReadProjectInfoGradle9CompatTest : ReadProjectInfoGradleCompatTestBase() {
                 "AGP 9 variants must carry the minify flag read from the variant API.\n${gradleResult.output}",
             )
             assertEquals(
+                mapOf("debug" to "debug", "release" to "debug"),
+                app.variants.associate { it.name to it.signingConfigName },
+                "AGP 9 app variants must carry the signingConfigName resolved from DSL.\n${gradleResult.output}",
+            )
+            assertEquals(
                 mapOf("debug" to false, "release" to false),
                 library.variants.associate { it.name to it.minifyEnabled },
                 "AGP 9 library variants must carry the minify flag read from the variant API.\n${gradleResult.output}",
+            )
+            assertEquals(
+                mapOf("debug" to null, "release" to null),
+                library.variants.associate { it.name to it.signingConfigName },
+                "AGP 9 library variants should keep signingConfigName null when unset.\n${gradleResult.output}",
             )
             assertTrue(app.moduleDependencies.any { it.moduleName == library.name })
         }
