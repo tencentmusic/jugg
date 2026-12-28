@@ -125,6 +125,7 @@ class TaskRunnerManager internal constructor(
         isProjectWrite: Boolean = true,
         isBlockIncrementalCompile: Boolean = isProjectWrite,
         onFinished: Runnable? = null,
+        claimRuntimeOwner: Boolean = isProjectWrite,
     ) {
         require(isProjectWrite || !isBlockIncrementalCompile) {
             "A task cannot block incremental compile without holding the project write lock"
@@ -148,7 +149,7 @@ class TaskRunnerManager internal constructor(
             hostTaskExecutor.submit(title, "Jugg: Stopping $jobName...", isNeedShowIndicator) {
                 try {
                     runtimeTaskCoordinator.withOwnerContext(inheritedOwner) {
-                        executeTask(jobName, action, isProjectWrite, isBlockIncrementalCompile)
+                        executeTask(jobName, action, isProjectWrite, isBlockIncrementalCompile, claimRuntimeOwner)
                     }
                 } finally {
                     finishOnce?.run()
@@ -207,13 +208,14 @@ class TaskRunnerManager internal constructor(
         action: Runnable,
         isProjectWrite: Boolean,
         isBlockIncrementalCompile: Boolean,
+        claimRuntimeOwner: Boolean,
     ) {
         if (disposed.get()) return
         val report = ReportEventData()
         val startTime = System.currentTimeMillis()
         try {
             logger.debug("job <$jobName> start")
-            runTaskWriteLocked(jobName, isProjectWrite, isBlockIncrementalCompile, action)
+            runTaskWriteLocked(jobName, isProjectWrite, isBlockIncrementalCompile, claimRuntimeOwner, action)
             logger.debug("job <$jobName> finished, cost ${System.currentTimeMillis() - startTime}ms")
         } catch (e: Throwable) {
             logger.warn("job <$jobName> failed", e)
@@ -232,6 +234,7 @@ class TaskRunnerManager internal constructor(
             report.isSuccess,
             isProjectWrite,
             isBlockIncrementalCompile,
+            claimRuntimeOwner,
         )
     }
 
@@ -250,6 +253,7 @@ class TaskRunnerManager internal constructor(
         isSuccess: Boolean,
         isProjectWrite: Boolean,
         isBlockIncrementalCompile: Boolean,
+        claimRuntimeOwner: Boolean,
     ) {
         if (jobName != "Init project info") return
         if (isSuccess) {
@@ -265,6 +269,7 @@ class TaskRunnerManager internal constructor(
                 action = action,
                 isProjectWrite = isProjectWrite,
                 isBlockIncrementalCompile = isBlockIncrementalCompile,
+                claimRuntimeOwner = claimRuntimeOwner,
             )
         }
     }
@@ -273,13 +278,14 @@ class TaskRunnerManager internal constructor(
         jobName: String,
         isProjectWrite: Boolean,
         isBlockIncrementalCompile: Boolean,
+        claimRuntimeOwner: Boolean,
         action: Runnable,
     ) {
         when {
-            isProjectWrite && isBlockIncrementalCompile -> runCoordinatedProjectWriteTransaction(jobName) {
+            isProjectWrite && isBlockIncrementalCompile -> runCoordinatedProjectWriteTransaction(jobName, claimRuntimeOwner) {
                 runWithIncrementalCompileState(action)
             }
-            isProjectWrite -> runInheritedProjectWriteTransaction(jobName, action::run)
+            isProjectWrite -> runInheritedProjectWriteTransaction(jobName, claimRuntimeOwner, action::run)
             else -> action.run()
         }
     }
@@ -306,9 +312,13 @@ class TaskRunnerManager internal constructor(
         }
     }
 
-    private fun <T> runInheritedProjectWriteTransaction(jobName: String, action: () -> T): T {
+    private fun <T> runInheritedProjectWriteTransaction(
+        jobName: String,
+        claimRuntimeOwner: Boolean = true,
+        action: () -> T,
+    ): T {
         return runtimeTaskCoordinator.withInheritedLock {
-            runProjectWriteTransaction(jobName, action = action)
+            runProjectWriteTransaction(jobName, claimRuntimeOwner, action = action)
         }
     }
 

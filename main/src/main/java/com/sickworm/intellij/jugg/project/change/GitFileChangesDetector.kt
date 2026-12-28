@@ -71,9 +71,16 @@ class GitFileChangesDetector(
             checkDelayJob = taskRunnerManager.runBackgroundSafe("checkGitFileChanges", waitingFileChangesEndDuration) {
                 isWaitingFileChangesEnd = false
                 checkDelayJob = null
-                taskRunnerManager.runTaskSafe("Checking changed files", Runnable {
-                    refreshFileChangesIfHeadChanged()
-                })
+                // Passive Git HEAD refresh only updates in-memory change tracking; never claim
+                // runtime ownership or an idle runtime will force the active runtime to reset
+                // live incremental compile records.
+                taskRunnerManager.runTaskSafe(
+                    jobName = "Checking changed files",
+                    action = Runnable {
+                        refreshFileChangesIfHeadChanged()
+                    },
+                    claimRuntimeOwner = false,
+                )
             }
         }
     }

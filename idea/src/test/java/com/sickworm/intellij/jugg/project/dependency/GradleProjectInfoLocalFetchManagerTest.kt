@@ -94,7 +94,7 @@ class GradleProjectInfoLocalFetchManagerTest {
         doAnswer {
             updateAction = it.getArgument(1)
             null
-        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull())
+        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull(), any())
         val manager = GradleProjectInfoLocalFetchManager(
             pathManager,
             mock<CompileContextManager>(),
@@ -139,7 +139,7 @@ class GradleProjectInfoLocalFetchManagerTest {
             updateAction!!.run()
             assertTrue(waitFinished.await(5, TimeUnit.SECONDS))
             assertTrue(waitResult.get())
-            verify(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), eq(false), anyOrNull())
+            verify(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), eq(false), anyOrNull(), eq(true))
             assertTrue(logger.warnMessages.isEmpty(), "Unexpected warn logs: ${logger.warnMessages}")
             assertFalse(
                 "finalCompileCommand: regular-invalid-command is not normal gradle command, can not update" in logger.debugMessages,
@@ -220,7 +220,7 @@ class GradleProjectInfoLocalFetchManagerTest {
         doAnswer {
             updateAction = it.getArgument(1)
             null
-        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull())
+        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull(), any())
         val manager = GradleProjectInfoLocalFetchManager(
             pathManager,
             mock<CompileContextManager>(),
@@ -267,7 +267,7 @@ class GradleProjectInfoLocalFetchManagerTest {
         doAnswer {
             updateAction = it.getArgument(1)
             null
-        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull())
+        }.whenever(taskRunnerManager).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull(), any())
         val manager = GradleProjectInfoLocalFetchManager(
             pathManager,
             mock<CompileContextManager>(),
@@ -293,6 +293,7 @@ class GradleProjectInfoLocalFetchManagerTest {
                 eq(true),
                 eq(false),
                 anyOrNull(),
+                eq(true),
             )
 
             updateAction!!.run()
