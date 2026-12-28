@@ -5,12 +5,21 @@ import com.sickworm.intellij.jugg.compiler.CompileFile
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.DeployHistoryDb
 import com.sickworm.intellij.jugg.deploy.IDeployHistoryManager
+import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.project.info.ModuleInfo
+import com.sickworm.intellij.jugg.project.runtime.IHostTaskExecutor
+import com.sickworm.intellij.jugg.project.runtime.RuntimeOwnerStore
 import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
+import com.sickworm.intellij.jugg.server.JuggServer
 import com.sickworm.intellij.jugg.git.GitManager
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
@@ -209,7 +218,7 @@ class GitFileChangesDetectorTest {
         doAnswer {
             it.getArgument<Runnable>(1).run()
             null
-        }.whenever(taskRunner).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull())
+        }.whenever(taskRunner).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull(), any())
         val detector = GitFileChangesDetector(historyManager, fileManager, taskRunner, mock<Logger>())
         detector.init(rootDir, emptyMap())
         fileManager.addChangedFile(sources.map { changedFile(it) })
@@ -224,6 +233,80 @@ class GitFileChangesDetectorTest {
 
         assertTrue(fileManager.getUncompiledFiles().isEmpty())
         assertEquals(GitFileChangesDetector.GitRefreshResult.NO_HEAD_CHANGE, detector.refreshFileChangesIfHeadChanged())
+    }
+
+    @Test
+    fun debouncedHeadRefreshDoesNotClaimRuntimeOwnershipFromActiveRuntime() {
+        val rootDir = createGitRepository()
+        val sources = listOf(File(rootDir, "Base.kt"), File(rootDir, "Second.kt").apply { writeText("class Second") })
+        GitManager(rootDir).addAllAndCommit("add second source")
+        val historyManager = mock<IDeployHistoryManager>()
+        whenever(historyManager.isRecoverFeatureAvailable).thenReturn(true)
+        whenever(historyManager.getChangedFilesSinceLastFullCompiled()).thenReturn(emptyList())
+        whenever(historyManager.filterUnchangedFiles(sources)).thenReturn(sources)
+        val fileManager = createFileManager(rootDir)
+        val pathManager = JuggPathManager(rootDir)
+        val ideaScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val standaloneScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val taskFinished = CountDownLatch(1)
+        val ideaManager = TaskRunnerManager(
+            logger = mock<Logger>(),
+            deployStateManager = mock<IDeployStateManager>(),
+            juggServer = mock<JuggServer>(),
+            hostTaskExecutor = object : IHostTaskExecutor {
+                override val isOnEdt: Boolean = false
+                override fun submit(title: String, cancelText: String, showIndicator: Boolean, action: Runnable) {
+                    action.run()
+                }
+            },
+            pathManager = pathManager,
+            runtimeType = "idea",
+            runtimeVersion = "4.0",
+            coroutineScope = ideaScope,
+        )
+        val standaloneManager = TaskRunnerManager(
+            logger = mock<Logger>(),
+            deployStateManager = mock<IDeployStateManager>(),
+            juggServer = mock<JuggServer>(),
+            hostTaskExecutor = object : IHostTaskExecutor {
+                override val isOnEdt: Boolean = false
+                override fun submit(title: String, cancelText: String, showIndicator: Boolean, action: Runnable) {
+                    try {
+                        action.run()
+                    } finally {
+                        taskFinished.countDown()
+                    }
+                }
+            },
+            pathManager = pathManager,
+            runtimeType = "standalone",
+            runtimeVersion = "4.0",
+            coroutineScope = standaloneScope,
+        )
+        try {
+            ideaManager.runProjectWriteLocked("initialize idea") {}
+            assertEquals("idea", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+
+            val detector = GitFileChangesDetector(historyManager, fileManager, standaloneManager, mock<Logger>())
+            detector.init(rootDir, emptyMap())
+            fileManager.addChangedFile(sources.map { changedFile(it) })
+            File(rootDir, "README.md").writeText("move HEAD")
+            GitManager(rootDir).addAllAndCommit("change documentation")
+
+            detector.onSourceFileChanged(sources.map { changedFile(it) })
+            assertTrue("Expected debounced Git HEAD refresh task to complete", taskFinished.await(5, TimeUnit.SECONDS))
+
+            assertTrue(fileManager.getUncompiledFiles().isEmpty())
+            assertEquals("idea", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+            assertNull(standaloneManager.consumeRuntimeOwnerChange())
+            ideaManager.runProjectWriteLocked("next idea status") {}
+            assertNull(ideaManager.consumeRuntimeOwnerChange())
+        } finally {
+            ideaManager.dispose()
+            standaloneManager.dispose()
+            ideaScope.cancel()
+            standaloneScope.cancel()
+        }
     }
 
     @Test

@@ -116,6 +116,54 @@ class RuntimeOwnerSwitchTest {
         assertNull(standaloneManager.consumeRuntimeOwnerChange())
     }
 
+    @Test
+    fun `task safe blocking project write without owner claim preserves existing runtime owner`() {
+        val pathManager = JuggPathManager(temporaryFolder.newFolder("project"))
+        val ideaManager = createManager(pathManager, "idea", "4.0")
+        val standaloneManager = createManager(pathManager, "standalone", "4.0")
+
+        ideaManager.runProjectWriteLocked("initialize idea") {}
+        var executed = false
+        standaloneManager.runTaskSafe(
+            jobName = "Checking changed files",
+            action = Runnable { executed = true },
+            isProjectWrite = true,
+            isBlockIncrementalCompile = true,
+            claimRuntimeOwner = false,
+        )
+
+        assertTrue(executed)
+        assertEquals("idea", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+        assertNull(standaloneManager.consumeRuntimeOwnerChange())
+
+        ideaManager.runProjectWriteLocked("next idea run") {}
+        assertNull(ideaManager.consumeRuntimeOwnerChange())
+    }
+
+    @Test
+    fun `task safe non-blocking project write without owner claim preserves existing runtime owner`() {
+        val pathManager = JuggPathManager(temporaryFolder.newFolder("project"))
+        val ideaManager = createManager(pathManager, "idea", "4.0")
+        val standaloneManager = createManager(pathManager, "standalone", "4.0")
+
+        ideaManager.runProjectWriteLocked("initialize idea") {}
+        var executed = false
+        standaloneManager.runTaskSafe(
+            jobName = "Passive non-blocking task",
+            action = Runnable { executed = true },
+            isProjectWrite = true,
+            isBlockIncrementalCompile = false,
+            claimRuntimeOwner = false,
+        )
+
+        assertTrue(executed)
+        assertEquals("idea", RuntimeOwnerStore(pathManager.runtimeOwnerFile).read()?.runtimeType)
+        assertNull(standaloneManager.consumeRuntimeOwnerChange())
+
+        ideaManager.runProjectWriteLocked("next idea run") {}
+        assertNull(ideaManager.consumeRuntimeOwnerChange())
+    }
+
     private fun createManager(pathManager: JuggPathManager, runtimeType: String, runtimeVersion: String): TaskRunnerManager {
         return TaskRunnerManager(
             logger = mock<Logger>(),

@@ -212,7 +212,7 @@ class JuggManagerRunConfigurationSyncTest {
             doAnswer { invocation -> (invocation.arguments[2] as () -> Any?).invoke() }
                 .whenever(mocked).runProjectWriteLocked<Any?>(any<String>(), any(), any())
             doAnswer { (it.arguments[1] as Runnable).run() }
-                .whenever(mocked).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull())
+                .whenever(mocked).runTaskSafe(any(), any(), any(), any(), any(), anyOrNull(), any())
         }
 
         val compileContextManager = mock<CompileContextManager>()
