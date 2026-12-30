@@ -96,7 +96,13 @@ class ExportIncrementalApkMcpToolAction : McpToolAction {
         if (rawOutputDir.isNullOrBlank()) {
             return null
         }
-        return File(ProjectDirNormalizer.normalizeProjectDir(rawOutputDir))
+        val converted = ProjectDirNormalizer.convertPosixStyleWindowsPath(rawOutputDir.trim())
+        val candidate = File(converted)
+        return if (candidate.isAbsolute) {
+            candidate.normalize()
+        } else {
+            File(runtime.projectDir, converted).absoluteFile.normalize()
+        }
     }
 
     private fun mapOutcome(outcome: ExportApkOutcome): McpToolResult = when (outcome) {

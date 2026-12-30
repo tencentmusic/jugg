@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from typing import Optional, Sequence
+import zipfile
 
 from tools.e2e.harness import (
     ArtifactCollector,
@@ -97,6 +98,26 @@ def _parse_json_output(stdout: str) -> Optional[dict]:
     except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _find_apksigner() -> Optional[Path]:
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    if not sdk:
+        default_mac_sdk = Path.home() / "Library" / "Android" / "sdk"
+        if default_mac_sdk.is_dir():
+            sdk = str(default_mac_sdk)
+    if not sdk:
+        return None
+    build_tools = Path(sdk) / "build-tools"
+    if not build_tools.is_dir():
+        return None
+    exe_name = "apksigner.bat" if sys.platform == "win32" else "apksigner"
+    candidates = [
+        version_dir / exe_name
+        for version_dir in sorted(build_tools.iterdir(), reverse=True)
+        if version_dir.is_dir() and (version_dir / exe_name).is_file()
+    ]
+    return candidates[0] if candidates else None
 
 
 class TestCompileAndCli(E2eTestCase):
@@ -919,3 +940,100 @@ class TestCompileAndCli(E2eTestCase):
                 f"Expected live Gradle phase/task progress beyond 'Start gradle compiling...'; "
                 f"captured:\n{captured_stderr[-2000:]}",
             )
+
+    def test_09_export_apk_end_to_end_and_guards(self) -> None:
+        """Verify export-apk guards, default/custom outputDir, DEX content, and apksigner verify."""
+        # 1. Version advertises export-apk capability in standalone runtime.
+        version_result = self.client.version(console="json")
+        self.assertTrue(version_result.ok, repr(version_result))
+        plugin_data = (version_result.json_data or {}).get("plugin", {}).get("data", {})
+        self.assertIn("export-apk", plugin_data.get("capabilities") or [])
+
+        # 2. Unbuilt project without full Gradle baseline returns NO_DEPLOY_BASELINE.
+        no_baseline = self.minimal_client.export_apk(console="json")
+        self.assertFalse(no_baseline.ok, repr(no_baseline))
+        self.assertEqual(no_baseline.error_code, "NO_DEPLOY_BASELINE", repr(no_baseline))
+        self.assertEqual(no_baseline.data.get("reason"), "noBaseline", repr(no_baseline))
+
+        marker = "E2E_EXPORT_APK_MARKER_V1"
+        original_abc = self.workspace.read_text(ABC_JAVA_REL)
+        custom_out_rel = "CustomExportOut"
+        existing_file = self.workspace.project_dir / "not_a_dir_export.txt"
+        try:
+            # 3. Uncompiled edit must block export-apk with uncompiledFiles.
+            self.workspace.replace_text(ABC_JAVA_REL, '"haha7"', f'"{marker}"')
+            uncompiled = self.client.export_apk(console="json")
+            self.assertFalse(uncompiled.ok, repr(uncompiled))
+            self.assertEqual(uncompiled.data.get("reason"), "uncompiledFiles", repr(uncompiled))
+            uncompiled_paths = uncompiled.data.get("uncompiledFiles") or []
+            self.assertTrue(
+                any(Path(p).name == "ABC.java" for p in uncompiled_paths),
+                f"Expected ABC.java in uncompiledFiles={uncompiled_paths}",
+            )
+
+            # 4. Compile incremental edit, then export to default directory.
+            compile_res = self.client.compile(console="json")
+            self.assertTrue(compile_res.ok, repr(compile_res))
+            self.assertIs(compile_res.is_compile_success, True, repr(compile_res))
+
+            default_export = self.client.export_apk(console="json")
+            self.assertTrue(default_export.ok, repr(default_export))
+            expected_default_dir = (self.workspace.project_dir / "build" / "jugg" / "export_apk").resolve()
+            self.assertEqual(Path(default_export.data["outputDir"]).resolve(), expected_default_dir)
+            apk_files = [Path(p) for p in default_export.data.get("apkFiles") or []]
+            self.assertGreaterEqual(len(apk_files), 1, repr(default_export))
+            self.assertEqual(default_export.data.get("exportedCount"), len(apk_files))
+            self.assertGreaterEqual(default_export.data.get("incrementalItemCount", 0), 1)
+            self.assertEqual(list(expected_default_dir.glob(".tmp_jugg_inc_*.apk")), [])
+
+            exported_apk = apk_files[0]
+            self.assertTrue(exported_apk.is_file(), f"Exported APK missing: {exported_apk}")
+            self.assertTrue(exported_apk.name.startswith("jugg_inc_"), exported_apk.name)
+            with zipfile.ZipFile(exported_apk) as zf:
+                dex_entry = "assets/jugg_/com.example.myapplication.ABC.dex"
+                self.assertIn(dex_entry, zf.namelist())
+                self.assertIn(marker.encode("utf-8"), zf.read(dex_entry))
+
+            apksigner = _find_apksigner()
+            self.assertIsNotNone(apksigner, "Android SDK apksigner not found for signature verification")
+            verify = subprocess.run(
+                [str(apksigner), "verify", "--verbose", str(exported_apk)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(
+                verify.returncode,
+                0,
+                f"apksigner verify failed:\nSTDOUT:\n{verify.stdout}\nSTDERR:\n{verify.stderr}",
+            )
+
+            # 5. Export to custom relative --output-dir.
+            custom_export = self.client.export_apk(
+                "--output-dir",
+                custom_out_rel,
+                console="json",
+                cwd=self.workspace.project_dir,
+            )
+            self.assertTrue(custom_export.ok, repr(custom_export))
+            expected_custom_dir = (self.workspace.project_dir / custom_out_rel).resolve()
+            self.assertEqual(Path(custom_export.data["outputDir"]).resolve(), expected_custom_dir)
+            custom_apk = Path((custom_export.data.get("apkFiles") or [])[0])
+            self.assertTrue(custom_apk.is_file(), f"Custom exported APK missing: {custom_apk}")
+            self.assertEqual(custom_apk.parent.resolve(), expected_custom_dir)
+
+            # 6. Reject existing regular file as --output-dir.
+            existing_file.write_text("occupied", encoding="utf-8")
+            invalid_dir = self.client.export_apk(
+                "--output-dir",
+                str(existing_file),
+                console="json",
+            )
+            self.assertFalse(invalid_dir.ok, repr(invalid_dir))
+            self.assertEqual(invalid_dir.error_code, "INVALID_PARAMS", repr(invalid_dir))
+            self.assertEqual(invalid_dir.data.get("reason"), "invalidOutputDir", repr(invalid_dir))
+        finally:
+            self.workspace.write_text(ABC_JAVA_REL, original_abc)
+            if existing_file.exists():
+                existing_file.unlink()
+            self.client.compile(console="json")

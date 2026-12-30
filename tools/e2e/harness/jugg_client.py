@@ -312,6 +312,9 @@ class JuggClient:
     def cache(self, *args: str, **kwargs: Any) -> CliResult:
         return self.run("cache", *args, **kwargs)
 
+    def export_apk(self, *args: str, **kwargs: Any) -> CliResult:
+        return self.run("export-apk", *args, **kwargs)
+
     def status(
         self,
         refresh_changes: Optional[bool] = None,

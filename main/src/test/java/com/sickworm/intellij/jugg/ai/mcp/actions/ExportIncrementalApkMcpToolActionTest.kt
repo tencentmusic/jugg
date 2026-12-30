@@ -109,6 +109,32 @@ class ExportIncrementalApkMcpToolActionTest {
     }
 
     @Test
+    fun `execute preserves outputDir path casing instead of case-folding`() {
+        val projectDir = folder.newFolder("ProjMixedCase")
+        val explicitOut = File(projectDir, "CustomOutputDir")
+        val exporter = mock<IncrementalApkExporter>()
+        whenever(exporter.exportLocked(any(), any())).thenReturn(
+            ExportApkOutcome.Success(
+                outputDir = explicitOut,
+                apkFiles = listOf(File(explicitOut, "jugg_inc_app-debug.apk")),
+                incrementalItemCount = 1,
+            )
+        )
+        val runtime = createRuntime(projectDir, exporter)
+
+        val result = ExportIncrementalApkMcpToolAction().execute(
+            mapOf("projectDir" to projectDir.absolutePath, "outputDir" to explicitOut.absolutePath),
+            runtime,
+        )
+
+        verify(exporter).exportLocked(explicitOut.normalize(), "")
+        assertEquals(McpToolStatus.OK, result.status)
+        @Suppress("UNCHECKED_CAST")
+        val data = result.data as Map<String, Any?>
+        assertEquals(explicitOut.absolutePath, data["outputDir"])
+    }
+
+    @Test
     fun `execute maps exporter failure kinds to stable MCP error codes and data`() {
         val projectDir = folder.newFolder("proj_errors")
         val uncompiled = File(projectDir, "app/src/main/java/Main.kt")
