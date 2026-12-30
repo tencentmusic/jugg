@@ -20,7 +20,7 @@ Jugg saves the current logs, logcat for each device, and existing APKs and incre
 
 After collection, select `Copy prompt` and paste it into an Agent that can access the current Android project. The prompt directs the Agent to read the Jugg knowledge base and source code and report root-cause evidence, recommendations, and the next step if the problem persists. When an Issue is recommended, it provides a draft. The prompt explicitly permits cloning Jugg into a separate investigation directory and fetching when necessary; the investigation reads existing evidence only.
 
-Evidence is saved in a separate local directory, survives later builds and Clear Jugg build, and is retained for 30 days by default. Collect it after the Jugg task finishes. Local deployment records and artifacts alone do not prove that the device loaded the same content.
+Evidence is saved in a separate local directory, survives later builds and Clear Jugg build, and is retained for 7 days by default. Collect it after the Jugg task finishes. Local deployment records and artifacts alone do not prove that the device loaded the same content.
 
 The prompt uses Markdown. It is generated in Chinese when the system language is Chinese, and in English otherwise. The Agent uses the same language for its analysis and Issue content. User descriptions and original logs retain their original text; dialog instructions always use English.
 

@@ -19,7 +19,7 @@ Jugg saves the logs, project context, and existing compilation and deployment ar
 
 You can also click `Ask AI` in the `Jugg plugin` group of `Jugg Running Panel`, choose `Compilation failed`, describe the problem, and select `Save evidence and generate prompt`. This entry saves the current evidence at collection time.
 
-Evidence is saved in a separate local directory and retained for 30 days by default. Environment information and collection failure reasons are saved in the evidence manifest, which the Agent reads using the path in the prompt. The prompt explicitly permits the Agent to clone Jugg into a separate investigation directory and fetch when necessary; the investigation reads existing evidence only.
+Evidence is saved in a separate local directory and retained for 7 days by default. Environment information and collection failure reasons are saved in the evidence manifest, which the Agent reads using the path in the prompt. The prompt explicitly permits the Agent to clone Jugg into a separate investigation directory and fetch when necessary; the investigation reads existing evidence only.
 
 The prompt uses Markdown. It is generated in Chinese when the system language is Chinese, and in English otherwise. The Agent uses the same language for its analysis and Issue content. User descriptions and original logs retain their original text; dialog instructions always use English.
 

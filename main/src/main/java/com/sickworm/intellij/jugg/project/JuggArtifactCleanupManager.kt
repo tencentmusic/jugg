@@ -24,7 +24,7 @@ class JuggArtifactCleanupManager(
         ExpiredArtifactCleaner.cleanupExpiredFiles(
             pathManager.investigationDir,
             logger,
-            retentionDays = 30,
+            retentionDays = 7,
         )
         ExpiredArtifactCleaner.cleanupExpiredFiles(
             JuggGlobalPathManager.resourceFile("deploy"),
