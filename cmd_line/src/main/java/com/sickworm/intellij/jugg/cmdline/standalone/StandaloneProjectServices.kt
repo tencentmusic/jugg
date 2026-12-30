@@ -30,6 +30,7 @@ import com.sickworm.intellij.jugg.ide.bean.JuggGradleCompileOptions
 import com.sickworm.intellij.jugg.project.runtime.JuggSettingsProjectEffects
 import com.sickworm.intellij.jugg.ide.bean.JuggSettings
 import com.sickworm.intellij.jugg.logger.JuggLogger
+import com.sickworm.intellij.jugg.project.JuggArtifactCleanupManager
 import com.sickworm.intellij.jugg.project.change.FileChangeManager
 import com.sickworm.intellij.jugg.project.change.FileChangeSource
 import com.sickworm.intellij.jugg.project.change.FileChangesHandler
@@ -257,6 +258,9 @@ internal class StandaloneProjectServices(
             }
         } finally {
             activity.endProjectWrite()
+        }
+        taskRunnerManager.runBackgroundSafe("Cleanup Jugg artifacts", delayMs = 120_000) {
+            JuggArtifactCleanupManager(pathManager, JuggLogger.getInstance(logKey, "JuggArtifactCleaner")).cleanup()
         }
     }
 

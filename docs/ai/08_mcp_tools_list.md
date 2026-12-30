@@ -67,7 +67,7 @@ Unregistered classes (`layout-verify`, `figma-layout-verify`, `screenshot`, `rec
 | `FEATURE_NOT_SUPPORTED` | Host capability and project/runtime prerequisites. |
 | `INTERNAL_ERROR` | Preserve `structuredContent` + `compile_latest.log`/plugin log; separate socket vs compile failure. |
 
-Artifacts live under `build/jugg/mcp_fetch/<toolName>/` (IDEA purges after 30 days).
+Artifacts live under `build/jugg/mcp_fetch/<toolName>/` (IDEA/standalone purges after 30 days).
 
 ## 5. Related Documents
 
