@@ -3,6 +3,7 @@ package com.sickworm.intellij.jugg.ai.mcp
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.IIncrementalCompileFallbackChecker
+import com.sickworm.intellij.jugg.compiler.IncrementalApkExporter
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
@@ -36,6 +37,12 @@ interface IMcpRuntime {
     /** Project-scoped compilation cache manager for copy, save, restore, list, and drop operations. */
     val cacheManager: ICompileCacheManager? get() = null
 
+    /** Project-scoped exporter shared by IDEA UI and MCP/CLI for exporting compiled incremental APKs. */
+    val apkExporter: IncrementalApkExporter? get() = null
+
+    /** Returns the active run configuration's custom APK signing script when enabled, or empty otherwise. */
+    fun resolveCustomApkSignScript(): String = ""
+
     /** Ensures the target project run configuration is initialized before a cross-worktree cache copy. */
     fun ensureProjectInitializedForCacheCopy(): CacheCopyInitResult = CacheCopyInitResult()
 
@@ -46,6 +53,9 @@ interface IMcpRuntime {
 
     /** Serializes status refresh and snapshot reads with project write transactions. */
     fun <T> withProjectStateLocked(action: () -> T): T
+
+    /** Serializes a named project write transaction with runtime-owner recovery. */
+    fun <T> withProjectStateLocked(command: String, action: () -> T): T = withProjectStateLocked(action)
 
     /** Reads project state under the project lock only when the lock is immediately available. */
     fun <T : Any> tryWithProjectStateLocked(action: () -> T): T?

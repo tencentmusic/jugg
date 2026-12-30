@@ -40,12 +40,14 @@ Compilation tools may return `isFinal=false` and a `jobId`. In that case, contin
 
 ## Public tools
 
-Both Android Studio and Standalone support all 22 public tools in this table, including `instrument`, `run-config`, and `remote-command` (only Debug attach requires Android Studio). Use `tools/list` to check the tools available in the runtime you are connected to.
+Both Android Studio and Standalone support all 24 public tools in this table, including `cache`, `export-apk`, `instrument`, `run-config`, and `remote-command` (only Debug attach requires Android Studio). Use `tools/list` to check the tools available in the runtime you are connected to.
 
 | Tool | Main parameters | Purpose |
 |---|---|---|
 | `settings` | `action`, `key?`, text `value?`, boolean `confirm?` | Global typed settings; guarded edits require explicit confirmation. |
 | `run-config` | `projectDir`, `action`, `target?`, `name?`, `from?`, `select?`, `config?`, `unset?`, `resetRemote?`, `fromDefaultRemote?`, `saveAsDefault?` | Lists, inspects, selects, creates, updates, or deletes project-level run configurations (including remote compile) with redacted credentials. |
+| `cache` | `projectDir`, `action`, `sourceProjectDir?`, `name?`, `id?`, `all?` | Copies compilation cache from another local checkout, or saves, restores, lists, and drops bounded cache snapshots. |
+| `export-apk` | `projectDir`, `outputDir?` | Writes compiled incremental outputs into baseline APK(s) and re-signs them into `outputDir` (defaults to `<projectDir>/build/jugg/export_apk`). |
 | `version` | None | Returns the Jugg plugin version. |
 | `list-projects` | None | Lists projects initialized in the current IDE. |
 | `restart` | `projectDir`, `waitAppReadyAfterSuccess` | Restarts the target app; when no launch or HOME Activity exists it only runs `am force-stop`. |

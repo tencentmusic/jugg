@@ -5,13 +5,13 @@
 
 ## 1. Discovery and Common Contract
 
-`McpToolActionRegistry.defaultActions()` registers 23 public actions; IDEA and Standalone currently expose all 23. **The connected Runtime's `tools/list` is authoritative** for availability and exact `inputSchema` (source definitions live in `McpToolSchemas.kt` and `*McpToolAction.kt`). Never infer availability from a class, `ToolNames` constant, or CLI command.
+`McpToolActionRegistry.defaultActions()` registers 24 public actions; IDEA and Standalone currently expose all 24. **The connected Runtime's `tools/list` is authoritative** for availability and exact `inputSchema` (source definitions live in `McpToolSchemas.kt` and `*McpToolAction.kt`). Never infer availability from a class, `ToolNames` constant, or CLI command.
 
 - `[Wire & globals]` POST JSON-RPC 2.0 to `/jugg-mcp` (`12320..12329`; `MCP-Protocol-Version` `2025-06-18`|`2025-11-25`). Global tools (`version`, `list-projects`, `settings`) omit `projectDir`; project tools require normalized absolute `projectDir`. Read `structuredContent.status`, not just `isError` (`08_mcp_design.md` §4).
 - `[serial]` Targets one exact online device with no fallback to IDEA selection or `ANDROID_SERIAL` (`report-prepare` ignores it). Omitting `serial` uses multi-target policy for compile/deploy/restart and `MULTIPLE_DEVICE` for single-device UI/log tools; missing explicit serial on `devices` returns `NO_DEVICE`.
 - `[data.targetDevices]` The 13 device-targeting tools (`deploy`, `clean-reinstall`, `gradle-build`, `instrument`, `get-compile-status`, `restart`, `status`, `layout-dump`, `view-locate`, `view-inspect`, `tap`, `activity-stack`, `wait-logs`) return `[{serial, name, api}]` (`status` returns `[]` offline; `compile`, running jobs, and compile-before-deploy failures omit it; `devices` keeps `data.devices`).
 
-## 2. Registered Actions (23 Public Tools)
+## 2. Registered Actions (24 Public Tools)
 
 In `McpToolActionRegistry.defaultActions()` order; query `tools/list` for full schemas.
 
@@ -38,6 +38,7 @@ In `McpToolActionRegistry.defaultActions()` order; query `tools/list` for full s
 | `settings` | Both | Global (`list/get/set/reset`); guarded edits return `CONFIRMATION_REQUIRED` (`requiredArgument: {confirm: true}`); secrets redacted. |
 | `run-config` | Both | Shared IDEA/Standalone CRUD; credentials redacted; mutations rejected while compiling. |
 | `cache` | Both | Cross-worktree `copy` + bounded snapshots (`save/restore/list/drop`); exclusive args, project lock, quotas, redaction. |
+| `export-apk` | Both | Shared `IncrementalApkExporter` (IDEA UI + MCP); writes deployed+staged outputs to re-signed `jugg_inc_*.apk`; optional `outputDir` (defaults `build/jugg/export_apk`); rejects compiling/no-baseline (`NO_DEPLOY_BASELINE`)/uncompiled files; honors `customApkSignScript`. |
 | `version` | Both | Global; `pluginVersion` (max across projects; `projects` map only on mismatch), `runtimeType`, `runtimeVersion`, capabilities. |
 | `wait-logs` | Both | Java-regex `marker`, exact `tags`, `timeoutMs` `1000..300000` (default `30000`); deploy/restart baseline; ≤ 100 lines + `allLogsPath`. |
 

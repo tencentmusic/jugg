@@ -233,6 +233,32 @@ class IncrementalDeployHelperTest {
             assertTrue(result.apkFiles.isEmpty())
             assertTrue(result.failedReason.orEmpty().contains("apksigner failed"))
             assertFalse(File(outputDir, "jugg_inc_app-debug.apk").exists())
+            assertFalse(File(outputDir, ".tmp_jugg_inc_app-debug.apk").exists())
+        }
+    }
+
+    @Test
+    fun `exportIncrementalApk forwards customApkSignScript without requiring default keystore`() {
+        val baseApk = createMinimalApk("app-debug.apk")
+        val outputDir = folder.newFolder("export_custom_sign")
+        val apkInfo = ApkInfo(baseApk, "com.example.app")
+        val context = createContext(listOf(apkInfo), signingConfig = null)
+        var signRunnerPresent = false
+
+        mockConstruction(ApkFileModifier::class.java) { modifier, mockContext ->
+            signRunnerPresent = mockContext.arguments()[5] != null
+            whenever(modifier.insertAndResign(false)).thenAnswer { Unit }
+        }.use {
+            val result = IncrementalDeployHelper(context, logger).exportIncrementalApk(
+                outputDir = outputDir,
+                deployItems = emptyList(),
+                customApkSignScript = "./scripts/sign.sh",
+            )
+
+            assertTrue(result.isSuccess, "Expected export success, got: ${result.failedReason}")
+            assertTrue(signRunnerPresent, "Expected CustomApkSignScriptRunner to be passed to ApkFileModifier")
+            assertEquals(listOf(File(outputDir, "jugg_inc_app-debug.apk")), result.apkFiles)
+            assertTrue(File(outputDir, "jugg_inc_app-debug.apk").isFile)
         }
     }
 

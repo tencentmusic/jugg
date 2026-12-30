@@ -53,7 +53,7 @@ HTTP POST /jugg-mcp (first free port in 12320..12329)
 
 ## 5. Host Capabilities and Project State
 
-Both IDEA and Standalone expose all 23 registered public actions (`08_mcp_tools_list.md`; only Debug attach requires IDEA). Still check live `tools/list` or `version`.
+Both IDEA and Standalone expose all 24 registered public actions (`08_mcp_tools_list.md`; only Debug attach requires IDEA). Still check live `tools/list` or `version`.
 
 - `[IMcpRuntime]` Supplies nonempty `projectDir`, `compileLatestLogPath` (preserving IDEA vs Standalone log directories), device/compile/deploy services, and project-state locks. Shared actions must never recover an IDE `Project.basePath`.
 - `[DeviceSelectionResolver]` Explicit `serial` targets one exact online device with no silent fallback. Missing `serial` uses multi-target policy for compile/deploy/restart and `MULTIPLE_DEVICE` for single-device UI/log tools. Project `IDeployTargetManager` creates its ADB adapter in the same domain. `report-prepare` ignores `serial`.

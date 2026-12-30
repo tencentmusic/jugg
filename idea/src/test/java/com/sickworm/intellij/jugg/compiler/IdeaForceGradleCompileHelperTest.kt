@@ -5,6 +5,7 @@ import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.compiler.ui.RunResult
 import com.sickworm.intellij.jugg.compiler.ui.TargetDeviceInfo
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
+import com.sickworm.intellij.jugg.deploy.run.ExportIncrementalApkHelper
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.ide.logic.JuggRunInvocationResult
 import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
@@ -81,6 +82,7 @@ class IdeaForceGradleCompileHelperTest {
             taskRunnerManager = mock<TaskRunnerManager>(),
             compileContextManager = mock<CompileContextManager>(),
             logger = mock<Logger>(),
+            exportIncrementalApkHelper = mock<ExportIncrementalApkHelper>(),
         )
     }
 }

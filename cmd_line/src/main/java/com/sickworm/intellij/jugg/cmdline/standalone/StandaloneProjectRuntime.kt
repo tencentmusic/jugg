@@ -9,6 +9,7 @@ import com.sickworm.intellij.jugg.ai.mcp.McpToolInvoker
 import com.sickworm.intellij.jugg.ai.mcp.McpToolRegistry
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.IIncrementalCompileFallbackChecker
+import com.sickworm.intellij.jugg.compiler.IncrementalApkExporter
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
@@ -51,6 +52,15 @@ class StandaloneProjectRuntime internal constructor(
     override val incrementalCompileFallbackChecker: IIncrementalCompileFallbackChecker = services.compilerHelper
     override val runConfigManager: IRunConfigManager = StandaloneRunConfigManager(services) { configurationRunner.isCompiling }
     override val cacheManager: ICompileCacheManager = services.cacheSnapshotStore
+    override val apkExporter: IncrementalApkExporter = IncrementalApkExporter(
+        pathManager = services.pathManager,
+        deployFileManager = services.deployFileManager,
+        deployHistoryManager = services.deployHistoryManager,
+        compileContextManager = services.compileContextManager,
+        juggConfigurationRunner = configurationRunner,
+        fileChangeManager = services.fileChangeManager,
+        logger = services.logger,
+    )
     val ownerChange: RuntimeOwnerChangeEvent? = services.ownerChange
 
     override fun ensureProjectInitializedForCacheCopy(): CacheCopyInitResult {
@@ -83,8 +93,17 @@ class StandaloneProjectRuntime internal constructor(
 
     override fun refreshChangedFilesForStatus() = services.refreshChangedFiles()
 
+    override fun resolveCustomApkSignScript(): String {
+        val current = services.configurationStore.loadCurrent() ?: return ""
+        return current.customApkSignScript.takeIf { current.enableCustomApkSignScript }.orEmpty()
+    }
+
     override fun <T> withProjectStateLocked(action: () -> T): T {
-        return services.runProjectWriteLocked("Read Jugg status", action)
+        return withProjectStateLocked("Read Jugg status", action)
+    }
+
+    override fun <T> withProjectStateLocked(command: String, action: () -> T): T {
+        return services.runProjectWriteLocked(command, action)
     }
 
     override fun <T : Any> tryWithProjectStateLocked(action: () -> T): T? {

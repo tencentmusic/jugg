@@ -202,9 +202,25 @@ class JuggManager @TestOnly constructor(
         deployHistoryManager, juggRunningTaskStatusManager,
         JuggRunningTaskCreator(), gitFileChangesDetector,
         logger, controlPanelController, askAiInvestigation)
+    private val apkExporter = IncrementalApkExporter(
+        pathManager = pathManager,
+        deployFileManager = deployFileManager,
+        deployHistoryManager = deployHistoryManager,
+        compileContextManager = compileContextManager,
+        juggConfigurationRunner = juggConfigurationRunner,
+        fileChangeManager = fileChangeManager,
+        logger = logger.getInstance("IncrementalApkExporter"),
+    )
+    private val exportIncrementalApkHelper = ExportIncrementalApkHelper(
+        project = project,
+        taskRunnerManager = taskRunnerManager,
+        apkExporter = apkExporter,
+        recoverAfterRuntimeOwnerChange = ::recoverAfterRuntimeOwnerChange,
+        logger = logger.getInstance("ExportIncrementalApkHelper"),
+    )
     private val forceGradleCompileHelper: ForceGradleCompileHelper = IdeaForceGradleCompileHelper(project, juggConfigurationRunner,
         deployFileManager, taskRunnerManager,
-        compileContextManager, logger, controlPanelController, pathManager, deployHistoryManager)
+        compileContextManager, logger, controlPanelController, pathManager, deployHistoryManager, exportIncrementalApkHelper)
     private val cliRunConfigurationStore = CliRunConfigurationStore(pathManager)
     private val ideaCliRunConfigurationManager = IdeaCliRunConfigurationManager(
         runManager,
@@ -272,7 +288,7 @@ class JuggManager @TestOnly constructor(
         juggCompilerHelper.cacheSnapshotStore = store
     }
     private val mcpInvoker: McpToolInvoker = McpToolInvoker(pathManager.projectDir.absolutePath,
-        IdeaMcpRuntime(logger.getInstance("McpRuntime"), pathManager.projectDir.absolutePath, deployTargetManager, deployStateManager, forceGradleCompileHelper, juggConfigurationRunner, deployFileManager, juggCompilerHelper, gitFileChangesDetector, taskRunnerManager, ::recoverAfterRuntimeOwnerChange, ideaRunConfigManager, cacheSnapshotStore),
+        IdeaMcpRuntime(logger.getInstance("McpRuntime"), pathManager.projectDir.absolutePath, deployTargetManager, deployStateManager, forceGradleCompileHelper, juggConfigurationRunner, deployFileManager, juggCompilerHelper, gitFileChangesDetector, taskRunnerManager, ::recoverAfterRuntimeOwnerChange, ideaRunConfigManager, cacheSnapshotStore, apkExporter, runManager),
         eventModel = controlPanelController.model,
     )
     private val copyGeneratedSourceHelper = CopyGeneratedSourceHelper(taskRunnerManager, logger)

@@ -28,6 +28,15 @@ class FileChangeManager(
         gitFileChangesDetector.init(projectRootDir, modules)
     }
 
+    /** Flushes monitor events, awaits pending file processing, and reconciles Git-tracked changes. */
+    fun refreshChangedFiles() {
+        monitor?.flushPendingChanges()
+        if (deployStateManager.hasPendingFileProcessing()) {
+            deployStateManager.waitForPendingFileProcessing()
+        }
+        gitFileChangesDetector.updateChangedFiles()
+    }
+
     fun start(monitor: IFileChangeMonitor, onProcessed: (FileChangeResult) -> Unit) {
         this.monitor = monitor
         var monitorFailed = false

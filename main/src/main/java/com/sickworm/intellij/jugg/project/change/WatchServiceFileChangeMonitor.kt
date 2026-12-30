@@ -292,7 +292,7 @@ class WatchServiceFileChangeMonitor(
     }
 
     /** Flushes any debounced events immediately so callers observe already-delivered changes without waiting. */
-    fun flushPendingChanges() {
+    override fun flushPendingChanges() {
         if (closed.get() || !started.get()) return
         flushChanges(cancelScheduled = true)
     }

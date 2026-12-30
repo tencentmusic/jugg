@@ -21,6 +21,7 @@ compile/deploy failed after source fixes and 3 retries, or status/policy require
 
 - `compile`: default for source edits without device-side verification.
 - `deploy`: compile + device deploy/start when runtime state matters.
+- `export-apk`: export already-compiled incremental results into installable re-signed APK(s) (`jugg compile` first if uncompiled files exist).
 - `gradle-build`: full Gradle build fallback followed by installation/startup in both IDEA and standalone.
 
 Standalone build commands create the current build profile on demand before compiling; no separate initialization command is required.

@@ -164,6 +164,23 @@ COMMAND_HELP: dict[str, CommandHelp] = {
         "Clear app data and reinstall APK.",
         "jugg clean-reinstall",
     ),
+    "export-apk": CommandHelp(
+        "export-apk",
+        "Export compiled incremental results into installable re-signed APK file(s).",
+        "jugg export-apk [--output-dir <path>]",
+        (
+            OptionHelp(
+                ("--output-dir", "--outputDir"),
+                "Output directory for exported APK(s). Defaults to <projectDir>/build/jugg/export_apk.",
+                "<path>",
+                "outputDir",
+            ),
+        ),
+        (
+            "jugg export-apk",
+            "jugg export-apk --output-dir ./exported_apks",
+        ),
+    ),
     "restart": CommandHelp(
         "restart",
         "Restart the app.",

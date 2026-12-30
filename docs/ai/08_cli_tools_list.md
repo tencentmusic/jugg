@@ -11,7 +11,7 @@
 
 - `[Owners]` `docs/skills/jugg-android-dev-loop/scripts/{jugg.py,py/help_registry.py,py/jugglib.py,py/jugg_paths.py,py/cmd/cmd_*.py}`; `docs/skills/hooks/{hook_common,edit,command,stop}.py`; `JuggCliAutoUpdater.kt` + `SKILL.md`.
 
-## 2. Public Command Index (22 Commands)
+## 2. Public Command Index (23 Commands)
 
 Run `jugg --help` / `jugg <cmd> --help` (`help_registry.py`, offline) for flags. Kebab-case accepts camelCase where defined; omitted flags are omitted from MCP payloads. MCP semantics live in `08_mcp_tools_list.md`.
 
@@ -20,6 +20,7 @@ Run `jugg --help` / `jugg <cmd> --help` (`help_registry.py`, offline) for flags.
 | `settings` | Global MCP | Empty = `list`; camelCase keys; `--confirm true\|false`; rejects `--serial`/`--if-compiling`. |
 | `run-config` | MCP | Empty = `list`; rejects `--serial`, `--if-compiling`, plaintext `remoteSshPassword` (use key/env/stdin/prompt/file/unset). |
 | `cache` | MCP | `copy --from`, `save [--name]`, `restore [--name \| --id]`, `list [--all]`, `drop <id>`; resolves `--from` vs CWD -> absolute `sourceProjectDir`; rejects `--serial`/`--if-compiling`. |
+| `export-apk` | MCP | `[--output-dir <path>]`; resolves `--output-dir` vs CWD -> absolute `outputDir` (omits when unspecified, MCP defaults `build/jugg/export_apk`); 300s timeout; rejects `--serial`/`--if-compiling`. |
 | `version` | Global MCP | No `projectDir`; JSON wraps `{cliVersion, plugin: structuredContent}`. |
 | `install-skills` | Local launcher | `JuggSkillsSetupService` without daemon; `--serial`/`--if-compiling`/`--runtime idea` fail; `agents` (alias `.agents`) targets `~/.agents/skills/` (skills only, skipped in `auto` when dedicated clients exist unless already installed). |
 | `stop` | Local launcher | Stops **all** standalone daemons under active Jugg root (keeps history/logs); `--project-dir` ignored; `--runtime idea` fails. |

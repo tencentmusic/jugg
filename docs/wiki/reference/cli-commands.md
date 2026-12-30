@@ -39,6 +39,7 @@ Camel-case global options such as `--projectDir` and `--ifCompiling` are normali
 | `settings` | Lists, reads, sets, or resets global settings. |
 | `run-config` | Lists, inspects, selects, creates, updates, or deletes project run configurations (including remote compile). |
 | `cache` | Copies a compilation baseline from another local checkout, or saves, restores, lists, and drops bounded cache snapshots. |
+| `export-apk` | Writes compiled incremental outputs into baseline APK(s) and re-signs them into an output directory. |
 | `version` | Displays the CLI version and plugin version. |
 | `compile` | Runs Jugg compilation without deployment. |
 | `deploy` | Compiles and deploys. |
@@ -127,6 +128,7 @@ jugg compile
 jugg deploy --always-restart-app false
 jugg gradle-build
 jugg clean-reinstall
+jugg export-apk [--output-dir <path>]
 jugg restart
 ```
 
@@ -136,6 +138,7 @@ jugg restart
 | `deploy` | `--always-restart-app <true|false>` | `false` allows HOT RELOAD when the requirements are met. |
 | `gradle-build` | None | Forces a Gradle build and outputs a log summary if it fails. |
 | `clean-reinstall` | None | Recovers from inconsistencies between local history and the installed state on the device. |
+| `export-apk` | `--output-dir <path>` | Exports compiled incremental results into re-signed `jugg_inc_*.apk` file(s) (defaults to `<projectDir>/build/jugg/export_apk`); rejects `--serial` and `--if-compiling`. |
 | `restart` | None | Restarts the app on all target devices when no serial is specified. |
 
 > [!IMPORTANT]

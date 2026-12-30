@@ -136,6 +136,19 @@ jugg cache drop <snapshot-id>
 
 When you switch back to a branch with a saved snapshot and run `jugg compile` or `jugg deploy`, Jugg automatically tries once to restore the matching snapshot before falling back to Gradle. Snapshots saved in a linked Git worktree share the main checkout's snapshot pool, named slots (`--name`), and `maxCacheSnapshotsPerProject` limit, remaining visible in `jugg cache list` and restorable even after a temporary worktree is removed (`jugg cache list --all` still shows the originating worktree path and marks `[missing]` if removed). All saved snapshots follow uniform LRU eviction when quotas are exceeded; adjust quotas with `jugg settings set maxCacheSnapshotsPerProject <N>` and `jugg settings set maxCacheSnapshotSizeGiB <GiB>`. For the Android Studio switch-backup prompts, Control Panel snapshot manager, and worktree setup flow, see [Branch and worktree cache snapshots](./cache-snapshots.md). See also [Compilation cache reuse and snapshots](../reference/cli-commands.md#compilation-cache-reuse-and-snapshots).
 
+### Recipe G: Export an installable incremental APK (`jugg export-apk`)
+
+```bash
+# Compile pending changes first, then export to the default directory (build/jugg/export_apk)
+jugg compile
+jugg export-apk
+
+# Or export to a specific directory
+jugg export-apk --output-dir ./exported_apks
+```
+
+No connected device or open IDE is required. See [Export an incremental APK](./export-incremental-apk.md) for prerequisites and limitations.
+
 ## 4. Multi-project and cross-directory calls (--project-dir)
 
 When run from the project root or any subfolder, the CLI automatically matches the active project in Android Studio, or initializes the standalone runtime for that project when Android Studio is not open.

@@ -164,7 +164,7 @@ class StandaloneRuntimeTest {
         assertEquals("standalone", version.data()["runtimeType"])
         assertEquals("4.0", version.data()["runtimeVersion"])
         val expectedCapabilities = listOf(
-            "version", "settings", "run-config", "cache", "list-projects", "compile", "deploy", "instrument", "gradle-build",
+            "version", "settings", "run-config", "cache", "export-apk", "list-projects", "compile", "deploy", "instrument", "gradle-build",
             "get-compile-status", "remote-command", "status",
             "restart", "report-prepare", "report-upload", "devices", "tap", "layout-dump", "view-locate",
             "view-inspect", "activity-stack", "wait-logs", "clean-reinstall",
@@ -184,6 +184,12 @@ class StandaloneRuntimeTest {
         val status = call("status", mapOf("projectDir" to projectDir.absolutePath)).data()
         assertTrue(status["hasDevice"] is Boolean)
         assertEquals(false, status["isCompiling"])
+
+        val exportBeforeBaseline = call("export-apk", mapOf("projectDir" to projectDir.absolutePath))
+        assertEquals(false, exportBeforeBaseline.isError)
+        assertEquals("ERROR", exportBeforeBaseline.structuredContent["status"])
+        assertEquals("NO_DEPLOY_BASELINE", exportBeforeBaseline.structuredContent["errorCode"])
+        assertEquals("noBaseline", exportBeforeBaseline.data()["reason"])
     }
 
     @Test

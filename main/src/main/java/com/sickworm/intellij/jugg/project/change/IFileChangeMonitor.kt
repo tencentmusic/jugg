@@ -9,6 +9,9 @@ interface IFileChangeMonitor : AutoCloseable {
     /** Ensures asynchronous host writes for [changedFiles] are visible on disk before inspection. */
     fun flushPendingWrites(changedFiles: List<File>) = Unit
 
+    /** Flushes any debounced monitor events immediately so callers observe recent changes. */
+    fun flushPendingChanges() = Unit
+
     override fun close() = Unit
 }
 

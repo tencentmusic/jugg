@@ -52,6 +52,17 @@ jugg cache drop <id>
 - **Quotas & settings**: Controlled via global `jugg settings` keys `maxCacheSnapshotsPerProject` (default `5`, positive integer) and `maxCacheSnapshotSizeGiB` (default `10`, positive integer). Lowering quotas does not delete existing snapshots until the next `save` evaluates eviction.
 - **`--serial` and `--if-compiling` are rejected** by `jugg cache`. On transport timeout during `copy`/`save`/`restore`, inspect `jugg status` or `jugg cache list` before retrying.
 
+### Export incremental APK (`jugg export-apk`)
+
+```bash
+jugg export-apk [--output-dir <path>]
+```
+
+- Writes all compiled incremental outputs (deployed + staged) into the baseline APK(s), re-signs and verifies them, and publishes `jugg_inc_<name>.apk` atomically. Works on both IDEA and standalone runtimes without requiring a connected device.
+- `--output-dir` / `--outputDir` is optional and defaults to `<projectDir>/build/jugg/export_apk`. Relative paths and `~` are resolved against the caller's current working directory; missing directories are created automatically.
+- Requires an existing full-build baseline (`NO_DEPLOY_BASELINE` if missing) and zero uncompiled files (`uncompiledFiles` error; run `jugg compile` first). Honors `customApkSignScript` when `enableCustomApkSignScript=true` in the active run configuration.
+- **`--serial` and `--if-compiling` are rejected** by `jugg export-apk`. Returns `outputDir`, `apkFiles`, `exportedCount`, and `incrementalItemCount`.
+
 ### Global settings
 
 ```bash
@@ -174,7 +185,7 @@ Invoke the CLI entry with the command above. Global `--if-compiling wait|interru
 - **Terminal result checks**: Inspect both `isCompileSuccess` and `isDeploySuccess` (and terminal `data.status`). A top-level MCP `status=OK` alone does not override a failed/canceled/unknown job, and a 0-compiled-files message means only that no source was compiled — it does not prove no APK or deployment action ran.
 - **Version-code downgrade**: When default APK installation fails because the device has a higher `versionCode`, CLI/MCP automatically authorizes uninstall and reinstall, which **clears app data** (there is no CLI flag for `adb install -d`). Manual IDE Run/Debug offers a separate **Allow downgrade** option.
 
-In standalone mode, `gradle-build` performs the full compile, refreshes the incremental baseline, and then installs or deploys to the target device (if no online device is connected, compilation can finish while deployment fails). With a remote profile, only the Gradle full build/fallback runs remotely; project-info dry-runs, incremental compilation, and device operations stay on the standalone host. Remote authentication is non-interactive, so configure SSH credentials in the profile or authenticate the external iFT client before running the command. Standalone preserves an explicit `JAVA_HOME`. For deployment, restart, and device listing, request-level `--serial` takes priority, then standalone `ANDROID_SERIAL`; without either value, deployment and restart target all online devices while `devices` lists all online devices. Standalone supports all 23 public MCP tools and CLI commands, including `cache`, `clean-reinstall`, `instrument`, `run-config`, `remote-command`, UI inspection, touch, Activity stack, and log waiting. Only Debug attach requires IDEA. Use `jugg version` to check the connected Runtime.
+In standalone mode, `gradle-build` performs the full compile, refreshes the incremental baseline, and then installs or deploys to the target device (if no online device is connected, compilation can finish while deployment fails). With a remote profile, only the Gradle full build/fallback runs remotely; project-info dry-runs, incremental compilation, and device operations stay on the standalone host. Remote authentication is non-interactive, so configure SSH credentials in the profile or authenticate the external iFT client before running the command. Standalone preserves an explicit `JAVA_HOME`. For deployment, restart, and device listing, request-level `--serial` takes priority, then standalone `ANDROID_SERIAL`; without either value, deployment and restart target all online devices while `devices` lists all online devices. Standalone supports all 24 public MCP tools and CLI commands, including `cache`, `export-apk`, `clean-reinstall`, `instrument`, `run-config`, `remote-command`, UI inspection, touch, Activity stack, and log waiting. Only Debug attach requires IDEA. Use `jugg version` to check the connected Runtime.
 
 ### `instrument`
 

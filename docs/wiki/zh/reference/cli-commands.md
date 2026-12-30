@@ -39,6 +39,7 @@ jugg help <subcommand>
 | `settings` | 列出、读取、设置或重置全局设置。 |
 | `run-config` | 列出、查看、切换、新增、修改或删除项目级运行配置（含远程编译设置）。 |
 | `cache` | 从其他本地目录复制编译基线，或保存、恢复、查看、删除有界编译缓存快照。 |
+| `export-apk` | 将已编译的增量结果写入基线 APK 并重新签名导出到目标目录。 |
 | `version` | 显示 CLI 版本和插件版本。 |
 | `compile` | 仅执行 Jugg 编译，不部署。 |
 | `deploy` | 编译并部署。 |
@@ -127,6 +128,7 @@ jugg compile
 jugg deploy --always-restart-app false
 jugg gradle-build
 jugg clean-reinstall
+jugg export-apk [--output-dir <path>]
 jugg restart
 ```
 
@@ -136,6 +138,7 @@ jugg restart
 | `deploy` | `--always-restart-app <true|false>` | `false` 允许满足条件时走 HOT RELOAD。 |
 | `gradle-build` | 无 | 强制 Gradle 构建，失败时会输出日志摘要。 |
 | `clean-reinstall` | 无 | 用于本地历史、设备安装状态不一致时恢复。 |
+| `export-apk` | `--output-dir <path>` | 将已编译的增量结果导出并重签为 `jugg_inc_*.apk`（默认 `<projectDir>/build/jugg/export_apk`）；拒绝 `--serial` 和 `--if-compiling`。 |
 | `restart` | 无 | 重启 App；未指定 serial 时处理全部目标设备。 |
 
 > [!IMPORTANT]

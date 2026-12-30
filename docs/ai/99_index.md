@@ -35,7 +35,7 @@
 | Real-process E2E / CLI `--config` isolation / `IdeE2eServer` | `06_e2e_testing.md`, `06_testing.md` | `tools/e2e/run_e2e.py`, sharding, opt-in IDE HTTP harness |
 | App or library `androidTest` / instrumentation run & backfill | `06_android_test.md`, `06_testing.md` | `TestLauncher`, `LibraryTestApkBackfillHelper`, SM runner bridge |
 | MCP protocol / routing / validation / response shapes / change checklist | `08_mcp_design.md` | `McpLocalServer`, `McpToolRegistry`, sync rules |
-| Registered MCP actions (23 tools) / Host limits / error contracts | `08_mcp_tools_list.md` | Exact schemas come from current runtime's `tools/list` |
+| Registered MCP actions (24 tools) / Host limits / error contracts | `08_mcp_tools_list.md` | Exact schemas come from current runtime's `tools/list` |
 | `jugg` CLI subcommands / parameters / skill & hook version bump | `08_cli_tools_list.md` | `jugg.py`, `JuggCliAutoUpdater`, parent/child routing |
 | MCP UI layout verify / blind test / Figma matcher internals | `08_mcp_layout_verify_design.md`, `08_mcp_ui_verify_checklist.md`, `08_mcp_figma_layout_verify_internals.md` | Evidence chain, dp conversion, no `uiautomator` fallback, IoU matcher |
 | Plugin runtime investigation (IDE hangs / fallback / DB / Kotlin IR lowering) | `09_plugin_runtime_debug.md` | Evidence boundaries, counter-evidence gate, symptom first-hops |

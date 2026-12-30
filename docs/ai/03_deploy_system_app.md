@@ -44,7 +44,7 @@ Initial /system placement (external or project install script) -> reboot/rescan
 - **`CustomApkSignScriptRunner` / `ApkFileModifier.insertAndResign()`**:
   - Recognizes only complete literal `$1` on macOS/Linux (not `$2`/`$10`), otherwise appends aligned temp APK path; Windows always appends. Script must overwrite the temp APK in place.
   - Mandatory `apksigner verify` gates atomic replacement of the original APK. Script failure **never** falls back to local keystore; custom signing requires no valid local `SigningConfig`.
-  - Scope: Covers local incremental APK rewrites (Manifest/native updates and `EMBEDDED` APK). Does **not** sign full Gradle builds or CLI incremental APK export; multi-device runs may invoke signing repeatedly (recovery installs an already-signed APK).
+  - Scope: Covers local incremental APK rewrites (Manifest/native updates, `EMBEDDED` APK, and shared IDEA/CLI `export-apk` via `IncrementalApkExporter`). Does **not** sign full Gradle builds or IDE-free CI (`BuildIncrementalApkCommand`); multi-device runs may invoke signing repeatedly (recovery installs an already-signed APK).
 - **UI & log hygiene**: Script bodies are redacted from safe logs; output and cancellation use the Run interaction channel. Install/sign switches retain a native `ContextHelpLabel` question-mark button even when disabled (expanding only input on enable) with default theme styling and explicit authored line breaks (no global `HelpTooltip.maxWidth` mutation).
 
 ## 4. Incremental Sandbox Access and Rootless Compat Import

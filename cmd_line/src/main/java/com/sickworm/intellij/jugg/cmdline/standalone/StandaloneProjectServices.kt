@@ -92,7 +92,7 @@ internal class StandaloneProjectServices(
     private var deviceManager: StandaloneDeviceManager? = null
     private val adbFile = compileEnvironmentSource.resolveAdb(logger)
     private val fileChangesHandler: IFileChangesHandler = FileChangesHandler(projectDir, pathManager.juggRootDir, logger)
-    private val deployHistoryManager: IDeployHistoryManager = DeployHistoryManager(pathManager, fileChangesHandler, logger)
+    internal val deployHistoryManager: IDeployHistoryManager = DeployHistoryManager(pathManager, fileChangesHandler, logger)
     private val deployTargetManagerInside = StandaloneDeployTargetManager(::getDeviceManager, ::deployEnvironment, logger)
     private val juggServer = JuggServer(projectDir.name, pathManager, scope, runtimeInfo, logger)
     private val deployStateManagerInside = DeployStateManager(
@@ -112,7 +112,7 @@ internal class StandaloneProjectServices(
         juggServer,
         logger,
     ).also { manager -> resources.register(manager::close) }
-    private val compileContextManager = CompileContextManager(
+    internal val compileContextManager = CompileContextManager(
         pathManager, GradleProjectModelSource(pathManager, logger), deployFileManager, deployHistoryManager,
         customCompilerManager, compileEnvironmentSource, ICompileContext.Scene.IDE, logger,
     )
@@ -125,7 +125,7 @@ internal class StandaloneProjectServices(
     private val gitFileChangesDetector = GitFileChangesDetector(
         deployHistoryManager, deployFileManager, taskRunnerManager, logger,
     )
-    private val fileChangeManager = FileChangeManager(
+    internal val fileChangeManager = FileChangeManager(
         fileChangesHandler, deployFileManager, dependencyChangeManager, gitFileChangesDetector,
         deployStateManager, taskRunnerManager, logger,
     )
@@ -328,11 +328,7 @@ internal class StandaloneProjectServices(
 
     fun refreshChangedFiles() {
         if (deployHistoryManager.hasBeenFullCompiled) {
-            fileMonitor.flushPendingChanges()
-            if (deployStateManager.hasPendingFileProcessing()) {
-                deployStateManager.waitForPendingFileProcessing()
-            }
-            gitFileChangesDetector.updateChangedFiles()
+            fileChangeManager.refreshChangedFiles()
         }
     }
 

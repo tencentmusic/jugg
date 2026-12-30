@@ -1,11 +1,14 @@
 package com.sickworm.intellij.jugg.ai.mcp
 
+import com.intellij.execution.RunManager
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.ForceGradleCompileHelper
 import com.sickworm.intellij.jugg.compiler.IIncrementalCompileFallbackChecker
+import com.sickworm.intellij.jugg.compiler.IncrementalApkExporter
 import com.sickworm.intellij.jugg.deploy.DeployFileManager
 import com.sickworm.intellij.jugg.deploy.IDeployStateManager
 import com.sickworm.intellij.jugg.deploy.IDeployTargetManager
+import com.sickworm.intellij.jugg.ide.JuggRunConfiguration
 import com.sickworm.intellij.jugg.ide.logic.IJuggConfigurationRunner
 import com.sickworm.intellij.jugg.loader.JuggInitializer
 import com.sickworm.intellij.jugg.ai.mcp.actions.ListProjectsMcpToolAction
@@ -32,6 +35,8 @@ class IdeaMcpRuntime(
     private val recoverAfterRuntimeOwnerChange: () -> Boolean,
     override val runConfigManager: IRunConfigManager? = null,
     override val cacheManager: ICompileCacheManager? = null,
+    override val apkExporter: IncrementalApkExporter? = null,
+    private val runManager: RunManager? = null,
 ) : IMcpRuntime {
 
     override val compileLatestLogPath: String = File(JuggPathManager(File(projectDir)).logDir, "compile_latest.log").absolutePath
@@ -40,8 +45,18 @@ class IdeaMcpRuntime(
         gitFileChangesDetector.updateChangedFiles()
     }
 
+    override fun resolveCustomApkSignScript(): String {
+        val config = runManager?.selectedConfiguration?.configuration as? JuggRunConfiguration ?: return ""
+        val options = config.state ?: return ""
+        return options.customApkSignScript?.takeIf { options.enableCustomApkSignScript }.orEmpty()
+    }
+
     override fun <T> withProjectStateLocked(action: () -> T): T {
-        return taskRunnerManager.runProjectWriteLocked("Read Jugg status") {
+        return withProjectStateLocked("Read Jugg status", action)
+    }
+
+    override fun <T> withProjectStateLocked(command: String, action: () -> T): T {
+        return taskRunnerManager.runProjectWriteLocked(command) {
             recoverAfterRuntimeOwnerChange()
             action()
         }

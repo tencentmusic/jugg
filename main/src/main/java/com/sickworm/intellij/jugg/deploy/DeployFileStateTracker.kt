@@ -214,6 +214,28 @@ class DeployFileStateTracker(
         return deployedFiles.values.toList()
     }
 
+    /**
+     * Returns all compiled outputs that should be written into an exported incremental APK,
+     * excluding deployed entries shadowed by newer staging outputs while retaining historical
+     * deployed dex files even after a dex-merge deploy.
+     */
+    @Synchronized
+    fun getExportableOutputs(): List<CompileOutput> {
+        val staging = getStagingFiles()
+        if (staging.isEmpty()) {
+            return deployedFiles.values.toList()
+        }
+        val stagingDeployKeys = staging.flatMap { it.deployKeys() }.toSet()
+        val stagingDexRelativePaths = staging
+            .filter { it.type == CompileOutput.Type.Dex }
+            .map { it.relativeFile.path }
+            .toSet()
+        val activeDeployed = deployedFiles.values.filterNot {
+            it.isShadowedByStaging(stagingDeployKeys, stagingDexRelativePaths)
+        }
+        return activeDeployed + staging
+    }
+
     @Synchronized
     fun getNotStagingDeployedFiles(): List<CompileOutput> {
         val stagingDeployKeys = stagingFiles.values.flatMap { it.deployKeys() }.toSet()

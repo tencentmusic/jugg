@@ -38,6 +38,7 @@ class McpToolActionRegistry(
         const val SETTINGS = "settings"
         const val RUN_CONFIG = "run-config"
         const val CACHE = "cache"
+        const val EXPORT_APK = "export-apk"
         const val WAIT_LOGS = "wait-logs"
     }
 
@@ -92,6 +93,7 @@ class McpToolActionRegistry(
                 SettingsMcpToolAction(),
                 RunConfigMcpToolAction(),
                 CacheMcpToolAction(),
+                ExportIncrementalApkMcpToolAction(),
                 WaitLogsMcpToolAction(),
             )
         }

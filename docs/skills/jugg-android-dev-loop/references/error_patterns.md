@@ -149,9 +149,27 @@ Schema: `id, stage(compile|deploy|runtime|observe), signature{includes,regex}, d
 
 - id: NO_DEPLOY_BASELINE
   stage: observe
-  signature: {includes: ["NO_DEPLOY_BASELINE"]}
+  signature: {includes: ["NO_DEPLOY_BASELINE", "No deploy baseline found"]}
   diagnosis: wait-logs has no recorded deploy or restart timestamp baseline for this project and device
   fix_strategy: run_deploy_or_restart_then_retry_wait_logs
+  fix_scope: low
+  confidence_hint: 0.98
+  auto_apply: true
+
+- id: export_apk_no_baseline
+  stage: compile
+  signature: {includes: ["NO_DEPLOY_BASELINE"], regex: "noBaseline|baseApkMissing|completed full Gradle build baseline"}
+  diagnosis: export-apk has no completed full Gradle build baseline or baseline APK file on disk
+  fix_strategy: run_gradle_build_then_retry_export_apk
+  fix_scope: low
+  confidence_hint: 0.98
+  auto_apply: false
+
+- id: export_apk_uncompiled_files
+  stage: compile
+  signature: {includes: ["uncompiledFiles", "Not all files are compiled"]}
+  diagnosis: export-apk only writes already-compiled incremental outputs and refuses to export while uncompiled changes remain
+  fix_strategy: run_jugg_compile_first_then_retry_export_apk
   fix_scope: low
   confidence_hint: 0.98
   auto_apply: true

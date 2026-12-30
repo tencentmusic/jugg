@@ -55,7 +55,7 @@
 | `standalone_deployer` | `deploy_compat/standalone_deployer/` | Fixed Java 11 Quail 1 deployer closure; NEVER packages or loads full `sdk-tools.jar` |
 | `platform_compat` | `platform_compat/base_api/` | Minimal IDEA/log4j stubs for `main`/CLI; MUST NOT contain `com.android.*` |
 | Stub API tools | `tools/stub_api_generator/`, `deploy_compat/verify_stub_api.sh` | Generates compile-only Stubs and verifies identical bytecode opcodes (`MATCH`) |
-| `cmd_line` (Standalone & CI) | `cmd_line/src/main/.../cmdline/standalone/`, `.../cmdline/ci/`, `cmd_line/standalone_bootstrap/` | `standalone/` = multi-project MCP daemon (all 23 tools); `ci/` + `CmdLine` = IDE-free CI (separate from CLI); sample in `cmd_line/src/demo/jugg_ci/build.py` |
+| `cmd_line` (Standalone & CI) | `cmd_line/src/main/.../cmdline/standalone/`, `.../cmdline/ci/`, `cmd_line/standalone_bootstrap/` | `standalone/` = multi-project MCP daemon (all 24 tools); `ci/` + `CmdLine` = IDE-free CI (separate from CLI); sample in `cmd_line/src/demo/jugg_ci/build.py` |
 | `jvmti_agent` | `jvmti_agent/src/main/{cpp,java}/` | Native agent (`native-lib.cpp`), `NativeLibraryPathInstaller`, `DragonflyHierarchySource` (sole ViewHierarchy node source); ARM-only ABI |
 | `aapt2-inclink` | `aapt2-inclink/source/cmd/{IncLink,Link}.cpp`, `source/link/TableMerger.cpp`, `scripts/build_host.py`, `scripts/check_host_candidate.py` | Native incremental-link C++ source, Linux/Windows cross-build, and host dependency contract |
 | Release notes | `tools/generate_release_notes.rb`, `tools/test_generate_release_notes.py` | Invoked by `.github/workflows/release.yml` to aggregate bilingual YAML release notes |

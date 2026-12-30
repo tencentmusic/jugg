@@ -10,6 +10,8 @@ import com.sickworm.intellij.jugg.deploy.toDeployItem
 import com.sickworm.intellij.jugg.JuggException
 import com.sickworm.intellij.jugg.project.info.SigningConfig
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Extract from JuggDeployHelper and BuildIncrementalApkCommand.
@@ -115,20 +117,28 @@ class IncrementalDeployHelper(private val context: ICompileContext, private val 
                 "user.name: ${System.getProperty("user.name")}, user.home: ${System.getProperty("user.home")}."
     }
 
-    fun exportIncrementalApk(outputDir: File, deployItems : List<DeployItem>): ExportIncrementalApkResult {
+    fun exportIncrementalApk(
+        outputDir: File,
+        deployItems: List<DeployItem>,
+        customApkSignScript: String = "",
+    ): ExportIncrementalApkResult {
         try {
-            return doExportIncrementalApk(outputDir, deployItems)
+            return doExportIncrementalApk(outputDir, deployItems, customApkSignScript)
         } catch (e: Exception) {
             logger.warn("Export incremental apk failed", e)
             return ExportIncrementalApkResult(
                 isSuccess = false,
                 apkFiles = emptyList(),
-                failedReason = "Unexcepted error: $e",
+                failedReason = "Unexpected error: ${e.message ?: e}",
             )
         }
     }
 
-    private fun doExportIncrementalApk(outputDir: File, deployItems : List<DeployItem>): ExportIncrementalApkResult {
+    private fun doExportIncrementalApk(
+        outputDir: File,
+        deployItems: List<DeployItem>,
+        customApkSignScript: String,
+    ): ExportIncrementalApkResult {
         val tempPrefix = ".tmp_"
         fun mapToTempApkFile(apkFile: File): File {
             val apkName = tempPrefix + "jugg_inc_" + apkFile.name
@@ -142,45 +152,58 @@ class IncrementalDeployHelper(private val context: ICompileContext, private val 
             }
         }
 
-        val apkInfos = mapApkInfos(context.apkInfos) { originApkFile ->
-            val tempApkFile = mapToTempApkFile(originApkFile)
-            originApkFile.copyTo(tempApkFile, overwrite = true)
-            tempApkFile
-        }
-        val tempDeployItems = deployItems.map {
-            val tempApkPath = if (File(it.apkPath).exists()) {
-                mapToTempApkFile(File(it.apkPath)).path
-            } else {
-                it.apkPath
+        val tempApkFiles = mutableListOf<File>()
+        try {
+            val apkInfos = mapApkInfos(context.apkInfos) { originApkFile ->
+                val tempApkFile = mapToTempApkFile(originApkFile)
+                tempApkFiles.add(tempApkFile)
+                originApkFile.copyTo(tempApkFile, overwrite = true)
+                tempApkFile
             }
-            val tempTargetApkPaths = it.targetApkPaths.map { targetPath ->
-                if (File(targetPath).exists()) {
-                    mapToTempApkFile(File(targetPath)).path
+            val tempDeployItems = deployItems.map {
+                val tempApkPath = if (File(it.apkPath).exists()) {
+                    mapToTempApkFile(File(it.apkPath)).path
                 } else {
-                    targetPath
+                    it.apkPath
+                }
+                val tempTargetApkPaths = it.targetApkPaths.map { targetPath ->
+                    if (File(targetPath).exists()) {
+                        mapToTempApkFile(File(targetPath)).path
+                    } else {
+                        targetPath
+                    }
+                }
+                return@map it.copyWithApkPaths(tempApkPath, tempTargetApkPaths)
+            }
+
+            val (isSuccess, failedReason) = updateApk(
+                apkInfos = apkInfos,
+                allDeployItems = tempDeployItems,
+                customApkSignScript = customApkSignScript,
+            )
+            if (!isSuccess) {
+                return ExportIncrementalApkResult(
+                    isSuccess = false,
+                    apkFiles = emptyList(),
+                    failedReason = failedReason,
+                )
+            }
+
+            val finalApkInfos = mapApkInfos(apkInfos) { tempApkFile ->
+                val apkName = tempApkFile.name.substringAfter(tempPrefix)
+                val finalApkFile = File(outputDir, apkName)
+                Files.move(tempApkFile.toPath(), finalApkFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                finalApkFile
+            }
+            val apkFiles = finalApkInfos.flatMap { apkInfo -> apkInfo.files.map { it.apkFile } }
+            return ExportIncrementalApkResult(true, apkFiles, "")
+        } finally {
+            tempApkFiles.forEach { tempFile ->
+                if (tempFile.exists()) {
+                    tempFile.delete()
                 }
             }
-            return@map it.copyWithApkPaths(tempApkPath, tempTargetApkPaths)
         }
-
-        val (isSuccess, failedReason) = updateApk(apkInfos, tempDeployItems)
-        if (!isSuccess) {
-            return ExportIncrementalApkResult(
-                isSuccess = false,
-                apkFiles = emptyList(),
-                failedReason = failedReason,
-            )
-        }
-
-        val finalApkInfos = mapApkInfos(apkInfos) { tempApkFile ->
-            val apkName = tempApkFile.name.substringAfter(tempPrefix)
-            val finalApkFile = File(outputDir, apkName)
-            finalApkFile.delete()
-            tempApkFile.renameTo(finalApkFile)
-            finalApkFile
-        }
-        val apkFiles = finalApkInfos.flatMap { apkInfo -> apkInfo.files.map { it.apkFile } }
-        return ExportIncrementalApkResult(true, apkFiles, "")
     }
 
     companion object {

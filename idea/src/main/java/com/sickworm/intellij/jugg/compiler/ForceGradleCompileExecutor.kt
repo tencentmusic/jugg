@@ -42,6 +42,7 @@ class IdeaForceGradleCompileHelper(
     private val userActions: JuggControlPanelController? = null,
     private val pathManager: JuggPathManager? = null,
     private val deployHistoryManager: IDeployHistoryManager? = null,
+    private val exportIncrementalApkHelper: ExportIncrementalApkHelper,
 ) : ForceGradleCompileHelper() {
 
     private val remoteCommandExecutor = RemoteCommandExecutor(logger)
@@ -104,9 +105,8 @@ class IdeaForceGradleCompileHelper(
             negativeButtonText = "No",
             leftButtonText = "Just clean reinstall APK",
             linkActions = listOf(
-                CommonConfirmDialog.CustomLinkAction("Export incremental APK") {
-                    ExportIncrementalApkHelper(project, taskRunnerManager, deployFileManager, logger)
-                        .exportIncrementalApk(it, compileContextManager.compileContext)
+                CommonConfirmDialog.CustomLinkAction("Export incremental APK") { dialog ->
+                    exportIncrementalApkHelper.exportIncrementalApk(dialog)
                 }
             ),
             checkBoxText = "Clean Gradle cache on fallback",

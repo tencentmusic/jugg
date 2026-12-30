@@ -14,6 +14,8 @@ Exporting an incremental APK writes the incremental results that have already be
 
 ## Where to open it
 
+### From Android Studio
+
 The entry point is in the Gradle fallback confirmation dialog:
 
 ```text
@@ -22,6 +24,18 @@ Confirm fallback
 ```
 
 Select an output directory. After the export succeeds, Jugg opens that directory.
+
+### From the CLI (with or without Android Studio)
+
+```bash
+# Export to the default directory (<projectDir>/build/jugg/export_apk)
+jugg export-apk
+
+# Export to a custom directory
+jugg export-apk --output-dir ./exported_apks
+```
+
+No connected device or open IDE is required. When the active Jugg run configuration enables a custom APK signing script, both Android Studio and `jugg export-apk` use it to sign the exported APK.
 
 ## Compile before exporting
 

@@ -14,6 +14,8 @@ tags:
 
 ## 从哪里打开
 
+### 在 Android Studio 中
+
 入口在降级 Gradle 的确认弹窗里：
 
 ```text
@@ -22,6 +24,18 @@ Confirm fallback
 ```
 
 点击后选择输出目录。导出成功后，Jugg 会打开该目录。
+
+### 通过 CLI（开启或未开启 Android Studio 均可）
+
+```bash
+# 导出到默认目录（<projectDir>/build/jugg/export_apk）
+jugg export-apk
+
+# 导出到指定目录
+jugg export-apk --output-dir ./exported_apks
+```
+
+无需连接设备，也无需打开 IDE。当当前生效的 Jugg 运行配置启用了自定义 APK 签名脚本时，Android Studio 与 `jugg export-apk` 均会使用该脚本对导出的 APK 签名。
 
 ## 导出前先编译
 

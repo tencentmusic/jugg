@@ -289,6 +289,11 @@ class DeployFileManager(
     }
 
     @Synchronized
+    fun getExportableOutputs(): List<CompileOutput> {
+        return stateTracker.getExportableOutputs()
+    }
+
+    @Synchronized
     fun commit(juggDeployData: JuggDeployData) {
         logger.trace("[PERF] DeployFileManager.commit entered, thread=${Thread.currentThread().name}")
         logger.debug("commit juggDeployData, staging file size: ${stateTracker.getStagingFiles().size}, " +

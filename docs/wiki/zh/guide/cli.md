@@ -136,6 +136,19 @@ jugg cache drop <snapshot-id>
 
 当你切回已保存快照的分支并执行 `jugg compile` 或 `jugg deploy` 时，Jugg 会在降级 Gradle 前自动尝试一次恢复匹配的快照。在 linked Git worktree 中保存的快照与主检出目录共享同一快照池、命名槽位（`--name`）及 `maxCacheSnapshotsPerProject` 上限，即使删除临时 worktree 后也依然能在 `jugg cache list` 中查看并恢复（`jugg cache list --all` 仍展示来源 worktree 路径，目录移除后标记 `[missing]`）。所有已保存快照（含命名快照）在超出配额时统一按 LRU 自动淘汰；可通过 `jugg settings set maxCacheSnapshotsPerProject <N>` 和 `jugg settings set maxCacheSnapshotSizeGiB <GiB>` 调整上限。Android Studio 中的切分支备份提示、运行面板快照管理与 worktree 使用流程见 [分支与 worktree 缓存快照](./cache-snapshots.md)，CLI 详细说明见 [编译缓存复用与快照](../reference/cli-commands.md#编译缓存复用与快照)。
 
+### 场景 G：导出可安装的增量 APK（`jugg export-apk`）
+
+```bash
+# 先编译当前改动，再导出到默认目录（build/jugg/export_apk）
+jugg compile
+jugg export-apk
+
+# 或导出到指定目录
+jugg export-apk --output-dir ./exported_apks
+```
+
+无需连接设备或打开 IDE。前置条件与使用边界见 [导出增量 APK](./export-incremental-apk.md)。
+
 ## 4. 多工程与跨目录调用 (--project-dir)
 
 在目标 Android 工程根目录或任意子目录下执行时，CLI 会自动匹配 Android Studio 中已打开的工程；未打开 Android Studio 时则自动使用 Standalone Runtime 初始化该工程。

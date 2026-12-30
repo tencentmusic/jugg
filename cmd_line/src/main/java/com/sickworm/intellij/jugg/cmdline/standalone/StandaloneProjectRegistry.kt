@@ -169,6 +169,7 @@ class StandaloneProjectRegistry(
             McpToolActionRegistry.ToolNames.SETTINGS,
             McpToolActionRegistry.ToolNames.RUN_CONFIG,
             McpToolActionRegistry.ToolNames.CACHE,
+            McpToolActionRegistry.ToolNames.EXPORT_APK,
             McpToolActionRegistry.ToolNames.LIST_PROJECTS,
             McpToolActionRegistry.ToolNames.COMPILE,
             McpToolActionRegistry.ToolNames.DEPLOY,

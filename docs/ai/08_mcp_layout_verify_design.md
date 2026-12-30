@@ -5,7 +5,7 @@
 
 ## 1. Public Tool Boundary and Evidence Chain
 
-Verify connected Runtime capabilities via `tools/list` (`McpToolRegistry` gates both listing and dispatch). Both IDEA and Standalone currently expose all 23 registered actions, including UI observation and interaction tools. **Internal `layout-verify`, `figma-layout-verify`, and `screenshot` remain absent from `McpToolActionRegistry.defaultActions()` and are not callable public MCP tools.**
+Verify connected Runtime capabilities via `tools/list` (`McpToolRegistry` gates both listing and dispatch). Both IDEA and Standalone currently expose all 24 registered actions, including UI observation and interaction tools. **Internal `layout-verify`, `figma-layout-verify`, and `screenshot` remain absent from `McpToolActionRegistry.defaultActions()` and are not callable public MCP tools.**
 
 Evidence chain (requires `projectDir` and one exact device; multiple implicit targets return `MULTIPLE_DEVICE`):
 
