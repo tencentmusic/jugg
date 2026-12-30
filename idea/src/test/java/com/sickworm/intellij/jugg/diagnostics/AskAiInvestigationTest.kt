@@ -1,6 +1,7 @@
 package com.sickworm.intellij.jugg.diagnostics
 
 import com.google.gson.JsonParser
+import com.intellij.execution.filters.HyperlinkInfo
 import com.intellij.execution.ui.ConsoleView
 import com.intellij.openapi.project.Project
 import com.sickworm.intellij.jugg.compiler.BuildTarget
@@ -13,6 +14,7 @@ import com.sickworm.intellij.jugg.logger.JuggLogger
 import com.sickworm.intellij.jugg.mock.TestGlobal
 import com.sickworm.intellij.jugg.compiler.context.CompileContextManager
 import com.sickworm.intellij.jugg.project.runtime.JuggPathManager
+import com.sickworm.intellij.jugg.project.runtime.TaskRunnerManager
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.BeforeClass
@@ -84,42 +86,61 @@ class AskAiInvestigationTest {
     @Test
     fun `incremental failure keeps task message summary without duplicating file log exception stacks`() {
         val project = investigationProject()
+        val console = mock<ConsoleView>()
         val investigation = mock<AskAiInvestigation>()
         val options = mock<JuggGradleCompileOptions>()
-        val handler = AskAiCompileUiHandler(mock(), project, mock(), options, investigation, mock(), 123L)
+        val handler = AskAiCompileUiHandler(mock(), project, console, options, investigation, mock(), 123L)
         var captured = ""
-        whenever(investigation.preserveCompileFailure(org.mockito.kotlin.eq(options), org.mockito.kotlin.eq(RunResult.FAILED),
-            org.mockito.kotlin.eq(123L), Mockito.anyString())).thenAnswer {
-            captured = it.getArgument(3)
+        var link: HyperlinkInfo? = null
+        Mockito.doAnswer { it.getArgument<Runnable>(0).run(); null }
+            .`when`(console).performWhenNoDeferredOutput(Mockito.any(Runnable::class.java))
+        Mockito.doAnswer {
+            link = it.getArgument(1)
             null
+        }.`when`(console).printHyperlink(Mockito.contains("Ask AI"), Mockito.any())
+        whenever(investigation.collectAndShowCompileFailure(org.mockito.kotlin.eq(options), org.mockito.kotlin.eq(RunResult.FAILED),
+            org.mockito.kotlin.eq(123L), Mockito.anyString(), Mockito.anyLong())).thenAnswer {
+            captured = it.getArgument(3)
+            Unit
         }
 
         JuggLogger.getInstance(project, "Compiler").warn("Final compile exception", IllegalStateException("missing symbol"))
         handler.onEnd(RunResult.FAILED)
+        SwingUtilities.invokeAndWait { }
+        Mockito.verifyNoInteractions(investigation)
+        link!!.navigate(project)
 
         assertTrue(captured.contains("Final compile exception"))
         assertFalse(captured.contains("IllegalStateException: missing symbol"))
     }
 
     @Test
-    fun `compile failure publishes saved investigation after preserving evidence and keeps completion`() {
+    fun `compile failure publishes on-demand link without collecting evidence automatically`() {
         val delegate = mock<CompileUiHandler>()
         val console = mock<ConsoleView>()
         val investigation = mock<AskAiInvestigation>()
         val options = mock<JuggGradleCompileOptions>()
-        val snapshot = InvestigationSnapshotBuilder.Snapshot(File("/saved/failure"), "saved prompt", 0)
         val failed = RunResult(false, false, false, false, errorLog = listOf("compiler error"))
-        whenever(investigation.preserveCompileFailure(options, failed, 123L, "compiler error")).thenReturn(snapshot)
+        var link: HyperlinkInfo? = null
         Mockito.doAnswer { it.getArgument<Runnable>(0).run(); null }
             .`when`(console).performWhenNoDeferredOutput(Mockito.any(Runnable::class.java))
+        Mockito.doAnswer {
+            link = it.getArgument(1)
+            null
+        }.`when`(console).printHyperlink(Mockito.contains("Ask AI"), Mockito.any())
 
-        AskAiCompileUiHandler(delegate, investigationProject(), console, options, investigation, mock(), 123L).onEnd(failed)
+        val project = investigationProject()
+        AskAiCompileUiHandler(delegate, project, console, options, investigation, mock(), 123L).onEnd(failed)
         SwingUtilities.invokeAndWait { }
 
         Mockito.verify(console).printHyperlink(Mockito.contains("Ask AI"), Mockito.any())
-        val order = Mockito.inOrder(investigation, delegate)
-        order.verify(investigation).preserveCompileFailure(options, failed, 123L, "compiler error")
-        order.verify(delegate).onEnd(failed)
+        Mockito.verify(delegate).onEnd(failed)
+        Mockito.verifyNoInteractions(investigation)
+
+        link!!.navigate(project)
+        Mockito.verify(investigation).collectAndShowCompileFailure(org.mockito.kotlin.eq(options),
+            org.mockito.kotlin.eq(failed), org.mockito.kotlin.eq(123L), org.mockito.kotlin.eq("compiler error"),
+            Mockito.anyLong())
     }
 
     @Test
@@ -147,47 +168,64 @@ class AskAiInvestigationTest {
         Mockito.verifyNoInteractions(investigation, console)
     }
 
-    private fun createInvestigation(project: Project, paths: JuggPathManager): AskAiInvestigation {
+    private fun createInvestigation(
+        project: Project,
+        paths: JuggPathManager,
+        taskRunnerManager: TaskRunnerManager = mock(),
+    ): AskAiInvestigation {
         val context = mock<ICompileContext>()
         val contexts = mock<CompileContextManager>()
         whenever(contexts.compileContext).thenReturn(context)
         val files = mock<DeployFileManager>()
-        return AskAiInvestigation(project, paths, mock(), contexts, files, mock(), mock(), mock(), mock(),
+        return AskAiInvestigation(project, paths, mock(), contexts, files, mock(), taskRunnerManager, mock(), mock(),
             JuggLogger.getInstance(project, "AskAiInvestigation"))
     }
 
     @Test
-    fun `failed snapshot contains final exception in full file logs before completion`() {
+    fun `clicking Ask AI link saves final exception in full file logs without auto-collecting on failure`() {
         val project = investigationProject()
         val paths = JuggPathManager(File(project.basePath!!), globalJuggRootDir = temporaryFolder.newFolder())
         JuggLogger.unregister(project)
         JuggLogger.register(project, paths.logDir)
-        val investigation = createInvestigation(project, paths)
+        val taskRunnerManager = mock<TaskRunnerManager>()
+        Mockito.doAnswer {
+            it.getArgument<Runnable>(1).run()
+            null
+        }.`when`(taskRunnerManager).runTaskSafe(org.mockito.kotlin.any(), org.mockito.kotlin.any<Runnable>(),
+            org.mockito.kotlin.any(), org.mockito.kotlin.any(), org.mockito.kotlin.any(),
+            org.mockito.kotlin.isNull(), org.mockito.kotlin.any())
+        val investigation = createInvestigation(project, paths, taskRunnerManager)
+        val console = mock<ConsoleView>()
+        var link: HyperlinkInfo? = null
+        Mockito.doAnswer { it.getArgument<Runnable>(0).run(); null }
+            .`when`(console).performWhenNoDeferredOutput(Mockito.any(Runnable::class.java))
+        Mockito.doAnswer {
+            link = it.getArgument(1)
+            null
+        }.`when`(console).printHyperlink(Mockito.contains("Ask AI"), Mockito.any())
         val delegate = mock<CompileUiHandler>()
         val compiler = JuggLogger.getInstance(project, "Compiler")
         val options = mock<JuggGradleCompileOptions>()
         whenever(options.buildTarget).thenReturn(BuildTarget.APP)
-        val handler = investigation.wrapCompileUiHandler(delegate, mock(), options, 123L)
+        val handler = investigation.wrapCompileUiHandler(delegate, console, options, 123L)
         repeat(1000) { compiler.debug("Queued compiler detail $it") }
         compiler.warn("Final compile exception", IllegalStateException("missing symbol"))
-        var savedLogs = ""
-        Mockito.doAnswer {
-            val directory = paths.investigationDir.listFiles()!!.single()
-            savedLogs = File(directory, "logs").listFiles()!!.joinToString("\n") { it.readText() }
-            null
-        }.`when`(delegate).onEnd(RunResult.FAILED)
 
         handler.onEnd(RunResult.FAILED)
         SwingUtilities.invokeAndWait { }
 
+        assertNull(paths.investigationDir.listFiles())
+        Mockito.verify(delegate).onEnd(RunResult.FAILED)
+
+        link!!.navigate(project)
+        val snapshot = paths.investigationDir.listFiles()!!.single()
+        val savedLogs = File(snapshot, "logs").listFiles()!!.joinToString("\n") { it.readText() }
         assertTrue(savedLogs.contains("Queued compiler detail 999"))
         assertTrue(savedLogs.contains("Final compile exception"))
         assertTrue(savedLogs.contains("IllegalStateException: missing symbol"))
-        val snapshot = paths.investigationDir.listFiles()!!.single()
         assertFalse(File(snapshot, "task-output.log").readText().contains("IllegalStateException: missing symbol"))
         val manifest = JsonParser.parseString(File(snapshot, "manifest.json").readText()).asJsonObject
         assertFalse(manifest.getAsJsonObject("failures").has("logs-flush"))
-        Mockito.verify(delegate).onEnd(RunResult.FAILED)
     }
 
     @Test

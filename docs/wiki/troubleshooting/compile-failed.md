@@ -13,9 +13,9 @@ When compilation fails, first fix the first explicit source or resource error in
 
 ## Q: How can my Agent investigate a compilation failure?
 
-When compilation ends in failure, `Ask AI` appears at the end of Task Output. Click it to preview the prompt, select `Copy prompt`, and paste it into an Agent that can access the current Android project.
+When compilation ends in failure, `Ask AI` appears at the end of Task Output. Click it to collect and save the current logs, project context, and existing compilation and deployment artifacts (along with the failed run's timestamps and task output), then preview the prompt, select `Copy prompt`, and paste it into an Agent that can access the current Android project.
 
-Jugg saves the logs, project context, and existing compilation and deployment artifacts when the failure occurs. Later runs do not overwrite this snapshot. The investigation guide first directs the Agent to understand how Jugg works, then analyze the saved evidence and the corresponding version's source code to provide the cause, key evidence, and actionable recommendations. It identifies specific gaps when the available material is insufficient and provides a copyable draft when an Issue is recommended.
+The investigation guide first directs the Agent to understand how Jugg works, then analyze the saved evidence and the corresponding version's source code to provide the cause, key evidence, and actionable recommendations. It identifies specific gaps when the available material is insufficient and provides a copyable draft when an Issue is recommended.
 
 You can also click `Ask AI` in the `Jugg plugin` group of `Jugg Running Panel`, choose `Compilation failed`, describe the problem, and select `Save evidence and generate prompt`. This entry saves the current evidence at collection time.
 

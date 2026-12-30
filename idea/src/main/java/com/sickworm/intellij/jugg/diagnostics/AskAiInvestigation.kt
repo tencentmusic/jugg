@@ -92,25 +92,56 @@ class AskAiInvestigation(
         }, isProjectWrite = false, isBlockIncrementalCompile = false)
     }
 
-    /** Called synchronously at the failed task boundary so a later Run cannot replace its local evidence. */
-    fun preserveCompileFailure(
+    /** Called synchronously at the failed task boundary only when explicitly invoked or from tests. */
+    internal fun preserveCompileFailure(
         options: JuggGradleCompileOptions,
         result: RunResult,
         startedAt: Long,
         taskOutput: String,
+        endedAt: Long = System.currentTimeMillis(),
     ): InvestigationSnapshotBuilder.Snapshot? {
         return try {
-            val environment = investigationEnvironment() + mapOf(
-                "taskStartedAtEpochMs" to startedAt, "taskEndedAtEpochMs" to System.currentTimeMillis(),
-                "compileMode" to if (result.isGradleCompile) "Gradle" else "Incremental",
-                "compileCommand" to options.compileCommand, "buildTarget" to options.buildTarget.name,
-            )
-            buildInvestigation("Compilation failed", "Compilation failed. See the saved task output and Jugg logs.",
-                environment, mapOf("logcat" to "Not collected for compilation failure"), taskOutput, emptyMap())
+            buildCompileFailureSnapshot(options, result, startedAt, taskOutput, endedAt)
         } catch (e: Exception) {
             logger.warn("Cannot preserve ASK AI compilation evidence. Use ASK AI in the Running Panel to retry.", e)
             null
         }
+    }
+
+    /** Collects compilation-failure evidence on demand after the user clicks Ask AI. */
+    internal fun collectAndShowCompileFailure(
+        options: JuggGradleCompileOptions,
+        result: RunResult,
+        startedAt: Long,
+        taskOutput: String,
+        endedAt: Long,
+    ) {
+        taskRunnerManager.runTaskSafe("Save investigation evidence", {
+            try {
+                val snapshot = buildCompileFailureSnapshot(options, result, startedAt, taskOutput, endedAt)
+                SwingUtilities.invokeLater {
+                    if (!project.isDisposed) AskAiDialog(project, emptyList(), snapshot).show()
+                }
+            } catch (e: Exception) {
+                showInvestigationFailure(e)
+            }
+        }, isProjectWrite = false, isBlockIncrementalCompile = false)
+    }
+
+    private fun buildCompileFailureSnapshot(
+        options: JuggGradleCompileOptions,
+        result: RunResult,
+        startedAt: Long,
+        taskOutput: String,
+        endedAt: Long,
+    ): InvestigationSnapshotBuilder.Snapshot {
+        val environment = investigationEnvironment() + mapOf(
+            "taskStartedAtEpochMs" to startedAt, "taskEndedAtEpochMs" to endedAt,
+            "compileMode" to if (result.isGradleCompile) "Gradle" else "Incremental",
+            "compileCommand" to options.compileCommand, "buildTarget" to options.buildTarget.name,
+        )
+        return buildInvestigation("Compilation failed", "Compilation failed. See the saved task output and Jugg logs.",
+            environment, mapOf("logcat" to "Not collected for compilation failure"), taskOutput, emptyMap())
     }
 
     private fun investigationEnvironment(): Map<String, Any?> = mapOf(
@@ -210,7 +241,7 @@ class AskAiInvestigation(
 
 }
 
-/** Freezes an IDE compile failure before delegating completion and exposes its saved prompt in the console. */
+/** Exposes an on-demand Ask AI link for IDE compile failures without copying evidence automatically. */
 internal class AskAiCompileUiHandler(
     private val delegate: CompileUiHandler,
     private val project: Project,
@@ -257,9 +288,8 @@ internal class AskAiCompileUiHandler(
             if (runResult.isCompileSuccess || runResult.isCancel || delegate.isRpcMode || delegate.isCanceled || hasWindowsSetupFailure) return
             val output = listOf(taskLogs.getAllLogs(), runResult.errorLog.joinToString("\n"))
                 .filter { it.isNotBlank() }.joinToString("\n")
-            val snapshot = investigation.preserveCompileFailure(options, runResult, startedAt,
-                output) ?: return
-            SwingUtilities.invokeLater { printFailureLink(snapshot) }
+            val endedAt = System.currentTimeMillis()
+            SwingUtilities.invokeLater { printFailureLink(runResult, endedAt, output) }
         } finally {
             try {
                 if (collectsLogs) JuggLogger.stopListenProjectLog(project, taskLogs)
@@ -271,18 +301,16 @@ internal class AskAiCompileUiHandler(
         }
     }
 
-    private fun printFailureLink(snapshot: InvestigationSnapshotBuilder.Snapshot) {
+    private fun printFailureLink(runResult: RunResult, endedAt: Long, taskOutput: String) {
         if (project.isDisposed) return
         console.performWhenNoDeferredOutput {
             console.print("\nGot an unexpected error? [", ConsoleViewContentType.NORMAL_OUTPUT)
-            console.printHyperlink("Ask AI", HyperlinkInfo { showPrompt(snapshot) })
+            console.printHyperlink("Ask AI", HyperlinkInfo {
+                if (project.isDisposed) return@HyperlinkInfo
+                userActions.recordUserAction("Ask AI", "Compilation failed")
+                investigation.collectAndShowCompileFailure(options, runResult, startedAt, taskOutput, endedAt)
+            })
             console.print("] to investigate with your agent.\n", ConsoleViewContentType.NORMAL_OUTPUT)
         }
-    }
-
-    private fun showPrompt(snapshot: InvestigationSnapshotBuilder.Snapshot) {
-        if (project.isDisposed) return
-        userActions.recordUserAction("Ask AI", "Compilation failed")
-        AskAiDialog(project, emptyList(), snapshot).show()
     }
 }
