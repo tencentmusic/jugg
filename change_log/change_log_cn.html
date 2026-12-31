@@ -1,5 +1,5 @@
 <h1>更新日志</h1>
-<h2>4.0.9 (2026.12.24)</h2>
+<h2>4.0.10 (2026.12.31)</h2>
 <ol>
     <li>[feature] 支持 Standalone Jugg CLI，不依赖 Android Studio 执行编译和部署</li>
     <li>[feature][settings] 支持迁移全局存储目录并自动同步历史数据</li>
@@ -18,6 +18,10 @@
     <li>[feature][compile] 支持在切换 Git 分支时提示并备份当前增量编译缓存，自动跳过已备份基线，并在弹窗中清晰展示分支与编译命令差异</li>
     <li>[feature][ide] 控制面板新增编译缓存快照管理弹窗与手动备份入口，支持查看配额占用、快捷清理与超额自动淘汰提醒</li>
     <li>[feature][project] 支持 Google repo --reference 检出工程自动继承 Jugg 运行配置，并跨工作区复用增量编译缓存</li>
+    <li>[feature][cli] CLI、MCP 与 IDE 统一支持通过 export-apk 导出增量 APK</li>
+    <li>[feature][cli] 一键安装脚本新增 --install-ide 参数，支持同时安装 Android Studio 插件</li>
+    <li>[feature][agent] 支持安装 .agents skills 目录</li>
+    <li>[feature][cli] Standalone CLI 运行时支持自动清理过期产物</li>
     <li>[optimize][deploy] 自动清理超过 30 天的历史 JVMTI agent 缓存文件</li>
     <li>[optimize][project] 提升 Standalone 模式下的文件变更监听灵敏度，减少变更检测延迟</li>
     <li>[optimize][cli] 从父级工作区目录运行 CLI 时，自动定位唯一的 Android 子工程</li>
@@ -27,6 +31,7 @@
     <li>[optimize][ide] 支持外部独立安装的 Standalone CLI 运行时按版本单调升级</li>
     <li>[optimize][cli] 按使用频率对 jugg --help 顶层子命令分组，提升命令查找体验</li>
     <li>[optimize][ide] 优化变更文件过多提示弹窗，更直观展示变更文件数、模块概览与高频变更模块，并补充明确的取消按钮</li>
+    <li>[optimize][diagnostics] 编译失败后的 Ask AI 诊断证据改为点击时按需采集，减少不必要的后台开销</li>
     <li>[bugfix][ide] 修复 Android Studio Quail 4 下 Run 工具窗口运行状态指示器重复显示的问题</li>
     <li>[bugfix][mcp] 修复本地 MCP 服务监听所有网卡且未校验来源的安全问题，改为仅监听本机回环地址并校验 Host 与 Origin</li>
     <li>[bugfix][project] 修复多变体工程（Flavor / BuildType）未正确收集对应变体源码目录的问题</li>
@@ -47,6 +52,13 @@
     <li>[bugfix][ide] 修复较新版本 Android Studio Rabbit（IntelliJ 2026.2+）中偶发文件修改未及时落盘导致增量编译漏检变更的问题</li>
     <li>[bugfix][ide] 修复构建变体或 Flavor 名称包含连字符（-）时，Jugg 运行配置同步与构建任务识别异常的问题</li>
     <li>[bugfix][compile] 修复位于源码目录内部嵌套的 res 与 assets 目录变更未被增量编译检测到的问题</li>
+    <li>[bugfix][project] 修复空闲运行时被动刷新 Git HEAD 后导致活跃运行时保存编译缓存快照被拒绝的问题</li>
+    <li>[bugfix][deploy] 启动默认 Activity 时正确遵循 intent-filter 优先级、exported 状态及 activity-alias 名称，并输出启动失败警告</li>
+    <li>[bugfix][project] 修复 AGP 9 下缺失 signingConfigName 导致 APK 重签名失败的问题</li>
+    <li>[bugfix][project] 修复 Gradle 9 下采集工程信息时子工程依赖丢失的问题，并隔离部分元数据采集失败</li>
+    <li>[bugfix][mcp] 修复视图层级输出中 Compose 元素边界未转换为屏幕坐标的问题</li>
+    <li>[bugfix][mcp] tap 操作支持检测 adb shell input 错误，并缩短点击稳定等待耗时</li>
+    <li>[bugfix][ci] 修复 CI 构建中 included-build 资源优先级、外部 R8 类路径备份、路径重定位及 ANDROID_SDK_ROOT 回退问题</li>
 </ol>
 <h2>3.6.11 (2026.12.04)</h2>
 <ol>

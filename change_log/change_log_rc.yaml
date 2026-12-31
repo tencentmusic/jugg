@@ -1,3 +1,20 @@
+- version: 4.0.10
+  date: 2026.12.31
+  isNeedReinstall: true
+  updates:
+    - "[feature][cli] Support exporting an incremental APK across CLI, MCP, and IDE via export-apk"
+    - "[feature][cli] Support installing the Android Studio plugin via --install-ide in the one-line CLI installer scripts"
+    - "[feature][agent] Support installing the .agents skills directory"
+    - "[feature][cli] Automatically clean up expired artifacts in Standalone CLI runtime"
+    - "[optimize][diagnostics] Collect compile-failure Ask AI evidence only when clicked instead of eagerly on every failure"
+    - "[bugfix][project] Fix cache snapshot save rejection after a passive Git HEAD refresh by another idle runtime"
+    - "[bugfix][deploy] Respect intent-filter priority, exported state, and activity-alias names when launching the default activity, and report launch failures"
+    - "[bugfix][project] Fix missing signingConfigName causing APK resigning failures on AGP 9"
+    - "[bugfix][project] Fix Gradle 9 subproject dependency loss and isolate partial metadata collection failures during project info collection"
+    - "[bugfix][mcp] Fix Compose element bounds in view hierarchy output to use screen coordinates"
+    - "[bugfix][mcp] Detect adb shell input errors during tap actions and shorten tap stability wait time"
+    - "[bugfix][ci] Fix included-build resource priority, external R8 classpath backup, path relocation, and ANDROID_SDK_ROOT fallback in CI builds"
+
 - version: 4.0.9
   date: 2026.12.24
   isNeedReinstall: true
