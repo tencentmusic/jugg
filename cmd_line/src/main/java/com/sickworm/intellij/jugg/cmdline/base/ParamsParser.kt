@@ -21,13 +21,12 @@ class ParamsParser {
         if (baseBuildProjectDirValue.isEmpty()) {
             throw BaseBuildException("Param 'baseBuildProjectDir' not found.")
         }
-        var baseBuildProjectDir = File(baseBuildProjectDirValue)
-        if (!baseBuildProjectDir.exists()) {
+        val rawProjectDir = File(baseBuildProjectDirValue)
+        if (!rawProjectDir.exists()) {
             throw BaseBuildException("Param 'baseBuildProjectDir' invalid, not exists: $baseBuildProjectDirValue")
         }
-        if (!baseBuildProjectDir.isAbsolute) {
-            baseBuildProjectDir = baseBuildProjectDir.absoluteFile
-        }
+        // Canonicalize relative parent segments and symlinks so projectDir matches Gradle's rootDir.
+        val baseBuildProjectDir = rawProjectDir.canonicalFile
 
         val gradleCompileTask = keyValueMap["gradleCompileTask"] ?: ""
         if (gradleCompileTask.isEmpty()) {

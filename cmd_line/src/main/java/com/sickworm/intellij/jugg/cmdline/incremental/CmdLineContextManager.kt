@@ -1,8 +1,9 @@
 package com.sickworm.intellij.jugg.cmdline.incremental
 
+import com.sickworm.intellij.jugg.cmdline.CiProjectModel
 import com.sickworm.intellij.jugg.cmdline.CmdLineTaskRuntime
 import com.sickworm.intellij.jugg.cmdline.createBaselineConstRefEngine
-import com.sickworm.intellij.jugg.cmdline.loadCiProjectInfo
+import com.sickworm.intellij.jugg.cmdline.loadCiProjectModel
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.diagnostic.Logger
 import com.sickworm.intellij.jugg.compiler.CompileResult
@@ -85,8 +86,9 @@ class CmdLineContextManager(
     }
 
     private fun createCompileContext(initializeApkData: Boolean): ICompileContext {
-        val envValue = System.getenv("ANDROID_HOME")
-            ?: throw IncrementalException("Environment variable ANDROID_HOME is not set.")
+        val envValue = System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }
+            ?: throw IncrementalException("Environment variable ANDROID_HOME (or ANDROID_SDK_ROOT) is not set.")
         val androidHome = File(envValue)
         if (!androidHome.exists()) {
             throw IncrementalException("Environment variable ANDROID_HOME($androidHome) not exists.")
@@ -113,14 +115,19 @@ class CmdLineContextManager(
             ?: throw IncrementalException("Can not found history project dir, please run 'base' command first.")
         val historyJuggRootDir = File(historyProjectDir, "build/jugg")
 
+        val ciProjectModel = getProjectModel()
         val relocatedProjectInfo = ProjectInfoRelocator.relocateForCi(
-            projectInfo = getProjectInfo(),
+            projectInfo = ciProjectModel.projectInfo,
             historyProjectDir = historyProjectDir,
             targetProjectDir = pathManager.projectDir,
             historyJuggRootDir = historyJuggRootDir,
             targetJuggRootDir = pathManager.juggRootDir,
         )
         val modules = relocatedProjectInfo.modules
+        val includedBuildModuleRoots = modules
+            .filterKeys { it in ciProjectModel.includedModuleNames }
+            .values
+            .mapTo(linkedSetOf()) { it.moduleRootDir }
 
         val baseContext = BaseCompileContext(
             logger = logger,
@@ -137,6 +144,7 @@ class CmdLineContextManager(
             apkInfos = compileContextInfo.apkInfos,
             scene = ICompileContext.Scene.INCREMENTAL_APK,
             customCompilerManager = customCompilerManager,
+            includedBuildModuleRoots = includedBuildModuleRoots,
         )
 
         fileChangesHandler.init(baseContext)
@@ -151,6 +159,6 @@ class CmdLineContextManager(
         return baseContext
     }
 
-    private fun getProjectInfo(): JuggProjectInfo = loadCiProjectInfo(pathManager, logger, skipVersionCheck = true)
+    private fun getProjectModel(): CiProjectModel = loadCiProjectModel(pathManager, logger, skipVersionCheck = true)
 
 }

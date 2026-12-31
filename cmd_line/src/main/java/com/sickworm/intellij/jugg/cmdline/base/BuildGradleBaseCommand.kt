@@ -103,9 +103,10 @@ class BuildGradleBaseCommand(private val params: Params) {
             throw BaseBuildException("JAVA_HOME not found.")
         }
         logger.info("JAVA_HOME: $javaHome")
-        val androidHome = System.getenv("ANDROID_HOME")
-        if (androidHome == null || androidHome.isEmpty()) {
-            throw BaseBuildException("ANDROID_HOME not found.")
+        val androidHome = System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }
+        if (androidHome == null) {
+            throw BaseBuildException("ANDROID_HOME (or ANDROID_SDK_ROOT) not found.")
         }
         logger.info("ANDROID_HOME: $androidHome")
 
@@ -261,7 +262,7 @@ class BuildGradleBaseCommand(private val params: Params) {
         if (!isBackupSuccess) {
             throw BaseBuildException("Backup classpath and libraries failed.")
         }
-        val finalProjectInfo = gradleProjectInfo.copy(
+        val finalProjectInfo = libraryProjectInfo!!.copy(
             modules = libraryProjectInfo!!.modules.mapValues {
                 it.value.copy(
                     buildPathInfo = classpathProjectInfo!!.modules[it.key]!!.buildPathInfo

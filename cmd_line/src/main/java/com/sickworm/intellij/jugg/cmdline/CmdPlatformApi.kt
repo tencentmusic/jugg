@@ -60,11 +60,12 @@ class CmdPlatformApi : IPlatformApi {
     }
 
     override fun getAndroidHomePath(logger: Logger): String? {
-        TODO("Cmd line not support")
+        return System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }
     }
 
     override fun getIdeVersion(): String {
-        TODO("Cmd line not support")
+        return runtimeInfoValue.hostVersion
     }
 
     override fun getRuntimeInfo(): RuntimeInfo {

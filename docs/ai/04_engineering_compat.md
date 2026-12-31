@@ -61,22 +61,22 @@ Entry points:
 
 ## 5. IDE-Free CI Commands
 
-- `[CmdLine / base_api isolation]` `CmdLine` uses `CmdPlatformApi` (never `IdeaPlatformApi`); `platform_compat/base_api` supplies minimal IntelliJ/log4j APIs with zero `com.android.*` dependencies.
-- `[buildGradleBase / buildIncrementalApk]` `buildGradleBase` clears baseline, runs full Gradle build, and saves project/APK/classpath/history/DB/source-index state. `buildIncrementalApk` uses only caller-supplied `changedFiles` (never infers VCS diff): empty exports baseline APKs without dirtying; nonempty inputs must exist inside modeled modules (no build files).
-- `[CI .dirty & skipSign]` `buildIncrementalApk` marks the baseline `.dirty` before compile (copy baseline for parallel runs). `skipSign=true` skips signing checks/signing/verify while still aligning and atomically replacing the APK—CI must sign and verify before distribution.
-- `[CiProjectInfo / getChangedFiles]` `CiProjectInfo` restores included-build snapshots relative to manifest (duplicate roots keep primary backup; conflicting roots for same module fail). `getChangedFiles` reads baseline metadata without APK/ConstRef init, emitting per-repo full-build→HEAD ranges (`gitRoot` per file; unknown → type `Unknown`; missing external baseline commit fails).
-- `[findNearestBaseCommit & CI ownership]` `findNearestBaseCommit` follows first parents. CI owns checkout, clean-tree policy, artifact storage, incremental eligibility, and Gradle fallback on failure (reference sample: `cmd_line/src/demo/jugg_ci/build.py`; see `03_deploy_const_ref.md#ci-baseline-index`).
+- `[CmdLine / base_api]` `CmdLine` uses `CmdPlatformApi` (never `IdeaPlatformApi`; `ANDROID_HOME`/`ANDROID_SDK_ROOT`); `base_api` supplies minimal IntelliJ/log4j APIs with zero `com.android.*` deps.
+- `[buildGradleBase / buildIncrementalApk]` `buildGradleBase` canonicalizes `baseBuildProjectDir`, clears baseline, runs Gradle, and saves project/APK/classpath/external-lib+`agpR8Classpath`/history/DB/index state. `buildIncrementalApk` relocates local deps and `agpR8Classpath` (`ProjectInfoRelocator.relocateForCi`) using only caller-supplied `changedFiles` (empty exports APKs without `.dirty`; nonempty must exist in modeled modules, no build files).
+- `[CI .dirty & skipSign]` `buildIncrementalApk` marks `.dirty` before compile (copy baseline for parallel runs); `skipSign=true` skips signing/verify while aligning and replacing APKs.
+- `[CiProjectInfo / getChangedFiles]` `CiProjectInfo` restores included-build snapshots relative to manifest (duplicate roots keep primary backup; conflicts fail) and forwards included roots to `BaseCompileContext` (host APK `R.jar` priority). `getChangedFiles` skips APK/ConstRef init and emits per-repo ranges (`gitRoot`; unknown → `Unknown`; missing external commit fails).
+- `[findNearestBaseCommit & CI ownership]` `findNearestBaseCommit` follows first parents. CI owns checkout, clean tree, storage, eligibility, and Gradle fallback (`cmd_line/src/demo/jugg_ci/build.py`; `03_deploy_const_ref.md#ci-baseline-index`).
 
 ## 6. Diagnostic Start Points
 
 | Observation | Inspect first |
 |---|---|
-| Android Studio linkage error | `AsDeployerCompat` selected adapter, compat fallback logs, `deploy_compat/v_*` call site. |
-| Compiles with Stub, fails in IDE | `verify_stub_api.sh` result and packaged bytecode owner/opcode references. |
-| Standalone install/bootstrap fails | `standalone_load_manifest.json`, JAR order, SHA-256/JDK, `standalone_startup.log`, Quail hash. |
-| MCP returns `PROJECT_NOT_INITIALIZED` | Request validation and `StandaloneProjectRegistry.initialize()` failure. |
-| Status looks stale during build | Lock owner sidecar, busy read-only response, runtime-ownership recovery log. |
-| CI incremental reports `.dirty` | Baseline copy was consumed; rerun from untouched `buildGradleBase` output. |
+| Studio linkage error | `AsDeployerCompat` selected adapter, compat fallback logs, `deploy_compat/v_*` call site. |
+| Stub builds, IDE fails | `verify_stub_api.sh` result and packaged bytecode owner/opcode references. |
+| Standalone startup fails | `standalone_load_manifest.json`, JAR order, SHA-256/JDK, `standalone_startup.log`, Quail hash. |
+| `PROJECT_NOT_INITIALIZED` | Request validation and `StandaloneProjectRegistry.initialize()` failure. |
+| Stale status in build | Lock owner sidecar, busy read-only response, runtime-ownership recovery log. |
+| CI reports `.dirty` | Baseline copy consumed; rerun from untouched `buildGradleBase` output. |
 
 ## 7. Related Documents
 

@@ -51,7 +51,7 @@ object ProjectInfoRelocator {
         return if (relative.isEmpty()) targetBaseDir else File(targetBaseDir, relative)
     }
 
-    /** Preserves CI's source/build relocation rules while also handling root equality and KMP fragment roots. */
+    /** Preserves CI's source/build relocation rules while relocating in-project local deps and KMP fragment roots. */
     fun relocateForCi(
         projectInfo: JuggProjectInfo,
         historyProjectDir: File,
@@ -65,7 +65,7 @@ object ProjectInfoRelocator {
             targetProjectDir = targetProjectDir,
             sourceJuggRootDir = historyJuggRootDir,
             targetJuggRootDir = targetJuggRootDir,
-            relocateProjectDeps = false,
+            relocateProjectDeps = true,
             sanitizeCredentials = false,
         ).projectInfo
     }

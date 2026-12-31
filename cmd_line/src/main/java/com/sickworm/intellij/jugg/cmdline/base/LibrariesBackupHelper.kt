@@ -38,7 +38,13 @@ class LibrariesBackupHelper(
                 },
             )
         }
-        return projectInfo.copy(modules = copiedModules)
+        val copiedAgpR8Classpath = projectInfo.agpR8Classpath?.let { r8 ->
+            if (r8.isFile) backup(r8) else r8
+        }
+        return projectInfo.copy(
+            modules = copiedModules,
+            agpR8Classpath = copiedAgpR8Classpath,
+        )
     }
 
     private fun List<LibraryDependency>.backup(): List<LibraryDependency> {

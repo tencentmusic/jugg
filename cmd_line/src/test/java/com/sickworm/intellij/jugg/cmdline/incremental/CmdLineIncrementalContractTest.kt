@@ -148,6 +148,7 @@ class CmdLineIncrementalContractTest {
             ),
             libraryDependencies = listOf(
                 LibraryDependency("in-jugg", File(historyJuggRoot, "libs/in.jar"), 0L, 0L, null),
+                LibraryDependency("in-project", File(historyProjectDir, "app/libs/local.jar"), 0L, 0L, null),
                 LibraryDependency("out-of-project", externalLibFile, 0L, 0L, null),
             ),
             kspInfo = KspInfo(
@@ -185,7 +186,10 @@ class CmdLineIncrementalContractTest {
             ),
         )
         ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger).save(
-            JuggProjectInfo(mapOf("app" to relocatedModule), agpR8Classpath = null),
+            JuggProjectInfo(
+                mapOf("app" to relocatedModule),
+                agpR8Classpath = File(historyJuggRoot, "classpath/libraries/r8.jar"),
+            ),
         )
         CompileContextDb(pathManager.juggRootDir, pathManager.compileContextDbDir, logger).saveCompileContext(
             fullBuildInfo = FullBuildInfo("./gradlew assembleDebug", BuildTarget.APP, 1L),
@@ -206,7 +210,9 @@ class CmdLineIncrementalContractTest {
             assertEquals(File(baseBuildJuggRootDir, "classpath/app"), app.buildPathInfo.moduleRootDir)
             assertEquals(File(sourceProjectDir, "signing/debug.keystore"), app.signingConfigs?.single()?.keystore)
             assertEquals(File(baseBuildJuggRootDir, "libs/in.jar"), app.libraryDependencies[0].file)
-            assertEquals(externalLibFile, app.libraryDependencies[1].file)
+            assertEquals(File(sourceProjectDir, "app/libs/local.jar"), app.libraryDependencies[1].file)
+            assertEquals(externalLibFile, app.libraryDependencies[2].file)
+            assertEquals(File(baseBuildJuggRootDir, "classpath/libraries/r8.jar"), ctx.agpR8Classpath)
             assertEquals(File(baseBuildJuggRootDir, "ksp/proc.jar"), app.kspInfo?.processorDependencies?.single()?.file)
             assertEquals(File(baseBuildJuggRootDir, "compose/gen.jar"), app.composeResourceInfo?.generatorClasspath?.single())
             assertEquals(
@@ -389,5 +395,131 @@ class CmdLineIncrementalContractTest {
             Params(juggRoot, sourceDir, outDir, emptyList(), emptyList(), org.apache.log4j.Level.INFO, skipSign = false),
         ).run()
         assertFalse(dirtyRunOk)
+    }
+
+    @Test
+    fun `CmdLineContextManager forwards included-build roots so included libraries prioritize host APK R jar`() {
+        assumeTrue("ANDROID_HOME must be set on test machine", !System.getenv("ANDROID_HOME").isNullOrBlank())
+        val historyProjectDir = folder.newFolder("ci-inc-origin")
+        val sourceProjectDir = folder.newFolder("ci-inc-workspace")
+        val baseBuildJuggRootDir = folder.newFolder("ci-inc-baseline")
+        val logger = StdLogger("CmdLineIncrementalContractTest")
+
+        val pathManager = JuggPathManager(sourceProjectDir, baseBuildJuggRootDir)
+        val historyJuggRoot = File(historyProjectDir, "build/jugg")
+        val apkFile = File(baseBuildJuggRootDir, "app-debug.apk").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        pathManager.historyProjectDirFile.apply {
+            parentFile.mkdirs()
+            writeText(historyProjectDir.path, Charsets.UTF_8)
+        }
+
+        val appRoot = File(historyProjectDir, "app")
+        val includedLibRoot = File(historyProjectDir, "included/lib")
+        val appModule = ModuleInfo.virtualModule.copy(
+            name = "app",
+            moduleType = ModuleInfo.Type.Application,
+            moduleRootDir = appRoot,
+            projectRootDir = historyProjectDir,
+            buildVariant = "debug",
+            buildPathInfo = ModuleBuildPathInfo(
+                projectRootDir = File(historyJuggRoot, "classpath"),
+                moduleRootDir = File(historyJuggRoot, "classpath/app"),
+                buildVariant = "debug",
+                buildDirRelativePath = "",
+            ),
+            moduleDependencies = listOf(com.sickworm.intellij.jugg.project.info.ModuleDependency("included-lib")),
+        )
+        val includedLibModule = ModuleInfo.virtualModule.copy(
+            name = "included-lib",
+            moduleType = ModuleInfo.Type.Library,
+            moduleRootDir = includedLibRoot,
+            projectRootDir = File(historyProjectDir, "included"),
+            buildVariant = "debug",
+            buildPathInfo = ModuleBuildPathInfo(
+                projectRootDir = File(historyJuggRoot, "classpath"),
+                moduleRootDir = File(historyJuggRoot, "classpath/included/lib"),
+                buildVariant = "debug",
+                buildDirRelativePath = "",
+            ),
+        )
+
+        // Mirror BuildGradleBaseCommand: primary snapshot already merges included modules,
+        // while gradle_include_builds.txt keeps the sibling included-build snapshot.
+        ProjectInfoSerializer(pathManager.gradleProjectInfoFile, logger).save(
+            JuggProjectInfo(mapOf("app" to appModule, "included-lib" to includedLibModule), agpR8Classpath = null),
+        )
+        val includedSnapshot = File(pathManager.gradleIncludeBuildsFile.parentFile, "include_build_1_gradle_project_infos.json")
+        ProjectInfoSerializer(includedSnapshot, logger).save(
+            JuggProjectInfo(mapOf("included-lib" to includedLibModule), agpR8Classpath = null),
+        )
+        pathManager.gradleIncludeBuildsFile.writeText("/build-machine/${includedSnapshot.name}")
+        CompileContextDb(pathManager.juggRootDir, pathManager.compileContextDbDir, logger).saveCompileContext(
+            fullBuildInfo = FullBuildInfo("./gradlew assembleDebug", BuildTarget.APP, 1L),
+            apkInfos = listOf(ApkInfo(apkFile, "com.example.app")),
+            modules = mapOf("app" to appModule, "included-lib" to includedLibModule),
+        )
+
+        val hostRJar = File(baseBuildJuggRootDir, "classpath/app/build/intermediates/compile_and_runtime_not_namespaced_r_class_jar/debug/R.jar").apply {
+            parentFile.mkdirs()
+            writeBytes(byteArrayOf(1))
+        }
+        val libCompileRJar = File(baseBuildJuggRootDir, "classpath/included/lib/build/intermediates/compile_r_class_jar/debug/R.jar").apply {
+            parentFile.mkdirs()
+            writeBytes(byteArrayOf(2))
+        }
+
+        val scope = CoroutineScope(Dispatchers.IO)
+        val manager = CmdLineContextManager(pathManager, scope, logger)
+        try {
+            val ctx = manager.init(initializeApkData = false)
+            val lib = ctx.modules.getValue("included-lib")
+            val classpath = ctx.getModuleDependencies(
+                lib,
+                com.sickworm.intellij.jugg.compiler.CompileTask(
+                    emptyList(),
+                    folder.newFolder("ci-inc-staging"),
+                    com.sickworm.intellij.jugg.compiler.CompileUiHandler.DEFAULT.createCompileStatusHolder(),
+                ),
+            )
+            val hostRIndex = classpath.indexOf(hostRJar.absolutePath)
+            val libRIndex = classpath.indexOf(libCompileRJar.absolutePath)
+            assertTrue("Host APK R.jar must be included in included-build library classpath: $classpath", hostRIndex >= 0)
+            assertTrue("Library compile R.jar must be present to verify priority: $classpath", libRIndex >= 0)
+            assertTrue("Host APK R.jar must precede library compile R.jar: $classpath", hostRIndex < libRIndex)
+        } finally {
+            scope.cancel()
+            manager.disposer.dispose()
+        }
+    }
+
+    @Test
+    fun `base ParamsParser canonicalizes relative parent segments and symlink project paths`() {
+        val realProject = folder.newFolder("real-project")
+        val siblingDir = folder.newFolder("sibling-dir")
+        val relativeInput = File(siblingDir, "../real-project").path
+
+        val parsedRelative = com.sickworm.intellij.jugg.cmdline.base.ParamsParser().parse(arrayOf(
+            "baseBuildProjectDir=$relativeInput",
+            "gradleCompileTask=assembleDebug",
+            "gradleOutputApkPath=app/build/outputs/apk/debug/*.apk",
+        ))
+        assertEquals(realProject.canonicalFile, parsedRelative.baseBuildProjectDir)
+
+        val symlink = File(folder.root, "project-link").toPath()
+        java.nio.file.Files.createSymbolicLink(symlink, realProject.toPath())
+        val parsedSymlink = com.sickworm.intellij.jugg.cmdline.base.ParamsParser().parse(arrayOf(
+            "baseBuildProjectDir=${symlink.toFile().path}",
+            "gradleCompileTask=assembleDebug",
+            "gradleOutputApkPath=app/build/outputs/apk/debug/*.apk",
+        ))
+        assertEquals(realProject.canonicalFile, parsedSymlink.baseBuildProjectDir)
+    }
+
+    @Test
+    fun `CmdPlatformApi provides non-throwing ideVersion and androidHomePath`() {
+        val api = com.sickworm.intellij.jugg.cmdline.CmdPlatformApi()
+        assertEquals(api.getRuntimeInfo().hostVersion, api.getIdeVersion())
+        // Must not throw NotImplementedError even when queried by shared runtime helpers.
+        api.getAndroidHomePath(StdLogger("CmdLineIncrementalContractTest"))
     }
 }
