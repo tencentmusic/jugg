@@ -88,12 +88,13 @@ Jugg 不替代 Gradle，而是在一次完整构建后绕过无关的 Gradle 启
 
 Jugg 用于加速日常本地开发调试，不替代完整的 Gradle 构建流程。以下场景暂不支持或不走增量生效：
 
-- **非目标场景**：不用于正式商店发布与官方签名打包（Release 增量编译为实验性能力，仅适合本地调试混淆问题）；不支持非 Gradle 构建系统及 iOS、Desktop、HarmonyOS NEXT 等非 Android 目标。
-- **设备与运行时**：不支持 Android 8.0 以下设备；Android 8–10 与基于 Android 的 HarmonyOS 走兼容部署（需重启应用）；JVMTI 热重载不支持 x86 架构模拟器。
-- **注解处理器与字节码插桩**：仅内置增量支持常见入口（如 DataBinding、ViewBinding、ARouter、ButterKnife、Hilt 入口类等）；其他注解处理器（如 Room）与自定义字节码插桩需通过自定义编译器扩展或执行 Gradle。
-- **构建配置变更**：修改 Gradle 脚本、依赖、变体或 SourceSet，以及依赖自定义 Gradle Task 副作用，需执行完整 Gradle 构建重建基线。
-- **增量不移除 / 不生效的改动**：删除资源、`.so` 或 Manifest 节点不会触发降级，旧内容仍保留在已安装 APK 中，仅在需要彻底移除时再执行完整 Gradle 构建；修改 Manifest 基础信息（如包名、版本等）也需完整构建生效。
-- **Android Test**：暂不支持测试资源增量编译、测试注解处理器及测试 Debug。
+- **非目标场景**：不用于正式商店发布与 Release 打包（[Release 增量编译](https://tencentmusic.github.io/jugg/zh/capabilities/compile/release-compile)为实验性能力，仅适合临时本地调试）；不支持非 Gradle 构建系统，及 iOS、Desktop、HarmonyOS NEXT 等非 Android 目标。
+- **设备与运行时**：不支持 Android 8.0 以下设备；Android 8–10 走[兼容热修复部署](https://tencentmusic.github.io/jugg/zh/guide/compat-device)（每次部署后重启）；Android 11 才支持[热重载（Apply Changes）](https://tencentmusic.github.io/jugg/zh/capabilities/deploy/hot-reload)。
+- **注解处理器**：目前仅[内置支持](https://tencentmusic.github.io/jugg/zh/capabilities/compile/annotation-processors) DataBinding、ViewBinding、ARouter、Kuikly、ButterKnife、Moshi；其他注解处理器（如 Room、Hilt 等）默认不支持，表现为非注解改动可生效，但注解生成的代码不会变化。需[主动降级 Gradle](https://tencentmusic.github.io/jugg/zh/guide/downgrade-gradle)，或通过[自定义编译器](https://tencentmusic.github.io/jugg/zh/guide/custom-compiler)扩展。
+- **字节码插桩**：不支持任何字节码插桩，具体表现为编译成功，但部署的字节码会丢失插桩改动。需[主动降级 Gradle](https://tencentmusic.github.io/jugg/zh/guide/downgrade-gradle)，或通过[自定义编译器](https://tencentmusic.github.io/jugg/zh/guide/custom-compiler)扩展。
+- **构建配置变更**：修改 Gradle 脚本、依赖、变体或 SourceSet，以及依赖自定义 Gradle Task 副作用，会[自动降级为 Gradle 构建](https://tencentmusic.github.io/jugg/zh/capabilities/compile/gradle-fallback)重建基线。
+- **忽略删除操作**：删除资源、`.so` 或 Manifest 节点不会触发降级，会被忽略。旧内容仍保留在已安装 APK 中（但通常无害，除非需要测试特定反射场景）。如需要彻底移除，需要主动进行一次完整 Gradle 构建；另修改 [Manifest 基础信息](https://tencentmusic.github.io/jugg/zh/capabilities/compile/manifest)（如包名、版本等）需完整构建生效。
+- **Android Test**：暂不支持 [Android Test](https://tencentmusic.github.io/jugg/zh/guide/android-test) 专用资源增量编译和单步调试。
 
 完整边界与回退条件见 [限制与边界](https://tencentmusic.github.io/jugg/zh/reference/limits) 和 [支持打包方式](https://tencentmusic.github.io/jugg/zh/troubleshooting/supported-packaging)。
 
